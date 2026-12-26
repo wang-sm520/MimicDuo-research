@@ -726,12 +726,622 @@ def bake_mujoco_model(mj: mujoco.MjModel, out_bin: Path) -> G1CudaModel:
     return data
 
 
+DEFAULT_SUPERMIMIC_XML_CANDIDATES = (
+    ROOT.parent / "Uni-SuperMimic" / "tasks" / "src" / "unisupermimic_g1" / "assets" / "robots" / "g1" / "scene_supermimic.xml",
+    ROOT.parent / "Uni-SuperMimic" / "tasks" / "src" / "unisupermimic_g1" / "assets" / "robots" / "g1" / "supermimic.xml",
+)
+
+
+def _fibonacci_sphere_dirs(n_dirs: int = 768) -> np.ndarray:
+    idx_i = np.arange(n_dirs, dtype=np.float64)
+    phi = np.pi * (3.0 - np.sqrt(5.0))
+    y = 1.0 - (idx_i / (n_dirs - 1)) * 2.0
+    rad = np.sqrt(np.maximum(1.0 - y * y, 0.0))
+    theta = phi * idx_i
+    return np.stack([np.cos(theta) * rad, y, np.sin(theta) * rad], axis=1)
+
+
+def _fit_support_spheres(
+    verts: np.ndarray,
+    k: int,
+    dirs: np.ndarray,
+    *,
+    n_iters: int = 600,
+    min_radius: float = 0.003,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Fit k independent spheres minimizing directional support-function L2 error against a convex hull."""
+    h_mesh = np.max(verts @ dirs.T, axis=0)
+    mn, mx = verts.min(0), verts.max(0)
+    ctr = 0.5 * (mn + mx)
+    ext = mx - mn
+    r0 = max(0.25 * float(np.min(ext)), 0.005)
+
+    # Deterministic farthest-point seeding on convex hull support vertices
+    pts_s = verts[np.unique(np.argmax(verts @ dirs.T, axis=0))]
+    chosen = [int(np.argmax(np.linalg.norm(pts_s - ctr, axis=1)))]
+    for _ in range(1, k):
+        dmin = np.min([np.linalg.norm(pts_s - pts_s[c], axis=1) for c in chosen], axis=0)
+        chosen.append(int(np.argmax(dmin)))
+    c_init = np.array([pts_s[c] for c in chosen], dtype=np.float64)
+    for j in range(k):
+        v = c_init[j] - ctr
+        nv = float(np.linalg.norm(v))
+        if nv > r0:
+            c_init[j] = ctr + v * (1.0 - r0 / nv)
+    r_init = np.full(k, r0, dtype=np.float64)
+
+    params = np.concatenate([c_init.ravel(), r_init])
+    m_v = np.zeros_like(params)
+    v_v = np.zeros_like(params)
+    n_dirs = len(dirs)
+    for it in range(1, n_iters + 1):
+        c = params[: 3 * k].reshape(k, 3)
+        r = np.maximum(params[3 * k :], min_radius)
+        hj = dirs @ c.T + r[None, :]
+        best = np.argmax(hj, axis=1)
+        h_u = hj[np.arange(n_dirs), best]
+        gh = (2.0 / n_dirs) * (h_u - h_mesh)
+        gc = np.zeros_like(c)
+        gr = np.zeros_like(r)
+        for j in range(k):
+            mask = best == j
+            if not mask.any():
+                continue
+            gc[j] = (gh[mask, None] * dirs[mask]).sum(0)
+            gr[j] = gh[mask].sum()
+        g = np.concatenate([gc.ravel(), gr])
+        m_v = 0.9 * m_v + 0.1 * g
+        v_v = 0.999 * v_v + 0.001 * (g * g)
+        mh = m_v / (1.0 - 0.9 ** it)
+        vh = v_v / (1.0 - 0.999 ** it)
+        lr_t = 3e-3 * (0.05 + 0.95 * 0.5 * (1.0 + np.cos(np.pi * it / n_iters)))
+        params -= lr_t * mh / (np.sqrt(vh) + 1e-8)
+        params[3 * k :] = np.maximum(params[3 * k :], min_radius)
+
+    c = params[: 3 * k].reshape(k, 3)
+    r = params[3 * k :]
+    h_u = np.max(dirs @ c.T + r[None, :], axis=1)
+    err = h_u - h_mesh
+    return c, r, float(np.sqrt(np.mean(err ** 2))), float(np.max(np.abs(err)))
+
+
+def _fit_support_spheres_symmetric(
+    verts: np.ndarray,
+    n_mid: int,
+    n_pair: int,
+    dirs: np.ndarray,
+    *,
+    n_iters: int = 600,
+    min_radius: float = 0.003,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Fit n_mid XZ-plane spheres (y=0) + n_pair Y-mirrored sphere pairs with exact sagittal symmetry."""
+    v_m = verts.copy()
+    v_m[:, 1] = -v_m[:, 1]
+    v_u = np.concatenate([verts, v_m], axis=0)
+    h_mesh = np.max(v_u @ dirs.T, axis=0)
+    mn, mx = v_u.min(0), v_u.max(0)
+    ctr = 0.5 * (mn + mx)
+    ext = mx - mn
+    r0 = max(0.25 * float(np.min(ext)), 0.005)
+
+    cm_init = np.zeros((n_mid, 2), dtype=np.float64)
+    if n_mid == 1:
+        cm_init[0, 0] = ctr[0]
+        cm_init[0, 1] = ctr[2]
+    elif n_mid > 1:
+        pts_s = v_u[np.unique(np.argmax(v_u @ dirs.T, axis=0))]
+        xz = pts_s[:, [0, 2]]
+        ctr_xz = 0.5 * (xz.min(0) + xz.max(0))
+        chosen = [int(np.argmax(np.linalg.norm(xz - ctr_xz, axis=1)))]
+        for _ in range(1, n_mid):
+            dmin = np.min([np.linalg.norm(xz - xz[c], axis=1) for c in chosen], axis=0)
+            chosen.append(int(np.argmax(dmin)))
+        cm_init = xz[chosen].copy()
+        for j in range(n_mid):
+            dv = cm_init[j] - ctr_xz
+            nv = float(np.linalg.norm(dv))
+            if nv > r0:
+                cm_init[j] = ctr_xz + dv * (1.0 - r0 / nv)
+    cp_init = np.zeros((n_pair, 3), dtype=np.float64)
+    if n_pair > 0:
+        cp_init[:, 0] = ctr[0]
+        cp_init[:, 1] = max(0.25 * ext[1], 0.015)
+        cp_init[:, 2] = np.linspace(mn[2] + r0, mx[2] - r0, n_pair) if n_pair > 1 else ctr[2]
+    rm_init = np.full(n_mid, r0, dtype=np.float64)
+    rp_init = np.full(n_pair, r0, dtype=np.float64)
+
+    params = np.concatenate([cm_init.ravel(), cp_init.ravel(), rm_init, rp_init])
+    m_v = np.zeros_like(params)
+    v_v = np.zeros_like(params)
+    n_dirs = len(dirs)
+    i0 = 2 * n_mid
+    i1 = i0 + 3 * n_pair
+    i2 = i1 + n_mid
+
+    c_all = np.zeros((n_mid + 2 * n_pair, 3), dtype=np.float64)
+    r_all = np.zeros((n_mid + 2 * n_pair,), dtype=np.float64)
+    for it in range(1, n_iters + 1):
+        cm_xz = params[:i0].reshape(n_mid, 2)
+        cp = params[i0:i1].reshape(n_pair, 3)
+        rm = np.maximum(params[i1:i2], min_radius)
+        rp = np.maximum(params[i2:], min_radius)
+
+        c_list: list[np.ndarray] = []
+        r_list: list[np.ndarray] = []
+        if n_mid > 0:
+            c_list.append(np.stack([cm_xz[:, 0], np.zeros(n_mid), cm_xz[:, 1]], axis=1))
+            r_list.append(rm)
+        if n_pair > 0:
+            cp_m = cp.copy()
+            cp_m[:, 1] = -cp_m[:, 1]
+            c_list.extend([cp, cp_m])
+            r_list.extend([rp, rp])
+        c_all = np.concatenate(c_list, axis=0)
+        r_all = np.concatenate(r_list, axis=0)
+
+        hj = dirs @ c_all.T + r_all[None, :]
+        best = np.argmax(hj, axis=1)
+        h_u = hj[np.arange(n_dirs), best]
+        gh = (2.0 / n_dirs) * (h_u - h_mesh)
+
+        gcm = np.zeros((n_mid, 2), dtype=np.float64)
+        gcp = np.zeros((n_pair, 3), dtype=np.float64)
+        grm = np.zeros(n_mid, dtype=np.float64)
+        grp = np.zeros(n_pair, dtype=np.float64)
+        for j in range(n_mid):
+            m = best == j
+            if m.any():
+                gcm[j, 0] = (gh[m] * dirs[m, 0]).sum()
+                gcm[j, 1] = (gh[m] * dirs[m, 2]).sum()
+                grm[j] = gh[m].sum()
+        for j in range(n_pair):
+            m0 = best == (n_mid + j)
+            m1 = best == (n_mid + n_pair + j)
+            if m0.any():
+                gcp[j] += (gh[m0, None] * dirs[m0]).sum(0)
+                grp[j] += gh[m0].sum()
+            if m1.any():
+                dm = dirs[m1].copy()
+                dm[:, 1] = -dm[:, 1]
+                gcp[j] += (gh[m1, None] * dm).sum(0)
+                grp[j] += gh[m1].sum()
+
+        g = np.concatenate([gcm.ravel(), gcp.ravel(), grm, grp])
+        m_v = 0.9 * m_v + 0.1 * g
+        v_v = 0.999 * v_v + 0.001 * (g * g)
+        mh = m_v / (1.0 - 0.9 ** it)
+        vh = v_v / (1.0 - 0.999 ** it)
+        lr_t = 3e-3 * (0.05 + 0.95 * 0.5 * (1.0 + np.cos(np.pi * it / n_iters)))
+        params -= lr_t * mh / (np.sqrt(vh) + 1e-8)
+        params[i1:] = np.maximum(params[i1:], min_radius)
+
+    h_u = np.max(dirs @ c_all.T + r_all[None, :], axis=1)
+    err = h_u - h_mesh
+    return c_all, r_all, float(np.sqrt(np.mean(err ** 2))), float(np.max(np.abs(err)))
+
+
+def bake_supermimic_model(
+    xml_path: Path,
+    out_bin: Path,
+    *,
+    dt_override: float = 0.005,
+    exact_mj_impedance: bool = True,
+) -> G1CudaModel:
+    """Bake a Uni-SuperMimic `supermimic.xml` / `scene_supermimic.xml` into G1CudaModel binary.
+
+    Aligns G1CUDA 1-to-1 with unified MuJoCo-Warp evaluation (`supermimic.xml`):
+      1. Collapses welded child bodies (pelvis_contour_link, logo_link, head_link,
+         left/right_rubber_hand) into their 30 dynamic links via exact parallel-axis theorem.
+      2. Uses exact `supermimic.xml` `body_invweight0` (incl. pelvis_contour_link for pelvis and
+         wrist_yaw_link's own 0.88843 vs welded 1.48460), `dof_invweight0`, PD gains, torque/joint
+         limits, armature, and parent-to-joint transforms.
+      3. Aligns ground-contact geometry into 64 exact sagittal-symmetric floor contact spheres
+         (2 warp iterations, zero ABI or kernel overhead):
+           - 8 exact 5mm foot spheres from `supermimic.xml` (0.000 mm error, prio=1, fric=0.6)
+           - 56 support-function L2-fitted spheres covering ALL 26 mesh/cylinder collision bodies
+             (eliminating the 143.5 mm phantom rubber-hand collider and aligning knee/thigh/torso/head!).
+      4. Optionally applies the exact closed-form discrete-time MuJoCo impedance isomorphism
+         (exact_mj_impedance=True) at timestep `h = 0.005`:
+           c_v* = 1 - 2h/(dmax*tc) = 9/19 -> k'=5000, d'=200, d0'=0.81, dmax'=0.90,
+         which makes both `k_g1_forward` and `k_g1_adjoint` match MuJoCo's explicit-`aref`
+         pyramidal contact stiffness `efc_D = 1/R`, normal `h*aref_n`, and tangent `h*aref_t`
+         to machine precision with zero CUDA kernel modifications!
+    """
+    xml_path = Path(xml_path).resolve()
+    # If bare supermimic.xml is passed and sibling scene_supermimic.xml exists, prefer the scene
+    # (which carries the exact <option timestep="0.005"/> and floor geom), otherwise load directly.
+    if xml_path.name == "supermimic.xml" and (xml_path.parent / "scene_supermimic.xml").is_file():
+        mj = mujoco.MjModel.from_xml_path(str(xml_path.parent / "scene_supermimic.xml"))
+    else:
+        mj = mujoco.MjModel.from_xml_path(str(xml_path))
+
+    dyn_mbs = [mb for mb in range(1, mj.nbody) if int(mj.body_weldid[mb]) == mb]
+    mb_to_b = {mb: i for i, mb in enumerate(dyn_mbs)}
+    assert len(dyn_mbs) == G1_NB, f"Expected {G1_NB} dynamic bodies, got {len(dyn_mbs)}"
+    assert mj.nq == G1_NQ and mj.nv == G1_NV and mj.nu == G1_NU
+
+    data = G1CudaModel()
+    data.magic = G1_BAKED_MAGIC
+    data.version = G1_BAKED_VERSION
+    data.num_bodies = G1_NB
+    data.torso_body_idx = mb_to_b[int(mj.body("torso_link").id)]
+    assert data.torso_body_idx == 15
+
+    h = float(dt_override) if dt_override is not None else float(mj.opt.timestep)
+    data.dt = h
+    data.gravity_x = float(mj.opt.gravity[0])
+    data.gravity_y = float(mj.opt.gravity[1])
+    data.gravity_z = float(mj.opt.gravity[2])
+    data.solver_tol = 1e-4
+    data.max_iterations = 12
+    data.floor_friction = 1.0
+    data.floor_priority = 0
+
+    tc, dr = float(mj.jnt_solref[1, 0]), float(mj.jnt_solref[1, 1])
+    d0, dmax, width, mid, power = [float(x) for x in mj.jnt_solimp[1]]
+    if exact_mj_impedance:
+        cv_star = 1.0 - 2.0 * h / (dmax * tc)
+        assert cv_star > 0.05, f"Unstable discrete MuJoCo impedance mapping: cv_star={cv_star}"
+        dmax_e = (dmax * cv_star) / (1.0 - dmax + dmax * cv_star)
+        d0_e = (d0 * cv_star) / (1.0 - d0 + d0 * cv_star)
+        d_e = (dmax_e / h) * (1.0 / cv_star - 1.0)
+        k_e = dmax_e / (cv_star * dmax * tc * tc * dr * dr)
+        fm = G1ForceModel(float(k_e), float(d_e), float(d0_e), float(dmax_e), width, mid, power, 3)
+    else:
+        k_imp = 1.0 / (tc * tc * dr * dr)
+        d_imp = 2.0 / tc
+        fm = G1ForceModel(float(k_imp), float(d_imp), d0, dmax, width, mid, power, 3)
+    data.contact_fm = fm
+    data.limit_fm = fm
+
+    d0_mj = mujoco.MjData(mj)
+    d0_mj.qpos[:] = mj.qpos0
+    mujoco.mj_forward(mj, d0_mj)
+
+    def _to_weld_frame(mb_src: int, wb_dst: int, pts: np.ndarray) -> np.ndarray:
+        if mb_src == wb_dst:
+            return pts
+        R_wb = d0_mj.xmat[wb_dst].reshape(3, 3)
+        p_wb = d0_mj.xpos[wb_dst]
+        R_s = d0_mj.xmat[mb_src].reshape(3, 3)
+        p_s = d0_mj.xpos[mb_src]
+        return (pts @ R_s.T + p_s - p_wb) @ R_wb
+
+    # Tree topology, transforms, and exact welded inertias
+    parents_b = [-1] * G1_NB
+    depths = [0] * G1_NB
+    children_map: list[list[int]] = [[] for _ in range(G1_NB)]
+
+    for b, mb in enumerate(dyn_mbs):
+        if b == 0:
+            parents_b[0] = -1
+            depths[0] = 0
+            data.axis_id[0] = 0
+            data.p2j_pos[0] = G1Float4(0.0, 0.0, 0.0, 0.0)
+            data.p2j_quat[0] = G1Float4(0.0, 0.0, 0.0, 1.0)
+        else:
+            pmb = int(mj.body_weldid[int(mj.body_parentid[mb])])
+            pb = mb_to_b[pmb]
+            assert 0 <= pb < b
+            parents_b[b] = pb
+            depths[b] = depths[pb] + 1
+            children_map[pb].append(b)
+
+            j_id = int(mj.body_jntadr[mb])
+            assert int(mj.body_jntnum[mb]) == 1 and int(mj.jnt_type[j_id]) == int(mujoco.mjtJoint.mjJNT_HINGE)
+            assert int(mj.jnt_qposadr[j_id]) == 6 + b and int(mj.jnt_dofadr[j_id]) == 5 + b
+            assert np.allclose(mj.jnt_pos[j_id], 0.0, atol=1e-7)
+            ax = mj.jnt_axis[j_id]
+            if ax[0] > 0.999:
+                data.axis_id[b] = 0
+            elif ax[1] > 0.999:
+                data.axis_id[b] = 1
+            elif ax[2] > 0.999:
+                data.axis_id[b] = 2
+            else:
+                raise ValueError(f"Non-cardinal axis {ax} at body {b}")
+
+            bp = mj.body_pos[mb]
+            bq = mj.body_quat[mb]  # MuJoCo wxyz -> xyzw
+            data.p2j_pos[b] = G1Float4(float(bp[0]), float(bp[1]), float(bp[2]), 0.0)
+            data.p2j_quat[b] = G1Float4(float(bq[1]), float(bq[2]), float(bq[3]), float(bq[0]))
+
+        data.parent[b] = parents_b[b]
+
+        # Exact parallel-axis collapse of all welded child bodies onto dynamic root mb
+        welded = [m2 for m2 in range(1, mj.nbody) if int(mj.body_weldid[m2]) == mb]
+        R_w = d0_mj.xmat[mb].reshape(3, 3)
+        p_w = d0_mj.xpos[mb]
+        tot_m = 0.0
+        mc_sum = np.zeros(3, dtype=np.float64)
+        for m2 in welded:
+            mi = float(mj.body_mass[m2])
+            if mi <= 0.0:
+                continue
+            cw = d0_mj.xpos[m2] + d0_mj.xmat[m2].reshape(3, 3) @ mj.body_ipos[m2]
+            cl = R_w.T @ (cw - p_w)
+            tot_m += mi
+            mc_sum += mi * cl
+        assert tot_m > 0.0
+        com_b = mc_sum / tot_m
+        I_tot = np.zeros((3, 3), dtype=np.float64)
+        for m2 in welded:
+            mi = float(mj.body_mass[m2])
+            if mi <= 0.0:
+                continue
+            R_i = d0_mj.xmat[m2].reshape(3, 3)
+            cw = d0_mj.xpos[m2] + R_i @ mj.body_ipos[m2]
+            cl = R_w.T @ (cw - p_w)
+            dc = cl - com_b
+            mat_q = np.zeros(9, dtype=np.float64)
+            mujoco.mju_quat2Mat(mat_q, mj.body_iquat[m2])
+            R_rel = R_w.T @ R_i @ mat_q.reshape(3, 3)
+            I_tot += R_rel @ np.diag(mj.body_inertia[m2]) @ R_rel.T + mi * (
+                np.dot(dc, dc) * np.eye(3) - np.outer(dc, dc)
+            )
+        I_tot = 0.5 * (I_tot + I_tot.T)
+        ev, evec = np.linalg.eigh(I_tot)
+        assert np.all(ev > 0.0), f"Non-SPD welded inertia at body {b}: {ev}"
+        if np.linalg.det(evec) < 0.0:
+            evec[:, 2] *= -1.0
+        qi = rotmat_to_quat_xyzw(evec)
+        Ri = quat_xyzw_to_rotmat(qi)
+        assert float(np.max(np.abs(Ri @ np.diag(ev) @ Ri.T - I_tot))) < 1e-6
+
+        data.mass[b] = float(tot_m)
+        data.com_local[b] = G1Float4(float(com_b[0]), float(com_b[1]), float(com_b[2]), 0.0)
+        data.diag_inertia[b] = G1Float4(float(ev[0]), float(ev[1]), float(ev[2]), 0.0)
+        data.iquat[b] = G1Float4(float(qi[0]), float(qi[1]), float(qi[2]), float(qi[3]))
+
+    cc_cur = 0
+    for b in range(G1_NB):
+        data.child_start[b] = cc_cur
+        data.child_count[b] = len(children_map[b])
+        for ch in children_map[b]:
+            data.children[cc_cur] = ch
+            cc_cur += 1
+
+    data.num_layers = max(depths) + 1
+    assert data.num_layers == 11
+    l_cur = 0
+    for d in range(data.num_layers):
+        data.layer_offsets[d] = l_cur
+        for b in range(G1_NB):
+            if depths[b] == d:
+                data.layer_bodies[l_cur] = b
+                l_cur += 1
+    data.layer_offsets[data.num_layers] = l_cur
+    assert l_cur == G1_NB
+
+    for d in range(G1_NV):
+        data.dof_armature[d] = float(mj.dof_armature[d])
+        data.dof_body[d] = 0 if d < 6 else (d - 5)
+
+    for b in range(G1_NB):
+        mask = 0x3F
+        curr = b
+        while curr > 0:
+            mask |= 1 << (5 + curr)
+            curr = parents_b[curr]
+        anc_dofs = [d for d in range(G1_NV) if (mask >> d) & 1]
+        assert len(anc_dofs) <= 16 and anc_dofs[:6] == [0, 1, 2, 3, 4, 5]
+        data.body_anc_nnz[b] = len(anc_dofs)
+        for k, d in enumerate(anc_dofs):
+            data.body_anc_dofs[b * 16 + k] = d
+
+    # Exact body_invweight0 matching supermimic.xml's colliding body
+    pelvis_col_id = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_BODY, "pelvis_contour_link")
+    for b, mb in enumerate(dyn_mbs):
+        if b == 0 and pelvis_col_id >= 0:
+            data.body_invweight0[b] = float(mj.body_invweight0[pelvis_col_id, 0])
+        else:
+            data.body_invweight0[b] = float(mj.body_invweight0[mb, 0])
+        assert data.body_invweight0[b] > 0.0
+    for d in range(G1_NV):
+        data.dof_invweight0[d] = float(mj.dof_invweight0[d])
+        assert data.dof_invweight0[d] > 0.0
+
+    # Exact 341-NNZ tree-packed lower triangle
+    row_cols: list[list[int]] = []
+    cur_off = 0
+    nz_idx = 0
+    for d in range(G1_NV):
+        data.row_off[d] = cur_off
+        if d < 6:
+            cols = list(range(d + 1))
+            data.dof_depth_pos[d] = d
+        else:
+            b = d - 5
+            nnz_b = int(data.body_anc_nnz[b])
+            cols = [int(data.body_anc_dofs[b * 16 + k]) for k in range(nnz_b)]
+            assert cols[-1] == d
+            data.dof_depth_pos[d] = nnz_b - 1
+        row_cols.append(cols)
+        for c in cols:
+            data.nz_ij[nz_idx] = (d << 8) | c
+            nz_idx += 1
+        cur_off += len(cols)
+    data.row_off[G1_NV] = cur_off
+    assert cur_off == G1_NNZ and nz_idx == G1_NNZ
+
+    desc_cursor = 0
+    for i in range(G1_NV):
+        data.desc_start[i] = desc_cursor
+        pos_i = int(data.dof_depth_pos[i])
+        cnt = 0
+        for j in range(i + 1, G1_NV):
+            if i in row_cols[j]:
+                assert int(data.nz_ij[int(data.row_off[j]) + pos_i]) == ((j << 8) | i)
+                data.desc_dofs[desc_cursor] = j
+                desc_cursor += 1
+                cnt += 1
+        data.desc_count[i] = cnt
+    assert desc_cursor == G1_NNZ - G1_NV
+
+    p_idx = 0
+    for i in range(16):
+        for j in range(i + 1):
+            data.sym_pair_ij[p_idx] = (i << 8) | j
+            p_idx += 1
+    assert p_idx == 136
+
+    # Exact actuators & joint limits
+    for i in range(G1_NU):
+        j_id = int(mj.actuator_trnid[i, 0])
+        assert int(mj.jnt_qposadr[j_id]) == 7 + i and int(mj.jnt_dofadr[j_id]) == 6 + i
+        data.act_kp[i] = float(mj.actuator_gainprm[i, 0])
+        data.act_kv[i] = float(-mj.actuator_biasprm[i, 2])
+        if bool(mj.actuator_forcelimited[i]):
+            fmin, fmax = float(mj.actuator_forcerange[i, 0]), float(mj.actuator_forcerange[i, 1])
+        else:
+            fmin, fmax = float(mj.jnt_actfrcrange[j_id, 0]), float(mj.jnt_actfrcrange[j_id, 1])
+        assert fmax > 0.0 and fmin < 0.0
+        data.act_fmin[i] = fmin
+        data.act_fmax[i] = fmax
+        data.lim_lo[i] = float(mj.jnt_range[j_id, 0])
+        data.lim_hi[i] = float(mj.jnt_range[j_id, 1])
+
+    q0_mj = mj.qpos0.astype(np.float64)
+    q0_xyzw = q0_mj.copy()
+    q0_xyzw[3:7] = [q0_mj[4], q0_mj[5], q0_mj[6], q0_mj[3]]
+    for k in range(G1_NQ):
+        data.init_qpos[k] = float(q0_xyzw[k])
+    for k in range(G1_NU):
+        data.init_ctrl[k] = float(q0_xyzw[7 + k])
+
+    # Extract all robot collision geoms (exact spheres + mesh/cylinder vertex clouds in welded dynamic body frame)
+    geom_verts: dict[str, tuple[int, np.ndarray]] = {}
+    foot_spheres: list[tuple[int, np.ndarray, float]] = []
+    for g in range(mj.ngeom):
+        mb = int(mj.geom_bodyid[g])
+        if mb == 0:
+            continue
+        if int(mj.geom_contype[g]) == 0 and int(mj.geom_conaffinity[g]) == 0:
+            continue
+        wb = int(mj.body_weldid[mb])
+        b = mb_to_b[wb]
+        gname = mj.geom(g).name or f"geom_{g}"
+        gt = int(mj.geom_type[g])
+        if gt == int(mujoco.mjtGeom.mjGEOM_SPHERE):
+            p = _to_weld_frame(mb, wb, mj.geom_pos[g][None])[0]
+            r = float(mj.geom_size[g, 0])
+            foot_spheres.append((b, p, r))
+        elif gt == int(mujoco.mjtGeom.mjGEOM_CYLINDER):
+            r_c, hh = float(mj.geom_size[g, 0]), float(mj.geom_size[g, 1])
+            mat = np.zeros(9, dtype=np.float64)
+            mujoco.mju_quat2Mat(mat, mj.geom_quat[g])
+            R = mat.reshape(3, 3)
+            ang = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+            pts_c = np.array([[r_c * np.cos(a), r_c * np.sin(a), s * hh] for s in (-1.0, 1.0) for a in ang])
+            geom_verts[gname] = (b, _to_weld_frame(mb, wb, pts_c @ R.T + mj.geom_pos[g]))
+        elif gt == int(mujoco.mjtGeom.mjGEOM_MESH):
+            mid_g = int(mj.geom_dataid[g])
+            vadr, vnum = int(mj.mesh_vertadr[mid_g]), int(mj.mesh_vertnum[mid_g])
+            verts = mj.mesh_vert[vadr : vadr + vnum].copy()
+            mat = np.zeros(9, dtype=np.float64)
+            mujoco.mju_quat2Mat(mat, mj.geom_quat[g])
+            R = mat.reshape(3, 3)
+            geom_verts[gname] = (b, _to_weld_frame(mb, wb, verts @ R.T + mj.geom_pos[g]))
+        else:
+            raise ValueError(f"Unsupported collision geom type {gt} on {gname}")
+
+    dirs = _fibonacci_sphere_dirs(768)
+    pts_list: list[G1ContactPoint] = []
+
+    # 1. Exact 8 foot spheres (4 per foot, r=5mm, prio=1, fric=0.6 -> 0.000 mm error!)
+    assert len(foot_spheres) == 8, f"Expected 8 foot spheres in supermimic.xml, got {len(foot_spheres)}"
+    for b, p, r in foot_spheres:
+        pts_list.append(G1ContactPoint(float(p[0]), float(p[1]), float(p[2]), float(r), b, 1, 0.6, 0))
+
+    # 2. Center bodies with exact sagittal symmetry & zero duplicate spheres (3 + 4 + 3 = 10 pts)
+    center_specs = [
+        ("pelvis", ["pelvis_contour_link_collision"], 1, 1),
+        ("torso", ["torso_link_collision", "logo_link_collision"], 0, 2),
+        ("head", ["head_link_collision"], 3, 0),
+    ]
+    fit_summary: list[str] = []
+    for tag, gnames, n_mid, n_pair in center_specs:
+        b = geom_verts[gnames[0]][0]
+        v = np.concatenate([geom_verts[gn][1] for gn in gnames], axis=0)
+        cs, rs, rms, mx = _fit_support_spheres_symmetric(v, n_mid, n_pair, dirs)
+        fit_summary.append(f"{tag}(k={len(rs)}):{rms*1e3:.1f}mm")
+        for j in range(len(rs)):
+            pts_list.append(G1ContactPoint(float(cs[j, 0]), float(cs[j, 1]), float(cs[j, 2]), float(rs[j]), b, 0, 1.0, 0))
+
+    # 3. Left/Right symmetric pairs (fit left+mirrored-right jointly, mirror to right -> 46 pts)
+    lr_specs = [
+        ("hip_pitch_link_collision", 2),
+        ("hip_roll_link_collision", 2),
+        ("hip_yaw_link_collision", 3),
+        ("knee_link_collision", 4),
+        ("ankle_pitch_link_collision", 1),
+        ("shoulder_pitch_link_collision", 1),
+        ("shoulder_roll_link_collision", 1),
+        ("shoulder_yaw_link_collision", 2),
+        ("elbow_link_collision", 2),
+        ("wrist_roll_link_collision", 1),
+        ("wrist_pitch_link_collision", 2),
+        ("wrist_yaw_link_collision", 2),
+    ]
+    for suffix, k in lr_specs:
+        bl, vl = geom_verts["left_" + suffix]
+        br, vr = geom_verts["right_" + suffix]
+        vr_m = vr.copy()
+        vr_m[:, 1] = -vr_m[:, 1]
+        v_avg = np.concatenate([vl, vr_m], axis=0)
+        cs, rs, rms, mx = _fit_support_spheres(v_avg, k, dirs)
+        fit_summary.append(f"{suffix.replace('_link_collision', '')}(k={k}):{rms*1e3:.1f}mm")
+        for j in range(k):
+            pts_list.append(G1ContactPoint(float(cs[j, 0]), float(cs[j, 1]), float(cs[j, 2]), float(rs[j]), bl, 0, 1.0, 0))
+            pts_list.append(G1ContactPoint(float(cs[j, 0]), float(-cs[j, 1]), float(cs[j, 2]), float(rs[j]), br, 0, 1.0, 0))
+
+    assert len(pts_list) == 64 and len(pts_list) <= G1_NPTS, f"Expected 64 contact points, got {len(pts_list)}"
+    data.num_pts = len(pts_list)
+    for i, pt in enumerate(pts_list):
+        data.pts[i] = pt
+
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    raw = bytes(data)
+    out_bin.write_bytes(raw)
+    print(
+        f"[bake_g1] Baked SuperMimic G1 ({xml_path.name}) -> {out_bin} "
+        f"({len(raw)} bytes, {data.num_bodies} bodies, {data.num_layers} layers, {data.num_pts} contact points, "
+        f"dt={data.dt:.4f}, exact_mj_impedance={exact_mj_impedance}, "
+        f"cfm=(k={data.contact_fm.k:.1f},d={data.contact_fm.d:.1f},d0={data.contact_fm.d0:.3f},dmax={data.contact_fm.dmax:.3f}))"
+    )
+    print(f"[bake_g1] Support-fit RMS: {', '.join(fit_summary)}")
+    return data
+
+
+def _resolve_default_supermimic_xml() -> Path:
+    for cand in DEFAULT_SUPERMIMIC_XML_CANDIDATES:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(f"Could not find supermimic.xml in {DEFAULT_SUPERMIMIC_XML_CANDIDATES}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--nablamimic", action="store_true", help="Bake NablaMimic mjlab G1 model -> baked/g1_nablamimic.bin")
+    ap.add_argument(
+        "--supermimic-xml",
+        nargs="?",
+        const="__AUTO__",
+        default=None,
+        help="Bake Uni-SuperMimic supermimic.xml / scene_supermimic.xml -> baked/g1_supermimic.bin",
+    )
+    ap.add_argument(
+        "--no-mj-impedance",
+        action="store_true",
+        help="Disable exact discrete-time MuJoCo impedance mapping in --supermimic-xml mode (use raw solref)",
+    )
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
-    if args.nablamimic:
+    if args.supermimic_xml is not None:
+        sm_xml = _resolve_default_supermimic_xml() if args.supermimic_xml == "__AUTO__" else Path(args.supermimic_xml)
+        out_path = Path(args.out) if args.out else (ROOT / "baked" / "g1_supermimic.bin")
+        bake_supermimic_model(sm_xml, out_path, exact_mj_impedance=(not args.no_mj_impedance))
+    elif args.nablamimic:
         import sys
         sys.path.insert(0, str(ROOT / "third_party" / "NablaMimic" / "src"))
         from nablamimic.env import EnvConfig, build_model

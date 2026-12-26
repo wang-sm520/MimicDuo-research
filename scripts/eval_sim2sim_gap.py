@@ -309,6 +309,12 @@ def main() -> None:
     ap.add_argument("--g1-dt", type=float, default=0.005)
     ap.add_argument("--g1-substeps", type=int, default=4)
     ap.add_argument("--g1-max-iters", type=int, default=12)
+    ap.add_argument(
+        "--g1-model",
+        type=Path,
+        default=GSAC_ROOT / "baked" / "g1_supermimic.bin",
+        help="Baked G1Cuda model binary (default: baked/g1_supermimic.bin)",
+    )
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
@@ -332,9 +338,16 @@ def main() -> None:
         adapter = build_adapter(env, args.method, args.ckpt.resolve(), args.policy_mode, device)
 
         # 1. Native G1CUDA (4x5ms)
+        g1_model_path = args.g1_model.resolve()
         g1_res, g1_pc = run_g1cuda_evaluation(
-            env, adapter, dt=args.g1_dt, substeps=args.g1_substeps, max_iters=args.g1_max_iters
+            env,
+            adapter,
+            dt=args.g1_dt,
+            substeps=args.g1_substeps,
+            max_iters=args.g1_max_iters,
+            model_path=g1_model_path,
         )
+        g1_res["g1_model"] = str(g1_model_path)
 
         # 2. Unified MuJoCo-Warp (4x5ms) on the exact same clips & adapter!
         mjw_res, mjw_pc = run_unified_evaluation(
@@ -360,6 +373,7 @@ def main() -> None:
             "policy_mode": args.policy_mode,
             "dataset": args.dataset,
             "subset": int(num_clips),
+            "g1_model": str(g1_model_path),
             "g1cuda": g1_res,
             "mjwarp": {k: mjw_res[k] for k in delta_keys + ["n_failed", "eval_s", "ret_p1", "ret_p5", "ret_median"]},
             "delta_mjwarp_minus_g1cuda": delta,

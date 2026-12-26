@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""SAPO-Style Pure First-Order Max-Entropy Actor-Critic (NO PODS, NO Q(s,a), NO 2nd-Order Sobolev).
+"""MimicDuo-Pelvis: Differentiable First-Order Max-Entropy Actor-Critic on G1CUDA.
 
-Establishes the honest pure first-order Max-Ent Pareto frontier on G1Cuda under 100% identical
-experimental conditions to GSAC:
-  - Strictly deployable Actor (`obs_hist=5`, `full6d`, `aobs=743`, `--sym`, `FastRunningNorm`,
-    `Polar-3 NorMuon`, `RowRenorm`, `EMA`).
-  - Privileged Double Distributional `HLG-32` State-Value Critic `V_1(s), V_2(s)` (`cobs=650`
-    with `mb_err(239)`, NO action input, exact sagittal invariance, `Polar-3 NorMuon`).
-  - Long-horizon differentiable physics rollout (`W=2048..4096, H=24..32`), `rms`/`median`
-    cotangent clipping, direct 1st-order Horner-discounted Max-Ent policy gradient into Actor
-    (ZERO PODS two-stage action-target MSE regression!), auto-tuned entropy temperature `alpha`,
-    and Soft-TD(lambda) `HLG-32` updates for `V(s)`.
-  - 100% CUDA-Graph captured (< 0.5s cold capture), supports both pure `5msx4` and 2-stage
-    `10msx2 -> 5msx4` with strict `5msx4` 40-clip evaluation.
+Frozen champion architecture for large-scale Unitree G1 whole-body motion tracking:
+  - Pelvis-anchored (`--root-anchor-mode pelvis`) 1480D strictly deployable Actor
+    (`obs_hist=10`, `full6d`, 8 sparse future goals `0,1,2,3,8,16,28,44`, GoalBottleneck64,
+    Pyramid MLP `2048->1024->512->256`, linear action head `beta=1.0`, exact sagittal
+    symmetry `--sym`, `FastRunningNorm`, Polar-3 `NorMuon`, `RowRenorm`, Polyak EMA).
+  - Privileged Double Scalar-Huber State-Value Critic `V_1(s), V_2(s)` (`cobs=922` with
+    `mb_err(239)`, NO action input, exact sagittal invariance, Polar-3 `NorMuon`).
+  - Long-horizon differentiable physics BPTT (`W=2048, H=24`) through `G1CUDA` with Issue #1
+    `adj_failed` fail-closed non-convergence masking, KDA `graph_overlap` async dual-stream
+    Critic & EMAStream hiding, Native CUDA Capsule Self-Collision barrier, Full-129k
+    Incremental Exam + Failure Curriculum, OracleBranch, and RealPhysicsEMAStream.
+  - Supports `--bare-sim` 2x2 fairness control (disabling noise/DR/SC while preserving exact
+    physics, Pelvis-MDP, and stochastic SAPO exploration).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import ctypes
+import inspect
 import json
 import math
 import time
@@ -28,6 +30,8 @@ from typing import Any
 
 import numpy as np
 import torch
+import triton
+import triton.language as tl
 
 from g1cuda.sim import G1_NQ, G1_NU, G1_NV, _ptr
 from g1cuda.task_ops import (
@@ -42,25 +46,388 @@ from g1cuda.task_ops import (
 )
 from gsac.bones_curriculum import BonesFailureCurriculum, G1CudaFullLibraryExam, KD_OVER_KP_G1
 from gsac.bones_sampler import ScalableBonesSampler
-from gsac.fast_kernels import FastRunningNorm
+from gsac.fast_kernels import (
+    FastRewardNormalizer,
+    FastRunningNorm,
+    _temp_adam_step_kernel,
+    compute_actor_fail_penalty_grad,
+    fill_sparse_goal_inplace,
+    fused_td_lambda_scan,
+    pack_gsac_obs_bf16,
+    parse_goal_offsets,
+    resolve_target_entropy,
+    rms_clip_inplace,
+)
 from gsac.fast_nets import FastActor, FastDoubleCritic
-from gsac.fast_sobolev import pack_gsac_obs_bf16, rms_clip_inplace
-from gsac.self_collision import G1LegSeparator, G1SelfCollisionCost
-from gsac.fast_train import (
+from gsac.native_capsule_sc import (
+    NativeCapsuleLegSeparator as G1LegSeparator,
+    NativeCapsuleSelfCollisionCost as G1SelfCollisionCost,
+)
+from gsac.networks import (
     DEFAULT_BAKED_NABLA,
     DEFAULT_NABLA_DIR,
-    FastResetSampler,
-    _temp_adam_step_kernel,
-    evaluate_40_clips,
-)
-from gsac.algo import resolve_target_entropy
-from gsac.layers import RewardNormalizer
-from gsac.networks import (
     FlashSACActor,
     FlashSACDoubleCritic,
     G1TrackingTask,
 )
+from gsac.oracle_branch import OracleBranchManager
+from gsac.real_ema_stream import RealPhysicsEMAStream
+from gsac.startup_align import (
+    StartupAlignConfig,
+    apply_startup_reset_alignment,
+    inject_frame0_resets_inplace,
+)
 from gsac.sym import build_aobs_map, build_cobs_map
+
+GSAC_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SC_BIN = GSAC_ROOT / "baked" / "g1_capsules_sm.bin"
+
+
+# ============================================================================
+# K3: Fused Triton Graph-Node-Collapse Kernels
+# ============================================================================
+
+
+@triton.jit
+def _sapo_hash_u32(a, b, c):
+    x = (a.to(tl.uint32) * tl.full((), 0x9E3779B1, tl.uint32)) ^ (
+        b.to(tl.uint32) * tl.full((), 0x85EBCA77, tl.uint32)
+    ) ^ (c.to(tl.uint32) * tl.full((), 0xC2B2AE3D, tl.uint32))
+    x = x ^ (x >> 16)
+    x = x * tl.full((), 0x7FEB352D, tl.uint32)
+    x = x ^ (x >> 15)
+    x = x * tl.full((), 0x846CA68B, tl.uint32)
+    x = x ^ (x >> 16)
+    return x
+
+
+@triton.jit
+def _advance_h_to_0_kernel(
+    Q_SRC, Q_DST,
+    V_SRC, V_DST,
+    WS_SRC, WS_DST,
+    PA_SRC, PA_DST,
+    PA2_SRC, PA2_DST,
+    FR_SRC, FR_DST,
+    EP_SRC, EP_DST,
+    FRESH_SRC, FRESH_DST,
+    FRIC_SRC, FRIC_DST,
+    ENC_SRC, ENC_DST,
+    COM_SRC, COM_DST,
+    HIST_SRC, HIST_DST,
+    AOBS_SRC, AOBS_DST,
+    COBS_SRC, COBS_DST,
+    HAS_PA2: tl.constexpr,
+    HIST_ELEMS: tl.constexpr,
+    AOBS_DIM: tl.constexpr,
+    COBS_DIM: tl.constexpr,
+    BLOCK_G: tl.constexpr,
+):
+    w = tl.program_id(0).to(tl.int64)
+    o64 = tl.arange(0, 64)
+    m36 = o64 < 36
+    m35 = o64 < 35
+    o32 = tl.arange(0, 32)
+    m29 = o32 < 29
+    m3 = o32 < 3
+
+    tl.store(Q_DST + w * 36 + o64, tl.load(Q_SRC + w * 36 + o64, mask=m36, other=0.0), mask=m36)
+    tl.store(V_DST + w * 35 + o64, tl.load(V_SRC + w * 35 + o64, mask=m35, other=0.0), mask=m35)
+    tl.store(WS_DST + w * 35 + o64, tl.load(WS_SRC + w * 35 + o64, mask=m35, other=0.0), mask=m35)
+    tl.store(PA_DST + w * 29 + o32, tl.load(PA_SRC + w * 29 + o32, mask=m29, other=0.0), mask=m29)
+    if HAS_PA2:
+        tl.store(PA2_DST + w * 29 + o32, tl.load(PA2_SRC + w * 29 + o32, mask=m29, other=0.0), mask=m29)
+    tl.store(FR_DST + w, tl.load(FR_SRC + w))
+    tl.store(EP_DST + w, tl.load(EP_SRC + w))
+    tl.store(FRESH_DST + w, tl.load(FRESH_SRC + w))
+    tl.store(FRIC_DST + w, tl.load(FRIC_SRC + w))
+    tl.store(ENC_DST + w * 29 + o32, tl.load(ENC_SRC + w * 29 + o32, mask=m29, other=0.0), mask=m29)
+    tl.store(COM_DST + w * 3 + o32, tl.load(COM_SRC + w * 3 + o32, mask=m3, other=0.0), mask=m3)
+
+    hb = w * HIST_ELEMS
+    for off in tl.static_range(0, HIST_ELEMS, BLOCK_G):
+        idx = off + tl.arange(0, BLOCK_G)
+        m = idx < HIST_ELEMS
+        tl.store(HIST_DST + hb + idx, tl.load(HIST_SRC + hb + idx, mask=m, other=0.0), mask=m)
+
+    ab = w * AOBS_DIM
+    for off in tl.static_range(0, AOBS_DIM, BLOCK_G):
+        idx = off + tl.arange(0, BLOCK_G)
+        m = idx < AOBS_DIM
+        tl.store(AOBS_DST + ab + idx, tl.load(AOBS_SRC + ab + idx, mask=m, other=0.0), mask=m)
+
+    cb = w * COBS_DIM
+    for off in tl.static_range(0, COBS_DIM, BLOCK_G):
+        idx = off + tl.arange(0, BLOCK_G)
+        m = idx < COBS_DIM
+        tl.store(COBS_DST + cb + idx, tl.load(COBS_SRC + cb + idx, mask=m, other=0.0), mask=m)
+
+
+@triton.jit
+def _fill_mid_hist_bones_kernel(
+    FR_ptr,            # [W] int32
+    EB_ptr,            # [W, 29] fp32
+    MID_MASK_ptr,      # [W] uint8
+    CLIP_ID_ptr,       # [N_FRAMES] int32
+    STARTS_ptr,        # [N_CLIPS] int32
+    REF_ptr,           # [N_FRAMES, 71] fp16/fp32
+    Q0_ptr,            # [29] fp32
+    PROP_NLIM_ptr,     # [93] fp32
+    RNG_ptr,           # [1] int32
+    OUT_H_ptr,         # [W, H_HIST, 93] bf16
+    OUT_AOBS_ptr,      # [W, AOBS_DIM] bf16 (used if WRITE_AOBS)
+    CLEAN_N,
+    H_HIST: tl.constexpr,
+    AOBS_DIM: tl.constexpr,
+    OBS_NOISE: tl.constexpr,
+    WRITE_AOBS: tl.constexpr,
+):
+    w = tl.program_id(0).to(tl.int64)
+    h_idx = tl.program_id(1).to(tl.int64)
+    if tl.load(MID_MASK_ptr + w) == 0:
+        return
+
+    fr = tl.load(FR_ptr + w)
+    cid = tl.load(CLIP_ID_ptr + fr.to(tl.int64)).to(tl.int64)
+    c_start = tl.load(STARTS_ptr + cid)
+    lag = (H_HIST - 1) - h_idx.to(tl.int32)
+    f_h = tl.maximum(c_start, fr - lag).to(tl.int64)
+
+    add_noise = OBS_NOISE and (w >= CLEAN_N)
+    seed = tl.load(RNG_ptr).to(tl.int64) if OBS_NOISE else tl.full((), 0, tl.int64)
+
+    o32 = tl.arange(0, 32)
+    m29 = o32 < 29
+    q_j = tl.load(REF_ptr + f_h * 71 + 7 + o32, mask=m29, other=0.0).to(tl.float32)
+    q0_j = tl.load(Q0_ptr + o32, mask=m29, other=0.0)
+    eb_j = tl.load(EB_ptr + w * 29 + o32, mask=m29, other=0.0)
+    p_pos = q_j - q0_j + eb_j
+    qd_j = tl.load(REF_ptr + f_h * 71 + 42 + o32, mask=m29, other=0.0).to(tl.float32) * 0.2
+
+    qw = tl.load(REF_ptr + f_h * 71 + 3).to(tl.float32)
+    qx = tl.load(REF_ptr + f_h * 71 + 4).to(tl.float32)
+    qy = tl.load(REF_ptr + f_h * 71 + 5).to(tl.float32)
+    qz = tl.load(REF_ptr + f_h * 71 + 6).to(tl.float32)
+    inv_n = 1.0 / tl.maximum(tl.sqrt(qw * qw + qx * qx + qy * qy + qz * qz), 1.0e-8)
+    qw = qw * inv_n
+    qx = qx * inv_n
+    qy = qy * inv_n
+    qz = qz * inv_n
+
+    wx = tl.load(REF_ptr + f_h * 71 + 39).to(tl.float32)
+    wy = tl.load(REF_ptr + f_h * 71 + 40).to(tl.float32)
+    wz = tl.load(REF_ptr + f_h * 71 + 41).to(tl.float32)
+    tcx = 2.0 * ((-qy) * wz - (-qz) * wy)
+    tcy = 2.0 * ((-qz) * wx - (-qx) * wz)
+    tcz = 2.0 * ((-qx) * wy - (-qy) * wx)
+    wlx = (wx + qw * tcx + ((-qy) * tcz - (-qz) * tcy)) * 0.5
+    wly = (wy + qw * tcy + ((-qz) * tcx - (-qx) * tcz)) * 0.5
+    wlz = (wz + qw * tcz + ((-qx) * tcy - (-qy) * tcx)) * 0.5
+    gx = -2.0 * (qx * qz - qw * qy)
+    gy = -2.0 * (qy * qz + qw * qx)
+    gz = 2.0 * (qx * qx + qy * qy) - 1.0
+
+    p_act = tl.zeros((32,), dtype=tl.float32)
+    if add_noise:
+        scale_u = 2.0 / 16777216.0
+        u0 = (_sapo_hash_u32(w, h_idx * 128 + o32, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        p_pos = p_pos + u0 * tl.load(PROP_NLIM_ptr + o32, mask=m29, other=0.0)
+        u1 = (_sapo_hash_u32(w, h_idx * 128 + 29 + o32, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        qd_j = qd_j + u1 * tl.load(PROP_NLIM_ptr + 29 + o32, mask=m29, other=0.0)
+        u2 = (_sapo_hash_u32(w, h_idx * 128 + 64 + o32, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        p_act = u2 * tl.load(PROP_NLIM_ptr + 64 + o32, mask=m29, other=0.0)
+
+        u58 = (_sapo_hash_u32(w, h_idx * 128 + 58, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        u59 = (_sapo_hash_u32(w, h_idx * 128 + 59, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        u60 = (_sapo_hash_u32(w, h_idx * 128 + 60, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        u61 = (_sapo_hash_u32(w, h_idx * 128 + 61, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        u62 = (_sapo_hash_u32(w, h_idx * 128 + 62, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        u63 = (_sapo_hash_u32(w, h_idx * 128 + 63, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        wlx = wlx + u58 * tl.load(PROP_NLIM_ptr + 58)
+        wly = wly + u59 * tl.load(PROP_NLIM_ptr + 59)
+        wlz = wlz + u60 * tl.load(PROP_NLIM_ptr + 60)
+        gx = gx + u61 * tl.load(PROP_NLIM_ptr + 61)
+        gy = gy + u62 * tl.load(PROP_NLIM_ptr + 62)
+        gz = gz + u63 * tl.load(PROP_NLIM_ptr + 63)
+
+    h_dst = (w * H_HIST + h_idx) * 93
+    tl.store(OUT_H_ptr + h_dst + o32, p_pos.to(tl.bfloat16), mask=m29)
+    tl.store(OUT_H_ptr + h_dst + 29 + o32, qd_j.to(tl.bfloat16), mask=m29)
+    tl.store(OUT_H_ptr + h_dst + 58, wlx.to(tl.bfloat16))
+    tl.store(OUT_H_ptr + h_dst + 59, wly.to(tl.bfloat16))
+    tl.store(OUT_H_ptr + h_dst + 60, wlz.to(tl.bfloat16))
+    tl.store(OUT_H_ptr + h_dst + 61, gx.to(tl.bfloat16))
+    tl.store(OUT_H_ptr + h_dst + 62, gy.to(tl.bfloat16))
+    tl.store(OUT_H_ptr + h_dst + 63, gz.to(tl.bfloat16))
+    tl.store(OUT_H_ptr + h_dst + 64 + o32, p_act.to(tl.bfloat16), mask=m29)
+
+    if WRITE_AOBS:
+        a_dst = w * AOBS_DIM + h_idx * 93
+        tl.store(OUT_AOBS_ptr + a_dst + o32, p_pos.to(tl.bfloat16), mask=m29)
+        tl.store(OUT_AOBS_ptr + a_dst + 29 + o32, qd_j.to(tl.bfloat16), mask=m29)
+        tl.store(OUT_AOBS_ptr + a_dst + 58, wlx.to(tl.bfloat16))
+        tl.store(OUT_AOBS_ptr + a_dst + 59, wly.to(tl.bfloat16))
+        tl.store(OUT_AOBS_ptr + a_dst + 60, wlz.to(tl.bfloat16))
+        tl.store(OUT_AOBS_ptr + a_dst + 61, gx.to(tl.bfloat16))
+        tl.store(OUT_AOBS_ptr + a_dst + 62, gy.to(tl.bfloat16))
+        tl.store(OUT_AOBS_ptr + a_dst + 63, gz.to(tl.bfloat16))
+        tl.store(OUT_AOBS_ptr + a_dst + 64 + o32, p_act.to(tl.bfloat16), mask=m29)
+
+
+@triton.jit
+def _fused_reset_aobs_pack_kernel(
+    PROP_ptr,          # [N_SUB, 93] fp32
+    ANC_ptr,           # [N_SUB, 9] fp32
+    RERR_ptr,          # [N_SUB, 4] fp32
+    PROP_NLIM_ptr,     # [93] fp32
+    ANC_NLIM_ptr,      # [ANC_A_DIM] fp32
+    RNG_ptr,           # [1] int32
+    OUT_P_ptr,         # [N_SUB, 93] bf16
+    OUT_A_ptr,         # [N_SUB, ANC_A_DIM] bf16
+    OUT_H_ptr,         # [N_SUB, H_HIST, 93] bf16
+    OUT_AOBS_ptr,      # [N_SUB, AOBS_DIM] bf16
+    W_OFF,
+    CLEAN_N,
+    H_HIST: tl.constexpr,
+    ANC_STRIDE: tl.constexpr,
+    ANC_A_DIM: tl.constexpr,
+    AOBS_DIM: tl.constexpr,
+    DEPLOYABLE: tl.constexpr,
+    OBS_NOISE: tl.constexpr,
+):
+    lw = tl.program_id(0).to(tl.int64)
+    abs_w = lw + W_OFF
+    add_noise = OBS_NOISE and (abs_w >= CLEAN_N)
+    seed = (tl.load(RNG_ptr).to(tl.int64) + 17) if OBS_NOISE else tl.full((), 0, tl.int64)
+    scale_u = 2.0 / 16777216.0
+
+    o128 = tl.arange(0, 128)
+    m93 = o128 < 93
+    p = tl.load(PROP_ptr + lw * 93 + o128, mask=m93, other=0.0).to(tl.float32)
+    if add_noise:
+        up = (_sapo_hash_u32(abs_w, o128, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        p = p + up * tl.load(PROP_NLIM_ptr + o128, mask=m93, other=0.0)
+    p16 = p.to(tl.bfloat16)
+    tl.store(OUT_P_ptr + lw * 93 + o128, p16, mask=m93)
+
+    h_base = lw * (H_HIST * 93)
+    a_base = lw * AOBS_DIM
+    for j in tl.static_range(0, H_HIST):
+        tl.store(OUT_H_ptr + h_base + j * 93 + o128, p16, mask=m93)
+        tl.store(OUT_AOBS_ptr + a_base + j * 93 + o128, p16, mask=m93)
+
+    o16 = tl.arange(0, 16)
+    ma = o16 < ANC_A_DIM
+    if DEPLOYABLE:
+        anc = tl.load(ANC_ptr + lw * ANC_STRIDE + 3 + o16, mask=ma, other=0.0).to(tl.float32)
+    else:
+        m_a9 = o16 < 9
+        m_r4 = (o16 >= 9) & ma
+        a9 = tl.load(ANC_ptr + lw * ANC_STRIDE + o16, mask=m_a9, other=0.0).to(tl.float32)
+        r4 = tl.load(RERR_ptr + lw * 4 + (o16 - 9), mask=m_r4, other=0.0).to(tl.float32)
+        anc = tl.where(m_a9, a9, r4)
+    if add_noise:
+        ua = (_sapo_hash_u32(abs_w, 256 + o16, seed) & 0x00FFFFFF).to(tl.float32) * scale_u - 1.0
+        anc = anc + ua * tl.load(ANC_NLIM_ptr + o16, mask=ma, other=0.0)
+    anc16 = anc.to(tl.bfloat16)
+    tl.store(OUT_A_ptr + lw * ANC_A_DIM + o16, anc16, mask=ma)
+    tl.store(OUT_AOBS_ptr + a_base + H_HIST * 93 + o16, anc16, mask=ma)
+
+
+@triton.jit
+def _merge_oracle_ema_flags_kernel(
+    BR_VALID_ptr,      # [W_BR] uint8
+    EMA_OVER_ptr,      # [W] uint8
+    PA0_ptr,           # [W, 29] fp32
+    PA2_0_ptr,         # [W, 29] fp32
+    ENV_FS_ptr,        # [W] uint8
+    ENV_RV_ptr,        # [W] int32
+    ENV_REV_ptr,       # [W] int32
+    RST_HIST_ptr,      # [N_DIRTY, HIST_ELEMS] bf16
+    RST_AOBS_ptr,      # [N_DIRTY, AOBS_DIM] bf16
+    RST_COBS_ptr,      # [N_DIRTY, COBS_DIM] bf16
+    HIST0_ptr,         # [W, HIST_ELEMS] bf16
+    AOBS0_ptr,         # [W, AOBS_DIM] bf16
+    COBS0_ptr,         # [W, COBS_DIM] bf16
+    BR_ONLY_OUT_ptr,   # [W_BR] uint8
+    S_DIRTY,
+    BR_START,
+    W_BR,
+    HAS_ORACLE: tl.constexpr,
+    HAS_EMA: tl.constexpr,
+    HAS_PA2: tl.constexpr,
+    HAS_FC: tl.constexpr,
+    HIST_ELEMS: tl.constexpr,
+    AOBS_DIM: tl.constexpr,
+    COBS_DIM: tl.constexpr,
+    BLOCK_G: tl.constexpr,
+):
+    i = tl.program_id(0).to(tl.int64)
+    w = S_DIRTY + i
+    is_ema = (tl.load(EMA_OVER_ptr + w) != 0) if HAS_EMA else tl.full((), 0, tl.int1)
+    br_idx = w - BR_START
+    in_br = HAS_ORACLE and (br_idx >= 0) and (br_idx < W_BR)
+    is_br_raw = (tl.load(BR_VALID_ptr + br_idx) != 0) if in_br else tl.full((), 0, tl.int1)
+    is_br_only = is_br_raw & (~is_ema)
+    if in_br:
+        tl.store(BR_ONLY_OUT_ptr + br_idx, tl.where(is_br_only, 1, 0).to(tl.uint8))
+
+    any_dirty = is_ema | is_br_only
+    if not any_dirty:
+        return
+
+    if HAS_PA2:
+        o32 = tl.arange(0, 32)
+        m29 = o32 < 29
+        tl.store(PA2_0_ptr + w * 29 + o32, tl.load(PA0_ptr + w * 29 + o32, mask=m29, other=0.0), mask=m29)
+
+    if HAS_FC:
+        tl.store(ENV_FS_ptr + w, tl.where(is_ema, 1, 0).to(tl.uint8))
+        tl.store(ENV_RV_ptr + w, tl.full((), -1, tl.int32))
+        tl.store(ENV_REV_ptr + w, tl.full((), -1, tl.int32))
+
+    cb_src = i * COBS_DIM
+    cb_dst = w * COBS_DIM
+    for off in tl.static_range(0, COBS_DIM, BLOCK_G):
+        idx = off + tl.arange(0, BLOCK_G)
+        m = idx < COBS_DIM
+        tl.store(COBS0_ptr + cb_dst + idx, tl.load(RST_COBS_ptr + cb_src + idx, mask=m, other=0.0), mask=m)
+
+    if is_br_only:
+        hb_src = i * HIST_ELEMS
+        hb_dst = w * HIST_ELEMS
+        for off in tl.static_range(0, HIST_ELEMS, BLOCK_G):
+            idx = off + tl.arange(0, BLOCK_G)
+            m = idx < HIST_ELEMS
+            tl.store(HIST0_ptr + hb_dst + idx, tl.load(RST_HIST_ptr + hb_src + idx, mask=m, other=0.0), mask=m)
+        ab_src = i * AOBS_DIM
+        ab_dst = w * AOBS_DIM
+        for off in tl.static_range(0, AOBS_DIM, BLOCK_G):
+            idx = off + tl.arange(0, BLOCK_G)
+            m = idx < AOBS_DIM
+            tl.store(AOBS0_ptr + ab_dst + idx, tl.load(RST_AOBS_ptr + ab_src + idx, mask=m, other=0.0), mask=m)
+
+
+@triton.jit
+def _bwd_inject_gr_sc_kernel(
+    BAD_ptr,           # [W] uint8
+    RSCALE_ptr,        # [1] fp32
+    SC_DQ_ptr,         # [W, 29] fp32
+    GR_ptr,            # [W] fp32 (out)
+    GQ_ptr,            # [W, 36] fp32 (in/out)
+    HAS_SC: tl.constexpr,
+):
+    w = tl.program_id(0).to(tl.int64)
+    bad = tl.load(BAD_ptr + w) != 0
+    rscale = tl.load(RSCALE_ptr)
+    gr = tl.where(bad, 0.0, rscale)
+    tl.store(GR_ptr + w, gr)
+    if HAS_SC:
+        o32 = tl.arange(0, 32)
+        m29 = o32 < 29
+        gq = tl.load(GQ_ptr + w * 36 + 7 + o32, mask=m29, other=0.0)
+        sc = tl.load(SC_DQ_ptr + w * 29 + o32, mask=m29, other=0.0)
+        tl.store(GQ_ptr + w * 36 + 7 + o32, gq - sc * gr, mask=m29)
 
 
 def _parse_float_list(vals: list[str] | None) -> list[float]:
@@ -75,6 +442,12 @@ def _parse_float_list(vals: list[str] | None) -> list[float]:
     return out
 
 
+def _parse_int_tuple(val: str | None) -> tuple[int, ...]:
+    if not val:
+        return ()
+    return tuple(int(tok.strip()) for tok in str(val).split(",") if tok.strip() and int(tok.strip()) > 0)
+
+
 def _fmt_wall_tag(sec: float, *, is_mins: bool) -> str:
     if is_mins:
         m = sec / 60.0
@@ -84,19 +457,63 @@ def _fmt_wall_tag(sec: float, *, is_mins: bool) -> str:
     return f"wall_{int(round(sec))}s"
 
 
+class _UniformResetSampler:
+    """Lightweight CUDA-Graph-safe uniform frame sampler fallback for non-BONES clip libraries."""
+
+    def __init__(self, task: G1TrackingTask):
+        valid_idx = torch.nonzero(task.valid_frames, as_tuple=False).squeeze(-1).to(torch.int32).contiguous()
+        self.valid_idx = valid_idx
+        self.n_valid = max(int(valid_idx.shape[0]), 1)
+        self.device = task.device
+
+    @torch.no_grad()
+    def sample_frames_into(self, out_frames: torch.Tensor) -> None:
+        r = torch.randint(0, self.n_valid, out_frames.shape, device=self.device, dtype=torch.int64)
+        out_frames.copy_(self.valid_idx[r])
+
+    @torch.no_grad()
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        return
+
+
+def apply_bare_sim_overrides(args: argparse.Namespace) -> None:
+    """Apply unconstrained bare-sim 2x2 fairness overrides (no noise, no DR, no SC, friction=1.0)."""
+    if not bool(getattr(args, "bare_sim", False)):
+        return
+    args.no_obs_noise = True
+    args.no_reset_noise = True
+    args.no_dr = True
+    args.train_floor_friction = 1.0
+    args.clean_env_share = 0.0
+    args.sc_body_weight = 0.0
+    args.sc_leg_weight = 0.0
+    args.sc_project_soft_limits = False
+    args.sc_pinit_gap = 0.0
+    args.mid_pa_jitter = 0.0
+
+
 class SAPOTrainer:
-    """100% CUDA-Graph-captured SAPO-style pure 1st-order Max-Ent FOAC trainer (V(s), zero PODS)."""
+    """100% CUDA-Graph-captured MimicDuo-Pelvis first-order Max-Ent FOAC trainer on G1CUDA."""
 
     def __init__(self, args: argparse.Namespace):
+        apply_bare_sim_overrides(args)
         self.args = args
         self.device = torch.device(args.device)
         dev = self.device
         self.term_pen = None if args.no_term_penalty else tuple(args.term_penalty)
+        self.goal_offsets = parse_goal_offsets(getattr(args, "goal_offsets", ""))
+        if self.goal_offsets is not None:
+            args.goal_steps = len(self.goal_offsets)
+
+        self.root_anchor_mode = str(getattr(args, "root_anchor_mode", "pelvis"))
+        self.anchor_pelvis = self.root_anchor_mode == "pelvis"
+        self.bare_sim = bool(getattr(args, "bare_sim", False))
 
         self.task = G1TrackingTask(
             device=dev,
             clips=args.clips,
             goal_steps=args.goal_steps,
+            goal_offsets=self.goal_offsets,
             action_range=args.action_range,
             residual_action=args.residual_action,
             term_penalty=self.term_pen,
@@ -107,17 +524,22 @@ class SAPOTrainer:
             obs_hist=args.obs_hist,
             use_mberr=args.use_mberr,
             ori_mode=args.ori_mode,
+            baked_path=args.g1_model,
+            anchor_pelvis=self.anchor_pelvis,
         )
         self.is_bones = bool(self.task.is_bones)
         self.bones_lib = self.task.bones_lib
 
         tp_w, tp_dz0, tp_dg0 = self.term_pen if self.term_pen is not None else (0.0, 0.08, 0.10)
+        self.w_action_rate = float(getattr(args, "w_action_rate", -0.1))
+        self.w_action_acc = float(getattr(args, "w_action_acc", 0.0))
+        self.use_action_acc = self.w_action_acc != 0.0
         task_kw = dict(
             substeps=args.g1_substeps,
             dt=args.g1_dt,
             max_iterations=args.g1_max_iters,
             solver_tol=1e-4,
-            floor_friction=1.0,
+            floor_friction=float(getattr(args, "train_floor_friction", 1.0)),
             use_implicit_stiffness=True,
             warm_start=True,
             clamp_mode=1,
@@ -125,10 +547,16 @@ class SAPOTrainer:
             model_path=args.g1_model,
             residual_action=args.residual_action,
             action_rate_setpoint=True,
+            w_action_rate=self.w_action_rate,
+            w_action_acc=self.w_action_acc,
             tp_w=tp_w,
             tp_dz0=tp_dz0,
             tp_dtilt0=tp_dg0,
         )
+        _eng_supports_pelvis = "anchor_pelvis" in inspect.signature(G1TaskEngine.__init__).parameters
+        if _eng_supports_pelvis:
+            task_kw["anchor_pelvis"] = self.anchor_pelvis
+        self._need_pelvis_ori_fallback = bool(self.anchor_pelvis and (not _eng_supports_pelvis))
         self._task_kw_base = dict(task_kw)
         self.w = int(args.num_envs)
         self.h = int(args.horizon)
@@ -138,15 +566,8 @@ class SAPOTrainer:
         if self.is_bones and self.bones_lib is not None:
             self.bones_lib.bind_engine(self.sim)
 
-        eval_kw = dict(task_kw)
-        if bool(args.eval_strict_5ms) or float(args.stage2_wall_s) > 0.0:
-            eval_kw["dt"] = 0.005
-            eval_kw["substeps"] = 4
-            eval_kw["max_iterations"] = 12
-        self.sim_eval = None if self.is_bones else G1TaskEngine(self.task.n_clips, max_horizon=0, **eval_kw)
-
-        aobs_sym = build_aobs_map(args.actor_obs_mode, args.obs_hist, args.goal_steps) if args.sym else None
-        cobs_sym = build_cobs_map(args.goal_steps, args.use_mberr) if args.sym else None
+        aobs_sym = build_aobs_map(args.actor_obs_mode, args.obs_hist, self.task.goal_steps) if args.sym else None
+        cobs_sym = build_cobs_map(self.task.goal_steps, args.use_mberr) if args.sym else None
         emb_norm = "rms" if args.sym else "ln"
 
         self.actor_obs_norm = (
@@ -158,6 +579,17 @@ class SAPOTrainer:
             FastRunningNorm(self.task.critic_obs_dim, device=dev, eps=args.obs_norm_eps, sym_map=cobs_sym)
             if args.obs_norm
             else None
+        )
+
+        goal_enc_dim = int(getattr(args, "goal_enc_dim", 0))
+        goal_dim = int(self.task.actor_goal_ref_dim) if goal_enc_dim > 0 else 0
+        goal_enc_hidden = _parse_int_tuple(getattr(args, "goal_enc_hidden", "512,256")) if goal_enc_dim > 0 else ()
+        actor_hidden_dims = _parse_int_tuple(getattr(args, "actor_hidden_dims", "")) or None
+        self.action_head_beta = float(getattr(args, "action_head_beta", 0.0))
+        self.startup_cfg = StartupAlignConfig(
+            fresh_mode=str(getattr(args, "fresh_mode", "off")),  # type: ignore[arg-type]
+            frame0_align_frac=float(getattr(args, "frame0_align_frac", 0.0)),
+            mid_pa_jitter=float(getattr(args, "mid_pa_jitter", 0.08)),
         )
 
         self.actor_mod = FlashSACActor(
@@ -172,6 +604,11 @@ class SAPOTrainer:
             log_std_max=args.log_std_max,
             mean_scale=args.actor_mean_scale,
             std_bias_init=args.std_bias_init,
+            goal_dim=goal_dim,
+            goal_enc_dim=goal_enc_dim,
+            goal_enc_hidden=goal_enc_hidden,
+            hidden_dims=actor_hidden_dims,
+            action_head_beta=self.action_head_beta,
             device=dev,
         ).to(dev)
         has_ema = (float(args.actor_ema_tau) > 0.0) or (args.ema_tau_start is not None)
@@ -181,7 +618,42 @@ class SAPOTrainer:
             for p in self.eval_actor_mod.parameters():
                 p.requires_grad_(False)
 
-        # Pure State-Value Double HLG-32 Critic V_1(s), V_2(s) (input_dim = cobs_dim ONLY, action_dim = 0!)
+        self.action_range = float(self.task.action_range)
+        self.critic_dist = str(getattr(args, "critic_dist", "scalar_huber"))
+        self.scalar_huber_delta = float(getattr(args, "scalar_huber_delta", 1.0))
+        self.critic_every = max(int(getattr(args, "critic_every", 1)), 1)
+        self.v_updates = max(int(args.v_updates), 1)
+        self.save_critic_in_wall_ckpt = getattr(args, "save_critic_in_wall_ckpt", None)
+        self.lr_boost_mult = float(getattr(args, "lr_boost_mult", 1.0))
+        self.lr_boost_hold = int(getattr(args, "lr_boost_hold", 0))
+        self.lr_boost_decay = int(getattr(args, "lr_boost_decay", 0))
+        self.lr_decay_start = int(getattr(args, "lr_decay_start", 0))
+        self._q0_f32 = self.task.q0.to(dev).float().contiguous()
+
+        self.fast_actor = FastActor(
+            self.actor_mod,
+            eval_actor=self.eval_actor_mod,
+            lr_init=args.lr_actor,
+            lr_peak=args.lr_actor,
+            lr_end=args.lr_actor_end,
+            warmup_steps=args.lr_warmup_iters,
+            decay_steps=max(args.lr_decay_iters, 1),
+            max_norm=0.0,
+            ema_tau=args.actor_ema_tau,
+            ema_tau_start=args.ema_tau_start,
+            ema_ramp_steps=args.ema_ramp_steps,
+            opt_type=args.opt,
+            muon_lr_mult=args.muon_lr_mult,
+            muon_steps=args.muon_steps,
+            obs_norm=self.actor_obs_norm,
+            sym_in_map=aobs_sym,
+        )
+        self.fast_actor.pack.boost_mult = self.lr_boost_mult
+        self.fast_actor.pack.boost_hold = self.lr_boost_hold
+        self.fast_actor.pack.boost_decay = self.lr_boost_decay
+        self.fast_actor.pack.decay_start = self.lr_decay_start
+
+        critic_type = "scalar" if self.critic_dist in ("scalar", "scalar_huber", "scalar_mse") else "c51"
         self.v_mod = FlashSACDoubleCritic(
             num_blocks=args.critic_blocks,
             input_dim=self.task.critic_obs_dim,
@@ -193,8 +665,8 @@ class SAPOTrainer:
             norm_type="ln",
             emb_norm_type=emb_norm,
             act="silu",
-            critic_type="c51",
-            critic_dist="hlg",
+            critic_type=critic_type,
+            critic_dist=self.critic_dist,
             zero_init_head=args.zero_init_critic_head,
             device=dev,
         ).to(dev)
@@ -203,49 +675,32 @@ class SAPOTrainer:
         for p in self.target_v_mod.parameters():
             p.requires_grad_(False)
 
-        self.v_updates = max(int(args.v_updates), 1)
-        self.is_pods = str(getattr(args, "actor_update_mode", "sapo")) == "pods"
-        self.pods_steps = max(int(getattr(args, "pods_steps", 8)), 1)
-        self.pods_act_noise = float(getattr(args, "pods_act_noise", 0.05))
-        actor_step_mult = self.pods_steps if self.is_pods else 1
-        self.fast_actor = FastActor(
-            self.actor_mod,
-            eval_actor=self.eval_actor_mod,
-            lr_init=args.lr_actor,
-            lr_peak=args.lr_actor,
-            lr_end=args.lr_actor_end,
-            warmup_steps=args.lr_warmup_iters * actor_step_mult,
-            decay_steps=max(args.lr_decay_iters * actor_step_mult, 1),
-            max_norm=float(args.actor_grad_clip) if self.is_pods else 0.0,
-            ema_tau=args.actor_ema_tau,
-            ema_tau_start=args.ema_tau_start,
-            ema_ramp_steps=args.ema_ramp_steps,
-            opt_type=args.opt,
-            muon_lr_mult=args.muon_lr_mult,
-            muon_steps=args.muon_steps,
-            obs_norm=self.actor_obs_norm,
-            sym_in_map=aobs_sym,
-        )
+        crit_step_mult = self.v_updates
         self.fast_v = FastDoubleCritic(
             self.v_mod,
             self.target_v_mod,
             lr_init=args.lr_critic,
             lr_peak=args.lr_critic,
             lr_end=args.lr_critic_end,
-            warmup_steps=args.lr_warmup_iters * self.v_updates,
-            decay_steps=max(args.lr_decay_iters * self.v_updates, 1),
+            warmup_steps=args.lr_warmup_iters * crit_step_mult,
+            decay_steps=max(args.lr_decay_iters * crit_step_mult, 1),
             max_norm=args.critic_grad_clip,
             tau=args.tau,
             cobs_dim=self.task.critic_obs_dim,
             action_dim=0,
-            critic_dist="hlg",
+            critic_dist=self.critic_dist,
             hlg_sigma_ratio=args.hlg_sigma_ratio,
+            scalar_huber_delta=self.scalar_huber_delta,
             opt_type=args.opt,
             muon_lr_mult=args.muon_lr_mult,
             muon_steps=args.muon_steps,
             obs_norm=self.critic_obs_norm,
             sym_cobs_map=cobs_sym,
         )
+        self.fast_v.pack.boost_mult = self.lr_boost_mult
+        self.fast_v.pack.boost_hold = self.lr_boost_hold * crit_step_mult
+        self.fast_v.pack.boost_decay = self.lr_boost_decay * crit_step_mult
+        self.fast_v.pack.decay_start = self.lr_decay_start * crit_step_mult
         if getattr(args, "v_tau_start", None) is not None and float(args.v_tau_start) > 0.0:
             self.fast_v.pack.tau_start = float(args.v_tau_start)
             self.fast_v.pack.ema_ramp_steps = max(int(getattr(args, "v_tau_ramp_steps", 20000)), 1)
@@ -259,8 +714,13 @@ class SAPOTrainer:
         self.temp_v_t = torch.zeros((1,), dtype=torch.float32, device=dev)
         self.temp_step_t = torch.zeros((1,), dtype=torch.int32, device=dev)
 
-        self.reward_normalizer = RewardNormalizer(gamma=args.gamma, g_max=5.0, device=dev)
+        self.reward_normalizer = FastRewardNormalizer(gamma=args.gamma, g_max=5.0, device=dev)
         self.reward_normalizer._ensure_g_r_shape(self.w)
+        self.total_wall_s: float | None = (
+            float(args.max_wall_mins) * 60.0
+            if getattr(args, "max_wall_mins", None) is not None
+            else (float(args.max_wall_s) if getattr(args, "max_wall_s", None) is not None else None)
+        )
         self.failure_curr: BonesFailureCurriculum | None = None
         if self.is_bones:
             assert self.bones_lib is not None
@@ -279,6 +739,20 @@ class SAPOTrainer:
                     reverse_top_k=int(args.reverse_top_k),
                     use_carried_states=bool(args.use_carried_states),
                     seed=int(args.seed),
+                    review_share_end=getattr(args, "review_share_end", None),
+                    reverse_share_end=getattr(args, "reverse_share_end", None),
+                    stage2_start_frac=float(getattr(args, "stage2_start_frac", 0.5)),
+                    stage2_ramp_frac=float(getattr(args, "stage2_ramp_frac", 0.2)),
+                    total_wall_s=self.total_wall_s,
+                    exam_every_s=float(args.exam_every_s) if float(args.exam_every_s) > 0.0 else 300.0,
+                    exam_every_s_stage2=getattr(args, "exam_every_s_stage2", None),
+                    real_falls_only=bool(getattr(args, "real_falls_only", False)),
+                    stage2_real_falls_only=bool(getattr(args, "stage2_real_falls_only", False)),
+                    real_fall_top_k=int(getattr(args, "real_fall_top_k", 0)),
+                    frontier_share=float(getattr(args, "frontier_share", 0.0)),
+                    frontier_share_end=getattr(args, "frontier_share_end", None),
+                    frontier_win_frames=int(getattr(args, "frontier_win_frames", 50)),
+                    hard_floor_q=float(getattr(args, "hard_floor_q", 0.0)),
                 )
                 self.sampler = self.failure_curr
             else:
@@ -290,15 +764,37 @@ class SAPOTrainer:
                     fail_reset=args.fail_reset,
                 )
         else:
-            self.sampler = FastResetSampler(
-                self.task,
-                self.w,
-                mode=args.reset_sampling,
-                def_share=args.def_share,
-                fail_reset=args.fail_reset,
-            )
+            self.sampler = _UniformResetSampler(self.task)
 
-        # Pillar 1: Differentiable Self-Collision Clearance & Feasible Start States (P_init)
+        # Hybrid W_online + W_branch G1CUDA OracleBranch off-state parallel branching
+        self.hist_frame_dim = int(self.task.hist_frame_dim)
+        oracle_frac = float(getattr(args, "oracle_branch_frac", 0.0))
+        self.oracle_mgr: OracleBranchManager | None = None
+        self._oracle_false_br: torch.Tensor | None = None
+        self._oracle_neg1_br: torch.Tensor | None = None
+        if oracle_frac > 0.0:
+            w_online = max(1, min(self.w - 1, int(self.w * (1.0 - oracle_frac))))
+            br_start = w_online
+            br_count = self.w - w_online
+            self.oracle_mgr = OracleBranchManager(
+                total_envs=self.w,
+                w_online=w_online,
+                branch_start=br_start,
+                branch_count=br_count,
+                obs_hist=int(self.task.obs_hist),
+                proprio_dim=self.hist_frame_dim,
+                hard_frac=float(getattr(args, "oracle_hard_frac", 0.5)),
+                hard_frac_end=float(getattr(args, "oracle_hard_frac_end", 0.85)),
+                branch_clean_physics=bool(getattr(args, "oracle_clean_phys", False)),
+                device=dev,
+            )
+            self._oracle_false_br = torch.zeros((self.oracle_mgr.w_branch,), dtype=torch.bool, device=dev)
+            self._oracle_neg1_br = torch.full((self.oracle_mgr.w_branch,), -1, dtype=torch.int32, device=dev)
+            if self.failure_curr is not None:
+                self.failure_curr.attach_oracle_pool(self.oracle_mgr.pool, online_envs=0)
+
+        # Native Analytic CUDA Capsule Self-Collision Clearance & Optional P_init
+        sc_bin = getattr(args, "sc_bin", None) or str(DEFAULT_SC_BIN)
         self.sc_cost: G1SelfCollisionCost | None = (
             G1SelfCollisionCost(
                 dev,
@@ -307,18 +803,27 @@ class SAPOTrainer:
                 body_weight=float(args.sc_body_weight),
                 body_margin=float(args.sc_body_margin),
                 body_floor=float(args.sc_body_floor),
-                use_bf16=True,
+                quad_barrier=bool(getattr(args, "sc_quad", False)),
+                project_soft_limits=bool(getattr(args, "sc_project_soft_limits", False)),
+                soft_limit_ratio=float(getattr(args, "sc_soft_limit_ratio", 0.90)),
+                bin_path=sc_bin,
             )
             if (float(args.sc_leg_weight) > 0.0 or float(args.sc_body_weight) > 0.0)
             else None
         )
         self.leg_sep: G1LegSeparator | None = (
-            G1LegSeparator(self.task.ctrl_lo, self.task.ctrl_hi, dev, gap=float(args.sc_pinit_gap))
+            G1LegSeparator(
+                self.task.ctrl_lo,
+                self.task.ctrl_hi,
+                dev,
+                gap=float(args.sc_pinit_gap),
+                bin_path=sc_bin,
+            )
             if float(args.sc_pinit_gap) > 0.0
             else None
         )
 
-        # Pillar 3: ReferenceActionPrior velocity feedforward & 50% Noise-Free Collection
+        # ReferenceActionPrior velocity feedforward & Clean-env share
         self.action_prior_rho = float(args.action_prior_rho)
         self._prior_vel_coeff_act = (
             (self.action_prior_rho * KD_OVER_KP_G1)
@@ -327,10 +832,8 @@ class SAPOTrainer:
         self._act_exec_buf = torch.empty((self.w, G1_NU), dtype=torch.float32, device=dev)
 
         self.clean_n = max(0, min(self.w, int(round(self.w * float(args.clean_env_share)))))
-        self._clean_mask_1d = torch.arange(self.w, device=dev) < self.clean_n
-        self._clean_mask_2d = self._clean_mask_1d.unsqueeze(-1)
 
-        # Pillar 2: G1CUDA Full-Library Real-Physics Exam
+        # G1CUDA Full-Library Incremental Real-Physics Exam
         self.exam_runner: G1CudaFullLibraryExam | None = (
             G1CudaFullLibraryExam(
                 self.bones_lib,
@@ -348,8 +851,60 @@ class SAPOTrainer:
                 segment=int(args.exam_segment),
                 runup=int(args.exam_runup),
                 leg_separator=self.leg_sep,
+                incremental=bool(getattr(args, "exam_incremental", False)),
+                near_thresh=float(getattr(args, "exam_near_thresh", 0.35)),
+                rot_period=int(getattr(args, "exam_rot_period", 8)),
+                anchor_pelvis=self.anchor_pelvis,
             )
             if (self.is_bones and float(args.exam_every_s) > 0.0)
+            else None
+        )
+
+        # Real-Physics EMA Deployment Stream
+        self.ema_stream_frac = float(getattr(args, "ema_stream_frac", 0.0))
+        self.ema_stream: RealPhysicsEMAStream | None = (
+            RealPhysicsEMAStream(
+                self.task,
+                width=int(getattr(args, "ema_stream_width", 2048)),
+                steps_per_iter=int(getattr(args, "ema_stream_steps", 2)),
+                dt=float(args.g1_dt),
+                substeps=int(args.g1_substeps),
+                max_iters=int(args.g1_max_iters),
+                floor_friction=1.0,
+                model_path=args.g1_model,
+                sc_bin=sc_bin,
+                sc_pinit_gap=float(args.sc_pinit_gap),
+                leg_separator=self.leg_sep,
+                residual_action=bool(args.residual_action),
+                action_range=float(self.action_range),
+                action_prior_rho=self.action_prior_rho,
+                obs_applied_action=False,
+                obs_hist=int(self.task.obs_hist),
+                goal_steps=int(self.task.goal_steps),
+                priority_mix=float(getattr(args, "ema_stream_priority_mix", 0.0)),
+                use_bf16_actor=True,
+                anchor_pelvis=self.anchor_pelvis,
+                device=dev,
+            )
+            if self.ema_stream_frac > 0.0
+            else None
+        )
+        self._true_w = torch.ones((self.w,), dtype=torch.bool, device=dev)
+        self._neg1_w = torch.full((self.w,), -1, dtype=torch.int32, device=dev)
+
+        # Actor-Only Late Explicit Survival Barrier (zero-recapture GPU P_t)
+        self.actor_fail_penalty = float(getattr(args, "actor_fail_penalty", 0.0))
+        self.actor_fail_tau_z = float(getattr(args, "actor_fail_tau_z", 0.015))
+        self.actor_fail_tau_g = float(getattr(args, "actor_fail_tau_g", 0.03))
+        self._actor_fail_P_t = torch.zeros((1,), dtype=torch.float32, device=dev)
+
+        # Mid-Clip History De-Aliasing
+        self.mid_hist_from_ref = bool(getattr(args, "mid_hist_from_ref", False))
+        self._rst_used_carry = torch.zeros((self.w,), dtype=torch.bool, device=dev)
+        self._mid_hist_mask = torch.zeros((self.w,), dtype=torch.bool, device=dev)
+        self._mid_ref_prop_buf = (
+            torch.empty((self.w, self.hist_frame_dim), dtype=torch.float32, device=dev)
+            if self.mid_hist_from_ref
             else None
         )
 
@@ -365,17 +920,19 @@ class SAPOTrainer:
             if bool(getattr(args, "v_bound", False))
             else None
         )
-        self.clip_end_pre = (str(getattr(args, "clip_end_boot", "next")) == "pre")
+        self.clip_end_pre = str(getattr(args, "clip_end_boot", "next")) == "pre"
         self.dr = not args.no_dr
         self.obs_noise = not args.no_obs_noise
         self.reset_noise = not args.no_reset_noise
         self.with_term_penalty = self.term_pen is not None
-        self.deployable = (self.task.actor_obs_mode == "deployable")
+        self.deployable = self.task.actor_obs_mode == "deployable"
         self.obs_hist = int(self.task.obs_hist)
         self.use_mberr = bool(self.task.use_mberr)
         self.ori_mode = str(self.task.ori_mode)
         self.anc_a_dim = 6 if self.deployable else 13
-        self.action_range = float(self.task.action_range)
+        self._anc_a_buf_dim = self.anc_a_dim
+        self._a_gref_off = self.obs_hist * self.hist_frame_dim + self.anc_a_dim
+        self._c_gref_off = (106 + BM_MBERR_DIM) if self.use_mberr else 106
         self.norm_stride = max(h // 4, 1)
 
         if args.short_long_ep and args.max_episode_steps > 125:
@@ -426,27 +983,43 @@ class SAPOTrainer:
             self._bones_idx_cur = None
             self._bones_idx_prev = None
         self._prop_noise_lim = self.task._proprio_noise_lim.contiguous()
+        self._ori_noise_lim = self.task._anchor_noise_lim[3:9].contiguous()
         self._anc_a_noise_lim = (
-            self.task._anchor_noise_lim[3:9].contiguous()
+            self._ori_noise_lim
             if self.deployable
             else torch.cat((self.task._anchor_noise_lim, self.task._root_err_noise_lim), dim=0).contiguous()
         )
 
-        # Rollout trajectory buffers (index 0..hmax; supports seamless progressive horizon expansion!)
-        self.q_buf = [torch.empty((w, G1_NQ), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.v_buf = [torch.empty((w, G1_NV), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.ws_buf = [torch.empty((w, G1_NV), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.pa_buf = [torch.empty((w, G1_NU), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.frame_buf = [torch.empty((w,), dtype=torch.int32, device=dev) for _ in range(hmax + 1)]
-        self.ep_buf = [torch.empty((w,), dtype=torch.int32, device=dev) for _ in range(hmax + 1)]
-        self.fresh_buf = [torch.empty((w,), dtype=torch.uint8, device=dev) for _ in range(hmax + 1)]
-        self.fric_buf = [torch.empty((w,), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.enc_buf = [torch.empty((w, G1_NU), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.com_buf = [torch.empty((w, 3), dtype=torch.float32, device=dev) for _ in range(hmax + 1)]
-        self.hist_buf = [
-            torch.empty((w, self.obs_hist, BM_PROPRIO_DIM), dtype=torch.bfloat16, device=dev)
-            for _ in range(hmax + 1)
-        ]
+        # Contiguous rollout trajectory backing (zero-copy [H, W, ...] views)
+        self.q_buf_all = torch.empty((hmax + 1, w, G1_NQ), dtype=torch.float32, device=dev)
+        self.v_buf_all = torch.empty((hmax + 1, w, G1_NV), dtype=torch.float32, device=dev)
+        self.ws_buf_all = torch.empty((hmax + 1, w, G1_NV), dtype=torch.float32, device=dev)
+        self.pa_buf_all = torch.empty((hmax + 1, w, G1_NU), dtype=torch.float32, device=dev)
+        self.pa2_buf_all = (
+            torch.zeros((hmax + 1, w, G1_NU), dtype=torch.float32, device=dev)
+            if self.use_action_acc
+            else None
+        )
+        self.frame_buf_all = torch.empty((hmax + 1, w), dtype=torch.int32, device=dev)
+        self.ep_buf_all = torch.empty((hmax + 1, w), dtype=torch.int32, device=dev)
+        self.fresh_buf_all = torch.empty((hmax + 1, w), dtype=torch.uint8, device=dev)
+        self.fric_buf_all = torch.empty((hmax + 1, w), dtype=torch.float32, device=dev)
+        self.enc_buf_all = torch.empty((hmax + 1, w, G1_NU), dtype=torch.float32, device=dev)
+        self.com_buf_all = torch.empty((hmax + 1, w, 3), dtype=torch.float32, device=dev)
+        self.hist_buf_all = torch.empty((hmax + 1, w, self.obs_hist, self.hist_frame_dim), dtype=torch.bfloat16, device=dev)
+
+        self.q_buf = [self.q_buf_all[k] for k in range(hmax + 1)]
+        self.v_buf = [self.v_buf_all[k] for k in range(hmax + 1)]
+        self.ws_buf = [self.ws_buf_all[k] for k in range(hmax + 1)]
+        self.pa_buf = [self.pa_buf_all[k] for k in range(hmax + 1)]
+        self.pa2_buf = [self.pa2_buf_all[k] for k in range(hmax + 1)] if self.pa2_buf_all is not None else None
+        self.frame_buf = [self.frame_buf_all[k] for k in range(hmax + 1)]
+        self.ep_buf = [self.ep_buf_all[k] for k in range(hmax + 1)]
+        self.fresh_buf = [self.fresh_buf_all[k] for k in range(hmax + 1)]
+        self.fric_buf = [self.fric_buf_all[k] for k in range(hmax + 1)]
+        self.enc_buf = [self.enc_buf_all[k] for k in range(hmax + 1)]
+        self.com_buf = [self.com_buf_all[k] for k in range(hmax + 1)]
+        self.hist_buf = [self.hist_buf_all[k] for k in range(hmax + 1)]
 
         self.aobs_all = torch.empty((hmax + 1, w, self.task.actor_obs_dim), dtype=torch.bfloat16, device=dev)
         self.cobs_all = torch.empty((hmax + 1, w, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
@@ -459,11 +1032,15 @@ class SAPOTrainer:
         self.bad_all = torch.empty((hmax, w), dtype=torch.bool, device=dev)
         self.cend_all = torch.empty((hmax, w), dtype=torch.bool, device=dev) if self.clip_end_pre else None
 
-        self.q_post = [torch.empty((w, G1_NQ), dtype=torch.float32, device=dev) for _ in range(hmax)]
-        self.v_post = [torch.empty((w, G1_NV), dtype=torch.float32, device=dev) for _ in range(hmax)]
+        self.q_post_all = torch.empty((hmax, w, G1_NQ), dtype=torch.float32, device=dev)
+        self.v_post_all = torch.empty((hmax, w, G1_NV), dtype=torch.float32, device=dev)
+        self.ctrl_buf_all = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev)
+        self.a_nm_buf_all = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev)
+        self.q_post = [self.q_post_all[k] for k in range(hmax)]
+        self.v_post = [self.v_post_all[k] for k in range(hmax)]
         self.ws_post = torch.empty((w, G1_NV), dtype=torch.float32, device=dev)
-        self.ctrl_buf = [torch.empty((w, G1_NU), dtype=torch.float32, device=dev) for _ in range(hmax)]
-        self.a_nm_buf = [torch.empty((w, G1_NU), dtype=torch.float32, device=dev) for _ in range(hmax)]
+        self.ctrl_buf = [self.ctrl_buf_all[k] for k in range(hmax)]
+        self.a_nm_buf = [self.a_nm_buf_all[k] for k in range(hmax)]
         self.frame_post_all = torch.empty((hmax, w), dtype=torch.int32, device=dev)
         self.frame_post = [self.frame_post_all[k] for k in range(hmax)]
         self.rew_raw = torch.empty((w,), dtype=torch.float32, device=dev)
@@ -473,8 +1050,8 @@ class SAPOTrainer:
         self.rerr_post = torch.empty((w, BM_ROOT_ERR_DIM), dtype=torch.float32, device=dev)
         self.mberr_post = torch.empty((w, BM_MBERR_DIM), dtype=torch.float32, device=dev) if self.use_mberr else None
         self.p_noisy_post = torch.empty((w, BM_PROPRIO_DIM), dtype=torch.bfloat16, device=dev)
-        self.a_noisy_post = torch.empty((w, self.anc_a_dim), dtype=torch.bfloat16, device=dev)
-        self.hist_post = torch.empty((w, self.obs_hist, BM_PROPRIO_DIM), dtype=torch.bfloat16, device=dev)
+        self.a_noisy_post = torch.empty((w, self._anc_a_buf_dim), dtype=torch.bfloat16, device=dev)
+        self.hist_post = torch.empty((w, self.obs_hist, self.hist_frame_dim), dtype=torch.bfloat16, device=dev)
         self.aobs_post = torch.empty((w, self.task.actor_obs_dim), dtype=torch.bfloat16, device=dev)
         self.cobs_post = torch.empty((w, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
         self.cobs_H_raw = torch.empty((w, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
@@ -488,12 +1065,40 @@ class SAPOTrainer:
         self.rst_rv_target = torch.full((w,), -1, dtype=torch.int32, device=dev)
         self.rst_rev_target = torch.full((w,), -1, dtype=torch.int32, device=dev)
         self.rst_rev_lead = torch.zeros((w,), dtype=torch.int32, device=dev)
-        self.frame_pre_all = torch.empty((hmax, w), dtype=torch.int32, device=dev)
+        self.frame_pre_all = self.frame_buf_all[:hmax]
+
+        # Native CUDA Capsule SC scratch (K2.5a strided zero-copy fast path)
         self._sc_q_stack = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev) if self.sc_cost is not None else None
         self._sc_qr_stack = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev) if self.sc_cost is not None else None
         self._sc_cost_all = torch.empty((hmax, w), dtype=torch.float32, device=dev) if self.sc_cost is not None else None
         self._sc_dq_all = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev) if self.sc_cost is not None else None
+        self._sc_strided_fn: Any = None
+        self._sc_bones_qr_idx: torch.Tensor | None = None
+        if self.sc_cost is not None and hasattr(self.sc_cost._lib, "g1_launch_capsule_sc_q_strided_fwd_bwd"):
+            _sc_sfn = self.sc_cost._lib.g1_launch_capsule_sc_q_strided_fwd_bwd
+            _sc_sfn.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            ]
+            _sc_sfn.restype = ctypes.c_int
+            self._sc_strided_fn = _sc_sfn
+            if self.is_bones:
+                k_ar = torch.arange(hmax, dtype=torch.int32, device=dev).unsqueeze(1)
+                w_ar = torch.arange(w, dtype=torch.int32, device=dev).unsqueeze(0)
+                self._sc_bones_qr_idx = (k_ar * (2 * w) + w_ar).contiguous()
         self.sc_cost_mean_out = torch.zeros((), dtype=torch.float32, device=dev)
+
         self.rst_rew = torch.empty((w,), dtype=torch.float32, device=dev)
         self.rst_term = torch.empty((w,), dtype=torch.float32, device=dev)
         self.rst_prop = torch.empty((w, BM_PROPRIO_DIM), dtype=torch.float32, device=dev)
@@ -501,65 +1106,67 @@ class SAPOTrainer:
         self.rst_rerr = torch.empty((w, BM_ROOT_ERR_DIM), dtype=torch.float32, device=dev)
         self.rst_mberr = torch.empty((w, BM_MBERR_DIM), dtype=torch.float32, device=dev) if self.use_mberr else None
         self.rst_prop_noisy = torch.empty((w, BM_PROPRIO_DIM), dtype=torch.bfloat16, device=dev)
-        self.rst_anc_a_noisy = torch.empty((w, self.anc_a_dim), dtype=torch.bfloat16, device=dev)
-        self.rst_hist_prop = torch.empty((w, self.obs_hist, BM_PROPRIO_DIM), dtype=torch.bfloat16, device=dev)
+        self.rst_anc_a_noisy = torch.empty((w, self._anc_a_buf_dim), dtype=torch.bfloat16, device=dev)
+        self.rst_hist_prop = torch.empty((w, self.obs_hist, self.hist_frame_dim), dtype=torch.bfloat16, device=dev)
         self.rst_aobs = torch.empty((w, self.task.actor_obs_dim), dtype=torch.bfloat16, device=dev)
         self.rst_cobs = torch.empty((w, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
         self._zero_u8 = torch.zeros((w,), dtype=torch.uint8, device=dev)
+        self._rst_fresh_u8 = torch.empty((w,), dtype=torch.uint8, device=dev)
+        if not self.is_bones:
+            self._lafan_starts_i32 = torch.as_tensor(self.task.starts_np, dtype=torch.int32, device=dev)
+            self._lafan_clip_id_i32 = torch.repeat_interleave(
+                torch.arange(self.task.n_clips, dtype=torch.int32, device=dev),
+                torch.as_tensor(self.task.lengths_np, dtype=torch.long, device=dev),
+            )
+        else:
+            self._lafan_starts_i32 = None
+            self._lafan_clip_id_i32 = None
 
-        # Noise & workspaces
+        # Noise & workspaces (K1.3 zero-copy deferred [H, W, dim] actor slab for batched H*W dW GEMMs)
         self.eps_buf = [torch.empty((w, G1_NU), dtype=torch.float32, device=dev) for _ in range(hmax)]
-        self.actor_ws = [self.fast_actor.get_workspace(w, slot=40 + k) for k in range(hmax)]
+        self._use_deferred_actor_dw = hasattr(self.fast_actor, "get_deferred_workspaces")
+        if self._use_deferred_actor_dw:
+            self.actor_ws = self.fast_actor.get_deferred_workspaces(w, hmax, slot_base=40)
+        else:
+            self.actor_ws = [self.fast_actor.get_workspace(w, slot=40 + k) for k in range(hmax)]
+
+        self.v_batch = min(int(args.v_batch_size), h * w)
         self.v_ws_H = self.fast_v.get_workspace(w, slot=40)
         self.v_ws_mid = self.fast_v.get_workspace(max((h - 1) * w, 1), slot=41) if h > 1 else None
         self.v_ws_pre = self.fast_v.get_workspace(h * w, slot=42) if self.clip_end_pre else None
-        self.v_batch = min(int(args.v_batch_size), h * w)
         self.v_ws_train = self.fast_v.get_workspace(self.v_batch, slot=0)
         self.v_cobs_all_mb = torch.empty((self.v_updates, self.v_batch, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
         self.v_targ_all_mb = torch.empty((self.v_updates, self.v_batch), dtype=torch.float32, device=dev)
         self.v_valid_all_mb = torch.empty((self.v_updates, self.v_batch), dtype=torch.float32, device=dev)
 
-        # PODS two-stage action-target MSE regression buffers (Same-Base 1v1 Ablation!)
-        self.pods_batch = min(int(getattr(args, "pods_batch_size", 4096)), h * w)
-        self.pods_delta_act_t = torch.tensor(
-            float(getattr(args, "pods_delta_rad", 0.04)) / max(self.action_range, 1e-6),
-            dtype=torch.float32,
-            device=dev,
-        )
-        self.pods_mse_out = torch.zeros((), dtype=torch.float32, device=dev)
-        if self.is_pods:
-            self.pods_api_all = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev)
-            self.pods_ga_all = torch.empty((hmax, w, G1_NU), dtype=torch.float32, device=dev)
-            self.pods_valid_all = torch.empty((hmax, w), dtype=torch.float32, device=dev)
-            self.pods_act_exec = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
-            self.pods_ws = self.fast_actor.get_workspace(self.pods_batch, slot=0)
-            self.pods_aobs_mb = torch.empty((self.pods_steps, self.pods_batch, self.task.actor_obs_dim), dtype=torch.bfloat16, device=dev)
-            self.pods_y_mb = torch.empty((self.pods_steps, self.pods_batch, G1_NU), dtype=torch.float32, device=dev)
-            self.pods_w_mb = torch.empty((self.pods_steps, self.pods_batch), dtype=torch.float32, device=dev)
-            self.pods_eps_zero = torch.zeros((self.pods_batch, G1_NU), dtype=torch.float32, device=dev)
-            self.pods_dlogp_zero = torch.zeros((self.pods_batch,), dtype=torch.float32, device=dev)
-            self.pods_dact_mb = torch.empty((self.pods_batch, G1_NU), dtype=torch.float32, device=dev)
-        else:
-            self.pods_api_all = None
-            self.pods_ga_all = None
-            self.pods_valid_all = None
-            self.pods_act_exec = None
-            self.pods_ws = None
-
         # Value Soft-TD(lambda) targets & multi-iter state-value ring buffer
         self.v_next_all = torch.empty((hmax, w), dtype=torch.float32, device=dev)
         self.v_targ_all = torch.empty((hmax, w), dtype=torch.float32, device=dev)
         self.v_valid_all = torch.empty((hmax, w), dtype=torch.float32, device=dev)
-        self.v_buf_iters = max(int(args.v_buf_iters), 2 if args.mode == "graph_overlap" else 1)
-        if self.v_buf_iters > 1 or args.mode == "graph_overlap":
+        use_ov_ring = (args.mode == "graph_overlap") and (self.critic_every == 1)
+        self.v_buf_iters = max(int(args.v_buf_iters), 2 if use_ov_ring else 1)
+        if self.v_buf_iters > 1 or use_ov_ring:
             self._init_v_ring(h)
         else:
             self.v_ring_cobs = None
 
-        # Dual-stream async Critic hiding resources
+        # Multi-stream async Critic & EMAStream hiding resources (K3.4 + K3.7)
         self.stream_crit = torch.cuda.Stream(device=dev)
+        self.stream_ema = torch.cuda.Stream(device=dev)
         self.ev_fork = torch.cuda.Event()
+        self.ev_fwd_done = torch.cuda.Event()
+        self.ev_ema_fork = torch.cuda.Event()
         self.ev_crit_done = torch.cuda.Event()
+        self.ev_ema_done = torch.cuda.Event()
+        self._ema_ref_cnt: int = 0
+        self._dummy_f32 = torch.zeros((1,), dtype=torch.float32, device=dev)
+        self._dummy_i32 = torch.zeros((1,), dtype=torch.int32, device=dev)
+        self._dummy_u8 = torch.zeros((1,), dtype=torch.uint8, device=dev)
+        self._br_only_buf = (
+            torch.zeros((self.oracle_mgr.w_branch,), dtype=torch.bool, device=dev)
+            if self.oracle_mgr is not None
+            else None
+        )
 
         # Adjoint scratch
         self.gq = torch.empty((w, G1_NQ), dtype=torch.float32, device=dev)
@@ -570,6 +1177,8 @@ class SAPOTrainer:
         self.ga_bm = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
         self.gpa_bm = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
         self.gpa_next = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
+        self.gpa2_bm = torch.zeros((w, G1_NU), dtype=torch.float32, device=dev) if self.use_action_acc else None
+        self.gpa2_carry = torch.zeros((w, G1_NU), dtype=torch.float32, device=dev) if self.use_action_acc else None
         self.ga_ctrl = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
         self.ga_k = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
         self.ga_phys_k = torch.empty((w, G1_NU), dtype=torch.float32, device=dev)
@@ -581,12 +1190,12 @@ class SAPOTrainer:
         self.g_rerr = torch.empty((w, BM_ROOT_ERR_DIM), dtype=torch.float32, device=dev)
         self.g_mberr = torch.zeros((w, BM_MBERR_DIM), dtype=torch.float32, device=dev) if self.use_mberr else None
         self.d_hist = (
-            torch.zeros((w, self.obs_hist, BM_PROPRIO_DIM), dtype=torch.float32, device=dev)
+            torch.zeros((w, self.obs_hist, self.hist_frame_dim), dtype=torch.float32, device=dev)
             if self.obs_hist > 1
             else None
         )
         self.d_hist_tmp = (
-            torch.zeros((w, self.obs_hist, BM_PROPRIO_DIM), dtype=torch.float32, device=dev)
+            torch.zeros((w, self.obs_hist, self.hist_frame_dim), dtype=torch.float32, device=dev)
             if self.obs_hist > 1
             else None
         )
@@ -611,11 +1220,14 @@ class SAPOTrainer:
         self._v5_row_fin_all = torch.empty((w,), dtype=torch.uint8, device=dev)
         self._v5_row_fin_phys = torch.empty((w,), dtype=torch.uint8, device=dev)
         self._v5_accum = torch.zeros((6,), dtype=torch.float32, device=dev)
-        self.use_v5_fuse = (
+        self.use_v5_fwd_fuse = (
             (self.ori_mode == "full6d")
-            and (self.sob_clip == "rms")
+            and (not self._need_pelvis_ori_fallback)
             and hasattr(self.sim._lib, "g1_launch_pack_post_and_mux_v5")
         )
+        self._has_k24_pack_mux = any(f[0] == "goal_offsets_i32" for f in _StepPackMuxArgs._fields_)
+        self.use_v5_bwd_fuse = self.use_v5_fwd_fuse and (self.sob_clip == "rms")
+        self.use_v5_fuse = self.use_v5_bwd_fuse
 
         # Pre-allocate physics tape & adjoint scratch BEFORE graph capture
         for k in range(self.h_max):
@@ -623,6 +1235,9 @@ class SAPOTrainer:
         self.sim._get_adj_tot_scratch(w, dev)
 
         self._graph: torch.cuda.CUDAGraph | None = None
+        self._graph_no_critic: torch.cuda.CUDAGraph | None = None
+        self._graph_with_ema: torch.cuda.CUDAGraph | None = None
+        self._graph_no_critic_with_ema: torch.cuda.CUDAGraph | None = None
         self.env_steps = 0
         self.actor_updates = 0
         self.critic_updates = 0
@@ -639,30 +1254,130 @@ class SAPOTrainer:
         self._v_ring_n_tot = self.v_buf_iters * hw
 
     @torch.no_grad()
-    def _build_noisy_parts(self, q_t, fr_i32, prop_c, anc_c, rerr_c, out_p, out_a) -> None:
+    def _fill_mid_hist_from_ref_inplace(
+        self,
+        fr_i32: torch.Tensor,
+        eb: torch.Tensor,
+        mid_hist_mask: torch.Tensor,
+        out_h: torch.Tensor,
+        *,
+        out_aobs: torch.Tensor | None = None,
+    ) -> None:
+        """Populate obs_hist[0..H_hist-2] from real preceding ref frames on uncarried mid-clip resets."""
+        if self.obs_hist <= 1:
+            return
+        dev = self.device
+        if self.is_bones and self.bones_lib is not None and dev.type == "cuda":
+            n_w = int(fr_i32.shape[0])
+            _fill_mid_hist_bones_kernel[(n_w, self.obs_hist - 1)](
+                fr_i32,
+                eb,
+                mid_hist_mask.view(torch.uint8),
+                self.bones_lib.clip_id_i32,
+                self.bones_lib.starts_i32,
+                self.bones_lib.ref,
+                self._q0_f32,
+                self._prop_noise_lim,
+                self._v5_rng_counter,
+                out_h,
+                out_aobs if out_aobs is not None else self.rst_aobs,
+                int(self.clean_n),
+                H_HIST=self.obs_hist,
+                AOBS_DIM=self.task.actor_obs_dim,
+                OBS_NOISE=1 if self.obs_noise else 0,
+                WRITE_AOBS=1 if out_aobs is not None else 0,
+                num_warps=2,
+            )
+            return
+        if self._mid_ref_prop_buf is None:
+            return
+        if self.is_bones and self.bones_lib is not None:
+            c_ids = self.bones_lib.clip_id_i32[fr_i32.long()].long()
+            c_starts = self.bones_lib.starts_i32[c_ids]
+        elif self._lafan_clip_id_i32 is not None and self._lafan_starts_i32 is not None:
+            c_ids = self._lafan_clip_id_i32[fr_i32.long()].long()
+            c_starts = self._lafan_starts_i32[c_ids]
+        else:
+            return
+
+        p_ref = self._mid_ref_prop_buf
+        m2 = mid_hist_mask.unsqueeze(-1)
+        for h_idx in range(self.obs_hist - 1):
+            lag = (self.obs_hist - 1) - h_idx
+            f_h = torch.maximum(c_starts, fr_i32 - lag).long()
+            if self.is_bones and self.bones_lib is not None:
+                row = self.bones_lib.ref[f_h].float()
+                p_ref[:, 0:29].copy_(row[:, 7:36] - self._q0_f32.unsqueeze(0) + eb)
+                p_ref[:, 29:58].copy_(row[:, 42:71] * 0.2)
+                qn = row[:, 3:7] / row[:, 3:7].norm(dim=-1, keepdim=True).clamp_min(1e-8)
+                qw, qx, qy, qz = qn[:, 0], qn[:, 1], qn[:, 2], qn[:, 3]
+                q_conj_xyz = torch.stack((-qx, -qy, -qz), dim=-1)
+                t_c = 2.0 * torch.cross(q_conj_xyz, row[:, 39:42], dim=-1)
+                w_loc = row[:, 39:42] + qw.unsqueeze(-1) * t_c + torch.cross(q_conj_xyz, t_c, dim=-1)
+                p_ref[:, 58:61].copy_(w_loc * 0.5)
+                p_ref[:, 61].copy_(-2.0 * (qx * qz - qw * qy))
+                p_ref[:, 62].copy_(-2.0 * (qy * qz + qw * qx))
+                p_ref[:, 63].copy_(2.0 * (qx * qx + qy * qy) - 1.0)
+            else:
+                assert self.ref_qpos_xyzw is not None
+                rq = self.ref_qpos_xyzw[f_h]
+                rv = self.task.ref_qvel[f_h]
+                p_ref[:, 0:29].copy_(rq[:, 7:36] - self._q0_f32.unsqueeze(0) + eb)
+                p_ref[:, 29:58].copy_(rv[:, 6:35] * 0.2)
+                p_ref[:, 58:61].copy_(rv[:, 3:6] * 0.5)
+                qx, qy, qz, qw = rq[:, 3], rq[:, 4], rq[:, 5], rq[:, 6]
+                p_ref[:, 61].copy_(-2.0 * (qx * qz - qw * qy))
+                p_ref[:, 62].copy_(-2.0 * (qy * qz + qw * qx))
+                p_ref[:, 63].copy_(2.0 * (qx * qx + qy * qy) - 1.0)
+            p_ref[:, 64:93].zero_()
+            if self.obs_noise:
+                n_cur = int(p_ref.shape[0])
+                p_n = (torch.rand((n_cur, BM_PROPRIO_DIM), device=dev) * 2.0 - 1.0) * self._prop_noise_lim
+                if self.clean_n > 0:
+                    p_n[: min(self.clean_n, n_cur)].zero_()
+                p_ref[:, :BM_PROPRIO_DIM].add_(p_n)
+            torch.where(m2, p_ref.to(torch.bfloat16), out_h[:, h_idx, :], out=out_h[:, h_idx, :])
+        if out_aobs is not None:
+            h_off = self.obs_hist * self.hist_frame_dim
+            out_aobs[:, :h_off].copy_(out_h.view(out_h.shape[0], h_off))
+
+    @torch.no_grad()
+    def _build_noisy_parts(self, q_t, fr_i32, prop_c, anc_c, rerr_c, out_p, out_a, *, w_off: int = 0) -> None:
+        n_sub = int(prop_c.shape[0])
         if self.obs_noise:
-            p_n = (torch.rand((self.w, BM_PROPRIO_DIM), device=self.device) * 2.0 - 1.0) * self._prop_noise_lim
-            if self.clean_n > 0:
-                p_n[: self.clean_n].zero_()
+            p_n = (torch.rand((n_sub, BM_PROPRIO_DIM), device=self.device) * 2.0 - 1.0) * self._prop_noise_lim
+            n_clean_sub = max(0, min(n_sub, self.clean_n - w_off))
+            if n_clean_sub > 0:
+                p_n[:n_clean_sub].zero_()
             out_p.copy_((prop_c + p_n).to(torch.bfloat16))
         else:
             out_p.copy_(prop_c.to(torch.bfloat16))
-        base_a = (
-            (self.task.compute_tilt_ori6d(q_t, fr_i32.long()) if self.ori_mode == "tilt_only" else anc_c[:, 3:9])
-            if self.deployable
-            else torch.cat((anc_c, rerr_c), dim=-1)
-        )
+        if self.deployable:
+            if self.ori_mode == "tilt_only":
+                base_a = self.task.compute_tilt_ori6d(q_t, fr_i32.long())
+            elif self._need_pelvis_ori_fallback:
+                base_a = self.task.compute_pelvis_ori6d(q_t, fr_i32)
+            else:
+                base_a = anc_c[:, 3:9]
+        else:
+            if self._need_pelvis_ori_fallback:
+                anc_eff = anc_c.clone()
+                anc_eff[:, 3:9].copy_(self.task.compute_pelvis_ori6d(q_t, fr_i32))
+                base_a = torch.cat((anc_eff, rerr_c), dim=-1)
+            else:
+                base_a = torch.cat((anc_c, rerr_c), dim=-1)
         if self.obs_noise:
-            a_n = (torch.rand((self.w, self.anc_a_dim), device=self.device) * 2.0 - 1.0) * self._anc_a_noise_lim
-            if self.clean_n > 0:
-                a_n[: self.clean_n].zero_()
+            a_n = (torch.rand((n_sub, self._anc_a_buf_dim), device=self.device) * 2.0 - 1.0) * self._anc_a_noise_lim
+            n_clean_sub = max(0, min(n_sub, self.clean_n - w_off))
+            if n_clean_sub > 0:
+                a_n[:n_clean_sub].zero_()
             out_a.copy_((base_a + a_n).to(torch.bfloat16))
         else:
             out_a.copy_(base_a.to(torch.bfloat16))
 
     @torch.no_grad()
     def _sample_reset_pool(self) -> dict[str, torch.Tensor]:
-        """Sample reset frames & states with optional FailureCurriculum, Carried States, P_init & 50% Clean Envs."""
+        """Sample reset frames & states with FailureCurriculum, Carried States, P_init & optional Clean Envs."""
         if self.failure_curr is not None:
             self.failure_curr.sample_reset_pool(
                 self.rst_frames,
@@ -678,12 +1393,34 @@ class SAPOTrainer:
             if self.is_bones and self.bones_lib is not None:
                 c_ids = self.bones_lib.clip_id_i32[self.rst_frames.long()].long()
                 self.rst_at_start.copy_(self.rst_frames == self.bones_lib.starts_i32[c_ids])
+            elif self._lafan_clip_id_i32 is not None and self._lafan_starts_i32 is not None:
+                c_ids = self._lafan_clip_id_i32[self.rst_frames.long()].long()
+                self.rst_at_start.copy_(self.rst_frames == self._lafan_starts_i32[c_ids])
             else:
                 self.rst_at_start.fill_(True)
 
+        if self.startup_cfg.frame0_align_frac > 0.0:
+            if self.is_bones and self.bones_lib is not None:
+                inject_frame0_resets_inplace(
+                    self.rst_frames,
+                    self.rst_at_start,
+                    self.bones_lib.starts_i32,
+                    self.bones_lib.clip_id_i32,
+                    self.startup_cfg.frame0_align_frac,
+                    rst_bins=self.rst_bins if self.failure_curr is not None else None,
+                    clip_bin_offset=self.bones_lib.clip_bin_offset_i32 if self.failure_curr is not None else None,
+                )
+            elif self._lafan_clip_id_i32 is not None and self._lafan_starts_i32 is not None:
+                inject_frame0_resets_inplace(
+                    self.rst_frames,
+                    self.rst_at_start,
+                    self._lafan_starts_i32,
+                    self._lafan_clip_id_i32,
+                    self.startup_cfg.frame0_align_frac,
+                )
+
         st = self.task.sample_reset_states(self.rst_frames.long(), dr=self.dr, reset_noise=self.reset_noise)
 
-        # Clean-env half: exact noise-free reference start + nominal physics (friction=1.0, enc=0, com=0)
         if self.clean_n > 0:
             if self.is_bones and self.bones_lib is not None:
                 c_q, c_v, _ = self.bones_lib.decode_qpos_qvel(self.rst_frames[: self.clean_n], need_qvel=True)
@@ -697,16 +1434,26 @@ class SAPOTrainer:
             st["enc_bias"][: self.clean_n].zero_()
             st["com"][: self.clean_n].zero_()
 
-        # Real-physics carried states (mid-clip resets resume from policy-reached state from frame 0!)
         used_carry = torch.zeros((self.w,), dtype=torch.bool, device=self.device)
         if self.failure_curr is not None and self.failure_curr.carry_bank is not None:
             used_carry = self.failure_curr.carry_bank.lookup_and_apply(
                 self.rst_frames, self.rst_bins, self.rst_at_start, st["q"], st["v"], st["prev_a"]
             )
             st["frame"] = self.rst_frames.long()
+        self._rst_used_carry.copy_(used_carry)
+        self._mid_hist_mask.copy_((~self.rst_at_start) & (~used_carry))
         self.rst_from_start.copy_(self.rst_at_start | used_carry)
 
-        # Feasible start states (P_init): separate frame-0 interpenetrating legs >= gap
+        apply_startup_reset_alignment(
+            self.rst_at_start,
+            used_carry,
+            st["prev_a"],
+            self._rst_fresh_u8,
+            self.startup_cfg,
+            legacy_fresh_val=not (self.task.smooth_reset_action_rate and (self.dr or self.reset_noise)),
+        )
+        st["is_fresh"] = self._rst_fresh_u8
+
         if self.leg_sep is not None:
             pinit_mask = self.rst_at_start & (~used_carry)
             self.leg_sep.separate_inplace(st["q"], active_mask=pinit_mask)
@@ -715,16 +1462,65 @@ class SAPOTrainer:
 
     @torch.no_grad()
     def _assemble_aobs(self, hist_bf16, anc_a_bf16, fr_i32, out_aobs) -> None:
-        h_off = self.obs_hist * BM_PROPRIO_DIM
-        out_aobs[:, :h_off].copy_(hist_bf16.view(self.w, h_off))
+        n_w = int(fr_i32.shape[0])
+        h_off = self.obs_hist * self.hist_frame_dim
+        out_aobs[:, :h_off].copy_(hist_bf16.view(n_w, h_off))
         out_aobs[:, h_off : h_off + self.anc_a_dim].copy_(anc_a_bf16)
-        out_aobs[:, h_off + self.anc_a_dim :].copy_(self.task.goal_ref(fr_i32.long()).to(torch.bfloat16))
+        g_off = h_off + self.anc_a_dim
+        if self.task.has_sparse_goal_offsets:
+            fill_sparse_goal_inplace(
+                fr_i32,
+                self.ref_last_i32,
+                self.goal_feat,
+                self.task.goal_offsets_i32,
+                aobs_buf=out_aobs,
+                a_gref_off=g_off,
+                q0=self.task.q0,
+            )
+        else:
+            out_aobs[:, g_off:].copy_(self.task.goal_ref(fr_i32.long()).to(torch.bfloat16))
 
     @torch.no_grad()
-    def _obs_from_reset(self, q, v, pa, fr_i32, fric, eb, com, out_p, out_a, out_h, out_aobs, out_cobs) -> None:
+    def _obs_from_reset(
+        self,
+        q,
+        v,
+        pa,
+        fr_i32,
+        fric,
+        eb,
+        com,
+        out_p,
+        out_a,
+        out_h,
+        out_aobs,
+        out_cobs,
+        *,
+        mid_hist_mask: torch.Tensor | None = None,
+        row_slice: slice | None = None,
+        need_aobs: bool = True,
+    ) -> None:
+        if row_slice is not None:
+            w_off = int(row_slice.start or 0)
+            q_s, v_s, pa_s, fr_s = q[row_slice], v[row_slice], pa[row_slice], fr_i32[row_slice]
+            fric_s, eb_s, com_s = fric[row_slice], eb[row_slice], com[row_slice]
+            n_sub = int(fr_s.shape[0])
+            out_p_s = out_p[:n_sub]
+            out_a_s = out_a[:n_sub]
+            out_h_s = out_h[:n_sub]
+            out_aobs_s = out_aobs[:n_sub]
+            out_cobs_s = out_cobs[:n_sub]
+        else:
+            w_off = 0
+            q_s, v_s, pa_s, fr_s = q, v, pa, fr_i32
+            fric_s, eb_s, com_s = fric, eb, com
+            n_sub = self.w
+            out_p_s, out_a_s, out_h_s, out_aobs_s, out_cobs_s = out_p, out_a, out_h, out_aobs, out_cobs
+
         tcfg = self.sim._make_task_cfg()
         st = ctypes.c_void_p(torch.cuda.current_stream(self.device).cuda_stream)
-        mb_ptr = _ptr(self.rst_mberr) if self.rst_mberr is not None else ctypes.c_void_p(0)
+        mb_sub = self.rst_mberr[:n_sub] if self.rst_mberr is not None else None
+        mb_ptr = _ptr(mb_sub) if mb_sub is not None else ctypes.c_void_p(0)
         if self.is_bones:
             assert (
                 self.bones_lib is not None
@@ -736,46 +1532,100 @@ class SAPOTrainer:
                 and self._bones_idx_cur is not None
             )
             self.bones_lib.materialize(
-                fr_i32,
-                out_qpos=self._bones_rst_qpos,
-                out_bpos=self._bones_rst_bpos,
-                out_bquat=self._bones_rst_bquat,
-                out_blin=self._bones_rst_blin,
-                out_bang=self._bones_rst_bang,
+                fr_s,
+                out_qpos=self._bones_rst_qpos[:n_sub],
+                out_bpos=self._bones_rst_bpos[:n_sub],
+                out_bquat=self._bones_rst_bquat[:n_sub],
+                out_blin=self._bones_rst_blin[:n_sub],
+                out_bang=self._bones_rst_bang[:n_sub],
             )
-            rq_p = _ptr(self._bones_rst_qpos)
-            rbp_p = _ptr(self._bones_rst_bpos)
-            rbq_p = _ptr(self._bones_rst_bquat)
-            rbl_p = _ptr(self._bones_rst_blin)
-            rba_p = _ptr(self._bones_rst_bang)
-            idx_p = _ptr(self._bones_idx_cur)
+            rq_p = _ptr(self._bones_rst_qpos[:n_sub])
+            rbp_p = _ptr(self._bones_rst_bpos[:n_sub])
+            rbq_p = _ptr(self._bones_rst_bquat[:n_sub])
+            rbl_p = _ptr(self._bones_rst_blin[:n_sub])
+            rba_p = _ptr(self._bones_rst_bang[:n_sub])
+            idx_p = _ptr(self._bones_idx_cur[:n_sub])
         else:
             rq_p = _ptr(self.ref_qpos_xyzw)
             rbp_p = _ptr(self.ref_body_pos)
             rbq_p = _ptr(self.ref_body_quat)
             rbl_p = _ptr(self.ref_body_lin)
             rba_p = _ptr(self.ref_body_ang)
-            idx_p = _ptr(fr_i32)
+            idx_p = _ptr(fr_s)
         rc = self.sim._lib.g1_launch_kin_bm_obs_rew_indexed_v4_fwd(
-            ctypes.byref(tcfg), self.w, 0,
-            _ptr(q), _ptr(v), _ptr(pa), _ptr(pa), _ptr(eb),
+            ctypes.byref(tcfg), n_sub, 0,
+            _ptr(q_s), _ptr(v_s), _ptr(pa_s), _ptr(pa_s), _ptr(eb_s),
             rq_p, rbp_p, rbq_p, rbl_p, rba_p,
-            idx_p, idx_p, _ptr(self._zero_u8),
-            _ptr(self.rst_rew), _ptr(self.rst_term),
-            _ptr(self.rst_prop), _ptr(self.rst_anc), _ptr(self.rst_rerr),
+            idx_p, idx_p, _ptr(self._zero_u8[:n_sub]),
+            _ptr(self.rst_rew[:n_sub]), _ptr(self.rst_term[:n_sub]),
+            _ptr(self.rst_prop[:n_sub]), _ptr(self.rst_anc[:n_sub]), _ptr(self.rst_rerr[:n_sub]),
             ctypes.c_void_p(0), mb_ptr, st,
         )
         if rc != 0:
             raise RuntimeError(f"sapo reset kin_bm_obs_rew_indexed_v4_fwd failed ({rc})")
+
         pack_gsac_obs_bf16(
-            self.rst_prop, self.rst_anc, self.rst_rerr, fr_i32, self.ref_last_i32, self.goal_feat,
-            fric, eb, com, None, out_cobs,
+            self.rst_prop[:n_sub], self.rst_anc[:n_sub], self.rst_rerr[:n_sub], fr_s, self.ref_last_i32, self.goal_feat,
+            fric_s, eb_s, com_s, None, out_cobs_s,
             goal_steps=self.task.goal_steps, deployable=self.deployable,
-            mberr=self.rst_mberr if self.use_mberr else None,
+            mberr=mb_sub if self.use_mberr else None,
+            goal_offsets_i32=self.task.goal_offsets_i32 if self.task.has_sparse_goal_offsets else None,
         )
-        self._build_noisy_parts(q, fr_i32, self.rst_prop, self.rst_anc, self.rst_rerr, out_p, out_a)
-        out_h.copy_(out_p.unsqueeze(1).expand(self.w, self.obs_hist, BM_PROPRIO_DIM))
-        self._assemble_aobs(out_h, out_a, fr_i32, out_aobs)
+        if not need_aobs:
+            return
+        use_fused_pack = (
+            (self.device.type == "cuda")
+            and ((not self.deployable) or (self.ori_mode != "tilt_only"))
+            and (not self._need_pelvis_ori_fallback)
+        )
+        if use_fused_pack:
+            _fused_reset_aobs_pack_kernel[(n_sub,)](
+                self.rst_prop[:n_sub],
+                self.rst_anc[:n_sub],
+                self.rst_rerr[:n_sub],
+                self._prop_noise_lim,
+                self._anc_a_noise_lim,
+                self._v5_rng_counter,
+                out_p_s,
+                out_a_s,
+                out_h_s,
+                out_aobs_s,
+                w_off,
+                int(self.clean_n),
+                H_HIST=self.obs_hist,
+                ANC_STRIDE=BM_ANCHOR_DIM,
+                ANC_A_DIM=self.anc_a_dim,
+                AOBS_DIM=self.task.actor_obs_dim,
+                DEPLOYABLE=1 if self.deployable else 0,
+                OBS_NOISE=1 if self.obs_noise else 0,
+                num_warps=4,
+            )
+            if mid_hist_mask is not None and self.mid_hist_from_ref:
+                mm_s = mid_hist_mask[row_slice] if row_slice is not None else mid_hist_mask
+                self._fill_mid_hist_from_ref_inplace(fr_s, eb_s, mm_s, out_h_s, out_aobs=out_aobs_s)
+            g_off = self.obs_hist * self.hist_frame_dim + self.anc_a_dim
+            if self.task.has_sparse_goal_offsets:
+                fill_sparse_goal_inplace(
+                    fr_s,
+                    self.ref_last_i32,
+                    self.goal_feat,
+                    self.task.goal_offsets_i32,
+                    aobs_buf=out_aobs_s,
+                    a_gref_off=g_off,
+                    q0=self.task.q0,
+                )
+            else:
+                out_aobs_s[:, g_off:].copy_(self.task.goal_ref(fr_s.long()).to(torch.bfloat16))
+        else:
+            self._build_noisy_parts(
+                q_s, fr_s, self.rst_prop[:n_sub], self.rst_anc[:n_sub], self.rst_rerr[:n_sub],
+                out_p_s, out_a_s, w_off=w_off,
+            )
+            out_h_s.copy_(out_p_s.unsqueeze(1).expand(n_sub, self.obs_hist, BM_PROPRIO_DIM))
+            if mid_hist_mask is not None and self.mid_hist_from_ref:
+                mm_s = mid_hist_mask[row_slice] if row_slice is not None else mid_hist_mask
+                self._fill_mid_hist_from_ref_inplace(fr_s, eb_s, mm_s, out_h_s)
+            self._assemble_aobs(out_h_s, out_a_s, fr_s, out_aobs_s)
 
     @torch.no_grad()
     def reset_all(self) -> None:
@@ -790,6 +1640,8 @@ class SAPOTrainer:
         self.v_buf[0].copy_(st["v"])
         self.ws_buf[0].zero_()
         self.pa_buf[0].copy_(st["prev_a"])
+        if self.pa2_buf is not None:
+            self.pa2_buf[0].copy_(st["prev_a"])
         self.frame_buf[0].copy_(st["frame"].to(torch.int32))
         self.ep_buf[0].copy_(st["ep"].to(torch.int32))
         self.fresh_buf[0].copy_(st["is_fresh"].to(torch.uint8))
@@ -801,12 +1653,17 @@ class SAPOTrainer:
             self.fric_buf[0], self.enc_buf[0], self.com_buf[0],
             self.rst_prop_noisy, self.rst_anc_a_noisy, self.hist_buf[0],
             self.aobs_all[0], self.cobs_all[0],
+            mid_hist_mask=self._mid_hist_mask if self.mid_hist_from_ref else None,
         )
+        if self.oracle_mgr is not None and self.oracle_mgr.trail is not None:
+            self.oracle_mgr.trail.reset()
         h = self.h
         self.q_buf[h].copy_(self.q_buf[0])
         self.v_buf[h].copy_(self.v_buf[0])
         self.ws_buf[h].copy_(self.ws_buf[0])
         self.pa_buf[h].copy_(self.pa_buf[0])
+        if self.pa2_buf is not None:
+            self.pa2_buf[h].copy_(self.pa2_buf[0])
         self.frame_buf[h].copy_(self.frame_buf[0])
         self.ep_buf[h].copy_(self.ep_buf[0])
         self.fresh_buf[h].copy_(self.fresh_buf[0])
@@ -840,7 +1697,6 @@ class SAPOTrainer:
             src_cobs = self.v_ring_cobs.view(self._v_ring_n_tot, -1)
             src_targ = self.v_ring_targ.view(self._v_ring_n_tot)
             src_val = self.v_ring_valid.view(self._v_ring_n_tot)
-        # Single batched RNG + 3 batched index_selects for ALL v_updates at once!
         n_tot_mb = self.v_updates * self.v_batch
         u_idx = torch.rand((n_tot_mb,), dtype=torch.float32, device=dev)
         if isinstance(cur_n, int):
@@ -869,6 +1725,7 @@ class SAPOTrainer:
         apply_actor_step: bool = True,
         apply_critic_step: bool = True,
         overlap_critic: bool = False,
+        run_ema_stream: bool = False,
     ) -> None:
         w, h = self.w, self.h
         sim = self.sim
@@ -880,7 +1737,14 @@ class SAPOTrainer:
         tcfg = sim._make_task_cfg()
         with_tp = int(self.with_term_penalty)
 
-        # Dual-stream async Critic hiding: BEFORE fork, snapshot V_target, update critic_obs_norm, push prev window!
+        # K3.7: Overlap Target-V mid-trajectory forward on stream_crit during physics bwd
+        v_mid_overlapped = bool(
+            overlap_critic
+            and apply_critic_step
+            and ((self.clip_end_pre and self.cend_all is not None and self.v_ws_pre is not None) or (h > 1 and self.v_ws_mid is not None))
+        )
+
+        # Dual-stream async Critic hiding: BEFORE fork, snapshot V_target, update critic_obs_norm, push prev window
         if overlap_critic and apply_critic_step:
             if update_norms and self.critic_obs_norm is not None:
                 for k_n in range(0, h, self.norm_stride):
@@ -891,22 +1755,176 @@ class SAPOTrainer:
             with torch.cuda.stream(self.stream_crit):
                 self.stream_crit.wait_event(self.ev_fork)
                 self._run_v_updates_from_ring()
-                self.ev_crit_done.record(self.stream_crit)
+                if not v_mid_overlapped:
+                    self.ev_crit_done.record(self.stream_crit)
 
-        # 0a. Advance live state [H] -> [0]
-        self.q_buf[0].copy_(self.q_buf[h])
-        self.v_buf[0].copy_(self.v_buf[h])
-        self.ws_buf[0].copy_(self.ws_buf[h])
-        self.pa_buf[0].copy_(self.pa_buf[h])
-        self.frame_buf[0].copy_(self.frame_buf[h])
-        self.ep_buf[0].copy_(self.ep_buf[h])
-        self.fresh_buf[0].copy_(self.fresh_buf[h])
-        self.fric_buf[0].copy_(self.fric_buf[h])
-        self.enc_buf[0].copy_(self.enc_buf[h])
-        self.com_buf[0].copy_(self.com_buf[h])
-        self.hist_buf[0].copy_(self.hist_buf[h])
-        self.aobs_all[0].copy_(self.aobs_all[h])
-        self.cobs_all[0].copy_(self.cobs_all[h])
+        # 0a. Advance live state [H] -> [0] (K3.3 fused single-launch Triton kernel)
+        if dev.type == "cuda":
+            _advance_h_to_0_kernel[(w,)](
+                self.q_buf[h], self.q_buf[0],
+                self.v_buf[h], self.v_buf[0],
+                self.ws_buf[h], self.ws_buf[0],
+                self.pa_buf[h], self.pa_buf[0],
+                self.pa2_buf[h] if self.pa2_buf is not None else self._dummy_f32,
+                self.pa2_buf[0] if self.pa2_buf is not None else self._dummy_f32,
+                self.frame_buf[h], self.frame_buf[0],
+                self.ep_buf[h], self.ep_buf[0],
+                self.fresh_buf[h], self.fresh_buf[0],
+                self.fric_buf[h], self.fric_buf[0],
+                self.enc_buf[h], self.enc_buf[0],
+                self.com_buf[h], self.com_buf[0],
+                self.hist_buf[h].view(w, -1), self.hist_buf[0].view(w, -1),
+                self.aobs_all[h], self.aobs_all[0],
+                self.cobs_all[h], self.cobs_all[0],
+                HAS_PA2=1 if self.pa2_buf is not None else 0,
+                HIST_ELEMS=self.obs_hist * self.hist_frame_dim,
+                AOBS_DIM=self.task.actor_obs_dim,
+                COBS_DIM=self.task.critic_obs_dim,
+                BLOCK_G=128,
+                num_warps=4,
+            )
+        else:
+            self.q_buf[0].copy_(self.q_buf[h])
+            self.v_buf[0].copy_(self.v_buf[h])
+            self.ws_buf[0].copy_(self.ws_buf[h])
+            self.pa_buf[0].copy_(self.pa_buf[h])
+            if self.pa2_buf is not None:
+                self.pa2_buf[0].copy_(self.pa2_buf[h])
+            self.frame_buf[0].copy_(self.frame_buf[h])
+            self.ep_buf[0].copy_(self.ep_buf[h])
+            self.fresh_buf[0].copy_(self.fresh_buf[h])
+            self.fric_buf[0].copy_(self.fric_buf[h])
+            self.enc_buf[0].copy_(self.enc_buf[h])
+            self.com_buf[0].copy_(self.com_buf[h])
+            self.hist_buf[0].copy_(self.hist_buf[h])
+            self.aobs_all[0].copy_(self.aobs_all[h])
+            self.cobs_all[0].copy_(self.cobs_all[h])
+
+        # 0a.5 + 0a.6 Merged (K3.3): OracleBranch Injection + EMAStream Start Mixing
+        has_ora = self.oracle_mgr is not None
+        has_ema = self.ema_stream is not None
+        if has_ora or has_ema:
+            br_valid: torch.Tensor | None = None
+            ema_over: torch.Tensor | None = None
+            if has_ora:
+                assert self.oracle_mgr is not None
+                br_valid = self.oracle_mgr.inject_branch_starts_inplace(
+                    self.q_buf[0],
+                    self.v_buf[0],
+                    self.ws_buf[0],
+                    self.pa_buf[0],
+                    self.frame_buf[0],
+                    ep_0=self.ep_buf[0],
+                    fresh_0=self.fresh_buf[0],
+                    hist_0=self.hist_buf[0],
+                    fric_0=self.fric_buf[0],
+                    enc_0=self.enc_buf[0],
+                    com_0=self.com_buf[0],
+                )
+            if has_ema:
+                assert self.ema_stream is not None
+                ema_over = self.ema_stream.overwrite_bptt_starts(
+                    self.ema_stream_frac,
+                    self.q_buf[0],
+                    self.v_buf[0],
+                    self.frame_buf[0],
+                    self.pa_buf[0],
+                    self.hist_buf[0],
+                    self.fresh_buf[0],
+                    horizon=h,
+                    rst_ws=self.ws_buf[0],
+                    rst_ep=self.ep_buf[0],
+                    rst_fric=self.fric_buf[0],
+                    rst_enc=self.enc_buf[0],
+                    rst_com=self.com_buf[0],
+                    rst_aobs=self.aobs_all[0],
+                    require_active=True,
+                )
+
+            br_start = self.oracle_mgr.branch_start if (has_ora and self.oracle_mgr is not None) else w
+            w_br = self.oracle_mgr.w_branch if (has_ora and self.oracle_mgr is not None) else 0
+            k_ema_max = min(int(w * self.ema_stream_frac), w) if has_ema else 0
+            ema_start = w - k_ema_max
+            s_dirty = min(br_start, ema_start)
+            n_dirty = w - s_dirty
+            if n_dirty > 0:
+                self._obs_from_reset(
+                    self.q_buf[0], self.v_buf[0], self.pa_buf[0], self.frame_buf[0],
+                    self.fric_buf[0], self.enc_buf[0], self.com_buf[0],
+                    self.rst_prop_noisy, self.rst_anc_a_noisy, self.rst_hist_prop,
+                    self.rst_aobs, self.rst_cobs,
+                    row_slice=slice(s_dirty, w),
+                    need_aobs=has_ora,
+                )
+                if dev.type == "cuda":
+                    assert (not has_ora) or (
+                        self.oracle_mgr is not None
+                        and br_valid is not None
+                        and self._br_only_buf is not None
+                    )
+                    _merge_oracle_ema_flags_kernel[(n_dirty,)](
+                        br_valid.view(torch.uint8) if (has_ora and br_valid is not None) else self._dummy_u8,
+                        ema_over.view(torch.uint8) if (has_ema and ema_over is not None) else self._dummy_u8,
+                        self.pa_buf[0],
+                        self.pa2_buf[0] if self.pa2_buf is not None else self._dummy_f32,
+                        self.failure_curr.env_from_start.view(torch.uint8) if self.failure_curr is not None else self._dummy_u8,
+                        self.failure_curr.env_rv_target if self.failure_curr is not None else self._dummy_i32,
+                        self.failure_curr.env_rev_target if self.failure_curr is not None else self._dummy_i32,
+                        self.rst_hist_prop[:n_dirty].view(n_dirty, -1),
+                        self.rst_aobs[:n_dirty],
+                        self.rst_cobs[:n_dirty],
+                        self.hist_buf[0].view(w, -1),
+                        self.aobs_all[0],
+                        self.cobs_all[0],
+                        self._br_only_buf.view(torch.uint8) if (has_ora and self._br_only_buf is not None) else self._dummy_u8,
+                        s_dirty,
+                        br_start,
+                        w_br,
+                        HAS_ORACLE=1 if has_ora else 0,
+                        HAS_EMA=1 if has_ema else 0,
+                        HAS_PA2=1 if self.pa2_buf is not None else 0,
+                        HAS_FC=1 if self.failure_curr is not None else 0,
+                        HIST_ELEMS=self.obs_hist * self.hist_frame_dim,
+                        AOBS_DIM=self.task.actor_obs_dim,
+                        COBS_DIM=self.task.critic_obs_dim,
+                        BLOCK_G=128,
+                        num_warps=4,
+                    )
+                    if has_ora and self.oracle_mgr is not None:
+                        self.oracle_mgr.restore_branch_obs_hist_inplace(
+                            self.hist_buf[0],
+                            self.aobs_all[0],
+                            valid_mask_override=self._br_only_buf,
+                        )
+                else:
+                    sl_d = slice(s_dirty, w)
+                    if has_ora and self.oracle_mgr is not None and br_valid is not None:
+                        sl = self.oracle_mgr.branch_slice
+                        br_only = br_valid & (~ema_over[sl]) if ema_over is not None else br_valid
+                        off_b = br_start - s_dirty
+                        end_b = off_b + self.oracle_mgr.w_branch
+                        bv2 = br_only.unsqueeze(-1)
+                        bv3 = bv2.unsqueeze(-1)
+                        if self.pa2_buf is not None:
+                            torch.where(bv2, self.pa_buf[0][sl], self.pa2_buf[0][sl], out=self.pa2_buf[0][sl])
+                        if self.failure_curr is not None:
+                            assert self._oracle_false_br is not None and self._oracle_neg1_br is not None
+                            torch.where(br_only, self._oracle_false_br, self.failure_curr.env_from_start[sl], out=self.failure_curr.env_from_start[sl])
+                            torch.where(br_only, self._oracle_neg1_br, self.failure_curr.env_rv_target[sl], out=self.failure_curr.env_rv_target[sl])
+                            torch.where(br_only, self._oracle_neg1_br, self.failure_curr.env_rev_target[sl], out=self.failure_curr.env_rev_target[sl])
+                        torch.where(bv3, self.rst_hist_prop[off_b:end_b], self.hist_buf[0][sl], out=self.hist_buf[0][sl])
+                        torch.where(bv2, self.rst_aobs[off_b:end_b], self.aobs_all[0][sl], out=self.aobs_all[0][sl])
+                        torch.where(bv2, self.rst_cobs[off_b:end_b], self.cobs_all[0][sl], out=self.cobs_all[0][sl])
+                        self.oracle_mgr.restore_branch_obs_hist_inplace(self.hist_buf[0], self.aobs_all[0], valid_mask_override=br_only)
+                    if has_ema and ema_over is not None:
+                        em_d = ema_over[sl_d]
+                        if self.pa2_buf is not None:
+                            torch.where(ema_over.unsqueeze(-1), self.pa_buf[0], self.pa2_buf[0], out=self.pa2_buf[0])
+                        if self.failure_curr is not None:
+                            torch.where(ema_over, self._true_w, self.failure_curr.env_from_start, out=self.failure_curr.env_from_start)
+                            torch.where(ema_over, self._neg1_w, self.failure_curr.env_rv_target, out=self.failure_curr.env_rv_target)
+                            torch.where(ema_over, self._neg1_w, self.failure_curr.env_rev_target, out=self.failure_curr.env_rev_target)
+                        torch.where(em_d.unsqueeze(-1), self.rst_cobs[:n_dirty], self.cobs_all[0][sl_d], out=self.cobs_all[0][sl_d])
 
         # 0b. Pre-sample 1 reset pool per rollout
         rst = self._sample_reset_pool()
@@ -915,6 +1933,7 @@ class SAPOTrainer:
             rst["friction"], rst["enc_bias"], rst["com"],
             self.rst_prop_noisy, self.rst_anc_a_noisy, self.rst_hist_prop,
             self.rst_aobs, self.rst_cobs,
+            mid_hist_mask=self._mid_hist_mask if self.mid_hist_from_ref else None,
         )
         rst_q, rst_v, rst_pa = rst["q"], rst["v"], rst["prev_a"]
         rst_ep_i32 = rst["ep"].to(torch.int32)
@@ -922,17 +1941,38 @@ class SAPOTrainer:
         rst_fric, rst_enc, rst_com = rst["friction"], rst["enc_bias"], rst["com"]
 
         # 1. Forward Differentiable Rollout (k = 0 .. H-1) with current online Actor
-        use_fuse = bool(self.use_v5_fuse)
-        if use_fuse:
+        use_fwd_fuse = bool(self.use_v5_fwd_fuse)
+        use_bwd_fuse = bool(self.use_v5_bwd_fuse)
+        k24_sparse_goals = bool(
+            use_fwd_fuse and self._has_k24_pack_mux and self.task.has_sparse_goal_offsets
+        )
+        ema_async_active = bool(
+            run_ema_stream
+            and (self.ema_stream is not None)
+            and (dev.type == "cuda")
+            and (overlap_critic or torch.cuda.is_current_stream_capturing())
+        )
+        ema_fork_k = ((h - 1) // self.norm_stride) * self.norm_stride if update_norms else 0
+        if use_fwd_fuse:
             self._v5_rng_counter.add_(1)
         for k in range(h):
-            if self.failure_curr is not None:
-                self.frame_pre_all[k].copy_(self.frame_buf[k])
             if update_norms and (k % self.norm_stride) == 0:
                 if self.actor_obs_norm is not None:
                     self.actor_obs_norm.update(self.aobs_all[k])
                 if (not overlap_critic) and self.critic_obs_norm is not None:
                     self.critic_obs_norm.update(self.cobs_all[k])
+            if ema_async_active and k == ema_fork_k:
+                assert self.ema_stream is not None
+                self.ev_ema_fork.record(main_stream)
+                with torch.cuda.stream(self.stream_ema):
+                    self.stream_ema.wait_event(self.ev_ema_fork)
+                    self.ema_stream.step_graph_body(
+                        self.fast_actor,
+                        self.actor_obs_norm,
+                        use_ema=True,
+                        refresh_reset_pool=False,
+                    )
+                    self.ev_ema_done.record(self.stream_ema)
 
             if eps_override is not None:
                 self.eps_buf[k].copy_(eps_override[k])
@@ -943,13 +1983,8 @@ class SAPOTrainer:
 
             act_k, logp_k = self.fast_actor.sample_fwd(
                 self.aobs_all[k], self.eps_buf[k], self.actor_ws[k],
-                deterministic=self.is_pods, use_snapshot=False
+                deterministic=False, use_snapshot=False,
             )
-            if self.is_pods:
-                assert self.pods_api_all is not None and self.pods_act_exec is not None
-                self.pods_api_all[k].copy_(act_k)
-                torch.add(act_k, self.eps_buf[k], alpha=self.pods_act_noise, out=self.pods_act_exec)
-                act_k = self.pods_act_exec
             if self.action_prior_rho != 0.0:
                 f_n_prior = torch.minimum(self.frame_buf[k] + 1, self.ref_last_i32[self.frame_buf[k].long()])
                 if self.is_bones and self.bones_lib is not None:
@@ -961,8 +1996,13 @@ class SAPOTrainer:
             self.logp_all[k].copy_(logp_k)
             tape_k = sim._get_tape_buf(w, k, dev)
             mb_ptr = _ptr(self.mberr_post) if self.mberr_post is not None else ctypes.c_void_p(0)
+            tcfg_fwd = (
+                sim._make_task_cfg(prev2_action=self.pa2_buf[k])
+                if self.pa2_buf is not None
+                else tcfg
+            )
 
-            if use_fuse:
+            if use_fwd_fuse:
                 if self.is_bones:
                     assert (
                         self.bones_lib is not None
@@ -975,7 +2015,7 @@ class SAPOTrainer:
                         and self._bones_idx_prev is not None
                     )
                     rc = sim._lib.g1_launch_bones_step_kin_bm_v5_fwd(
-                        ctypes.byref(scfg), ctypes.byref(tcfg), with_tp,
+                        ctypes.byref(scfg), ctypes.byref(tcfg_fwd), with_tp,
                         int(sim.residual_action), float(self.action_range),
                         int(self.bones_lib.is_fp16),
                         _ptr(act_k), _ptr(self.q_buf[k]), _ptr(self.v_buf[k]), _ptr(self.ws_buf[k]),
@@ -995,7 +2035,7 @@ class SAPOTrainer:
                         raise RuntimeError(f"sapo bones_step_kin_bm_v5_fwd failed ({rc})")
                 else:
                     rc = sim._lib.g1_launch_step_kin_bm_indexed_v5_fwd(
-                        ctypes.byref(scfg), ctypes.byref(tcfg), with_tp,
+                        ctypes.byref(scfg), ctypes.byref(tcfg_fwd), with_tp,
                         int(sim.residual_action), float(self.action_range),
                         _ptr(act_k), _ptr(self.q_buf[k]), _ptr(self.v_buf[k]), _ptr(self.ws_buf[k]),
                         _ptr(self.pa_buf[k]), _ptr(self.fric_buf[k]), _ptr(self.com_buf[k]), _ptr(self.enc_buf[k]),
@@ -1055,146 +2095,182 @@ class SAPOTrainer:
                     bones_is_fp16=int(self.bones_lib.is_fp16) if (self.is_bones and self.bones_lib is not None) else 0,
                     obs_noise_start_env=int(self.clean_n),
                 )
+                if self._has_k24_pack_mux:
+                    pargs.goal_offsets_i32 = (
+                        _ptr(self.task.goal_offsets_i32) if k24_sparse_goals else ctypes.c_void_p(0)
+                    )
+                    pargs.ref_q_post = ctypes.c_void_p(0)
+                    pargs.out_risk = ctypes.c_void_p(0)
                 rc = sim._lib.g1_launch_pack_post_and_mux_v5(ctypes.byref(pargs), st)
                 if rc != 0:
                     raise RuntimeError(f"sapo pack_post_and_mux_v5 failed ({rc})")
 
-                if update_norms:
-                    self.reward_normalizer.update_from_transitions(self.rew_all[k], self.done_all[k])
-                    if not self.is_bones:
-                        step_score = (self.rew_all[k] / self.task.max_reward) * (~self.term_all[k]).float()
-                        self.sampler.update(self.frame_post[k], step_score, self.term_all[k])
-                continue
+                if self.task.has_sparse_goal_offsets and (not k24_sparse_goals):
+                    fill_sparse_goal_inplace(
+                        self.frame_buf[k + 1], self.ref_last_i32, self.goal_feat, self.task.goal_offsets_i32,
+                        aobs_buf=self.aobs_all[k + 1], a_gref_off=self._a_gref_off,
+                        cobs_buf=self.cobs_all[k + 1], c_gref_off=self._c_gref_off,
+                        q0=self.task.q0,
+                    )
+                    if k == h - 1:
+                        fill_sparse_goal_inplace(
+                            self.frame_post[k], self.ref_last_i32, self.goal_feat, self.task.goal_offsets_i32,
+                            cobs_buf=self.cobs_H_raw, c_gref_off=self._c_gref_off,
+                            q0=self.task.q0,
+                        )
+            else:
+                torch.mul(act_k, self.action_range, out=self.a_nm_buf[k])
 
-            torch.mul(act_k, self.action_range, out=self.a_nm_buf[k])
+                if self.is_bones:
+                    assert (
+                        self.bones_lib is not None
+                        and self._bones_qpos is not None
+                        and self._bones_bpos is not None
+                        and self._bones_bquat is not None
+                        and self._bones_blin is not None
+                        and self._bones_bang is not None
+                        and self._bones_idx_cur is not None
+                        and self._bones_idx_prev is not None
+                    )
+                    rc = sim._lib.g1_launch_bones_ctrl_of_indexed_fwd(
+                        w, int(sim.residual_action), int(self.bones_lib.is_fp16),
+                        _ptr(self.a_nm_buf[k]), _ptr(self.frame_buf[k]), _ptr(self.ref_last_i32),
+                        _ptr(self.bones_lib.ref), _ptr(self.ctrl_buf[k]), _ptr(self.frame_post[k]), st,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"sapo bones_ctrl_of_indexed_fwd failed ({rc})")
+                    self.bones_lib.materialize(
+                        self.frame_post[k], prev_frames=self.frame_buf[k],
+                        out_qpos=self._bones_qpos[k], out_bpos=self._bones_bpos[k],
+                        out_bquat=self._bones_bquat[k], out_blin=self._bones_blin[k],
+                        out_bang=self._bones_bang[k],
+                    )
+                    rq_p = _ptr(self._bones_qpos[k])
+                    rbp_p = _ptr(self._bones_bpos[k])
+                    rbq_p = _ptr(self._bones_bquat[k])
+                    rbl_p = _ptr(self._bones_blin[k])
+                    rba_p = _ptr(self._bones_bang[k])
+                    ic_p = _ptr(self._bones_idx_cur)
+                    ip_p = _ptr(self._bones_idx_prev)
+                else:
+                    rc = sim._lib.g1_launch_ctrl_of_indexed_fwd(
+                        w, int(sim.residual_action),
+                        _ptr(self.a_nm_buf[k]), _ptr(self.frame_buf[k]), _ptr(self.ref_last_i32),
+                        _ptr(self.ref_qpos_xyzw), _ptr(self.ctrl_buf[k]), _ptr(self.frame_post[k]), st,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"sapo ctrl_of_indexed_fwd failed ({rc})")
+                    rq_p = _ptr(self.ref_qpos_xyzw)
+                    rbp_p = _ptr(self.ref_body_pos)
+                    rbq_p = _ptr(self.ref_body_quat)
+                    rbl_p = _ptr(self.ref_body_lin)
+                    rba_p = _ptr(self.ref_body_ang)
+                    ic_p = _ptr(self.frame_post[k])
+                    ip_p = _ptr(self.frame_buf[k])
 
-            if self.is_bones:
-                assert (
-                    self.bones_lib is not None
-                    and self._bones_qpos is not None
-                    and self._bones_bpos is not None
-                    and self._bones_bquat is not None
-                    and self._bones_blin is not None
-                    and self._bones_bang is not None
-                    and self._bones_idx_cur is not None
-                    and self._bones_idx_prev is not None
-                )
-                rc = sim._lib.g1_launch_bones_ctrl_of_indexed_fwd(
-                    w, int(sim.residual_action), int(self.bones_lib.is_fp16),
-                    _ptr(self.a_nm_buf[k]), _ptr(self.frame_buf[k]), _ptr(self.ref_last_i32),
-                    _ptr(self.bones_lib.ref), _ptr(self.ctrl_buf[k]), _ptr(self.frame_post[k]), st,
+                rc = sim._lib.g1_launch_step_kin_bm_indexed_v4_fwd(
+                    ctypes.byref(scfg), ctypes.byref(tcfg_fwd), with_tp,
+                    _ptr(self.q_buf[k]), _ptr(self.v_buf[k]), _ptr(self.ws_buf[k]),
+                    _ptr(self.ctrl_buf[k]), _ptr(self.a_nm_buf[k]), _ptr(self.pa_buf[k]),
+                    _ptr(self.fric_buf[k]), _ptr(self.com_buf[k]), _ptr(self.enc_buf[k]),
+                    rq_p, rbp_p, rbq_p, rbl_p, rba_p,
+                    ic_p, ip_p, _ptr(self.fresh_buf[k]),
+                    0, _ptr(tape_k), int(sim.fwd_wpb),
+                    _ptr(self.q_post[k]), _ptr(self.v_post[k]), _ptr(self.ws_post),
+                    _ptr(self.rew_raw), _ptr(self.term_f),
+                    _ptr(self.prop_post), _ptr(self.anc_post), _ptr(self.rerr_post),
+                    ctypes.c_void_p(0), mb_ptr, st,
                 )
                 if rc != 0:
-                    raise RuntimeError(f"sapo bones_ctrl_of_indexed_fwd failed ({rc})")
-                self.bones_lib.materialize(
-                    self.frame_post[k], prev_frames=self.frame_buf[k],
-                    out_qpos=self._bones_qpos[k], out_bpos=self._bones_bpos[k],
-                    out_bquat=self._bones_bquat[k], out_blin=self._bones_blin[k],
-                    out_bang=self._bones_bang[k],
+                    raise RuntimeError(f"sapo step_kin_bm_indexed_v4_fwd failed ({rc})")
+
+                bad_k = (~torch.isfinite(self.q_post[k]).all(dim=-1)) | (~torch.isfinite(self.v_post[k]).all(dim=-1))
+                rew_safe = torch.where(bad_k | (~torch.isfinite(self.rew_raw)), torch.zeros_like(self.rew_raw), self.rew_raw)
+                term_k = (self.term_f > 0.5) | bad_k
+                ep_next = self.ep_buf[k] + 1
+                cend_k = self.frame_post[k] >= self.ref_last_i32[self.frame_post[k]]
+                tout_k = ep_next >= self.max_ep_per_env
+                done_k = term_k | cend_k | tout_k
+                trunc_k = (cend_k | tout_k) & (~term_k)
+
+                self.rew_all[k].copy_(rew_safe)
+                self.rew_pure_all[k].copy_(rew_safe)
+                self.term_all[k].copy_(term_k)
+                self.done_all[k].copy_(done_k)
+                self.trunc_all[k].copy_(trunc_k)
+                self.bad_all[k].copy_(bad_k)
+
+                pack_gsac_obs_bf16(
+                    self.prop_post, self.anc_post, self.rerr_post, self.frame_post[k],
+                    self.ref_last_i32, self.goal_feat, self.fric_buf[k], self.enc_buf[k], self.com_buf[k],
+                    None, self.cobs_post,
+                    goal_steps=self.task.goal_steps, deployable=self.deployable,
+                    mberr=self.mberr_post if self.use_mberr else None,
+                    goal_offsets_i32=self.task.goal_offsets_i32 if self.task.has_sparse_goal_offsets else None,
                 )
-                rq_p = _ptr(self._bones_qpos[k])
-                rbp_p = _ptr(self._bones_bpos[k])
-                rbq_p = _ptr(self._bones_bquat[k])
-                rbl_p = _ptr(self._bones_blin[k])
-                rba_p = _ptr(self._bones_bang[k])
-                ic_p = _ptr(self._bones_idx_cur)
-                ip_p = _ptr(self._bones_idx_prev)
-            else:
-                rc = sim._lib.g1_launch_ctrl_of_indexed_fwd(
-                    w, int(sim.residual_action),
-                    _ptr(self.a_nm_buf[k]), _ptr(self.frame_buf[k]), _ptr(self.ref_last_i32),
-                    _ptr(self.ref_qpos_xyzw), _ptr(self.ctrl_buf[k]), _ptr(self.frame_post[k]), st,
+                if k == h - 1:
+                    self.cobs_H_raw.copy_(self.cobs_post)
+
+                self._build_noisy_parts(
+                    self.q_post[k], self.frame_post[k], self.prop_post, self.anc_post, self.rerr_post,
+                    self.p_noisy_post, self.a_noisy_post,
                 )
-                if rc != 0:
-                    raise RuntimeError(f"sapo ctrl_of_indexed_fwd failed ({rc})")
-                rq_p = _ptr(self.ref_qpos_xyzw)
-                rbp_p = _ptr(self.ref_body_pos)
-                rbq_p = _ptr(self.ref_body_quat)
-                rbl_p = _ptr(self.ref_body_lin)
-                rba_p = _ptr(self.ref_body_ang)
-                ic_p = _ptr(self.frame_post[k])
-                ip_p = _ptr(self.frame_buf[k])
+                if self.obs_hist > 1:
+                    self.hist_post[:, :-1, :].copy_(self.hist_buf[k][:, 1:, :])
+                    self.hist_post[:, -1, :].copy_(self.p_noisy_post)
+                else:
+                    self.hist_post[:, 0, :].copy_(self.p_noisy_post)
+                self._assemble_aobs(self.hist_post, self.a_noisy_post, self.frame_post[k], self.aobs_post)
 
-            rc = sim._lib.g1_launch_step_kin_bm_indexed_v4_fwd(
-                ctypes.byref(scfg), ctypes.byref(tcfg), with_tp,
-                _ptr(self.q_buf[k]), _ptr(self.v_buf[k]), _ptr(self.ws_buf[k]),
-                _ptr(self.ctrl_buf[k]), _ptr(self.a_nm_buf[k]), _ptr(self.pa_buf[k]),
-                _ptr(self.fric_buf[k]), _ptr(self.com_buf[k]), _ptr(self.enc_buf[k]),
-                rq_p, rbp_p, rbq_p, rbl_p, rba_p,
-                ic_p, ip_p, _ptr(self.fresh_buf[k]),
-                0, _ptr(tape_k), int(sim.fwd_wpb),
-                _ptr(self.q_post[k]), _ptr(self.v_post[k]), _ptr(self.ws_post),
-                _ptr(self.rew_raw), _ptr(self.term_f),
-                _ptr(self.prop_post), _ptr(self.anc_post), _ptr(self.rerr_post),
-                ctypes.c_void_p(0), mb_ptr, st,
+                d1 = done_k
+                d2 = done_k.unsqueeze(-1)
+                d3 = d2.unsqueeze(-1)
+                torch.where(d2, rst_q, self.q_post[k], out=self.q_buf[k + 1])
+                torch.where(d2, rst_v, self.v_post[k], out=self.v_buf[k + 1])
+                torch.where(d2, torch.zeros_like(self.ws_post), self.ws_post, out=self.ws_buf[k + 1])
+                torch.where(d2, rst_pa, self.a_nm_buf[k], out=self.pa_buf[k + 1])
+                torch.where(d1, self.rst_frames, self.frame_post[k], out=self.frame_buf[k + 1])
+                torch.where(d1, rst_ep_i32, ep_next, out=self.ep_buf[k + 1])
+                torch.where(d1, rst_fresh_u8, self._zero_u8, out=self.fresh_buf[k + 1])
+                torch.where(d1, rst_fric, self.fric_buf[k], out=self.fric_buf[k + 1])
+                torch.where(d2, rst_enc, self.enc_buf[k], out=self.enc_buf[k + 1])
+                torch.where(d2, rst_com, self.com_buf[k], out=self.com_buf[k + 1])
+                torch.where(d3, self.rst_hist_prop, self.hist_post, out=self.hist_buf[k + 1])
+                torch.where(d2, self.rst_aobs, self.aobs_post, out=self.aobs_all[k + 1])
+                torch.where(d2, self.rst_cobs, self.cobs_post, out=self.cobs_all[k + 1])
+
+            if self.pa2_buf is not None:
+                torch.where(self.done_all[k].unsqueeze(-1), rst_pa, self.pa_buf[k], out=self.pa2_buf[k + 1])
+
+        if update_norms:
+            self.reward_normalizer.update_from_transitions(
+                self.rew_all[:h], self.done_all[:h].view(torch.uint8)
             )
-            if rc != 0:
-                raise RuntimeError(f"sapo step_kin_bm_indexed_v4_fwd failed ({rc})")
-
-            bad_k = (~torch.isfinite(self.q_post[k]).all(dim=-1)) | (~torch.isfinite(self.v_post[k]).all(dim=-1))
-            rew_safe = torch.where(bad_k | (~torch.isfinite(self.rew_raw)), torch.zeros_like(self.rew_raw), self.rew_raw)
-            term_k = (self.term_f > 0.5) | bad_k
-            ep_next = self.ep_buf[k] + 1
-            cend_k = self.frame_post[k] >= self.ref_last_i32[self.frame_post[k]]
-            tout_k = ep_next >= self.max_ep_per_env
-            done_k = term_k | cend_k | tout_k
-            trunc_k = (cend_k | tout_k) & (~term_k)
-
-            self.rew_all[k].copy_(rew_safe)
-            self.rew_pure_all[k].copy_(rew_safe)
-            self.term_all[k].copy_(term_k)
-            self.done_all[k].copy_(done_k)
-            self.trunc_all[k].copy_(trunc_k)
-            self.bad_all[k].copy_(bad_k)
-
-            pack_gsac_obs_bf16(
-                self.prop_post, self.anc_post, self.rerr_post, self.frame_post[k],
-                self.ref_last_i32, self.goal_feat, self.fric_buf[k], self.enc_buf[k], self.com_buf[k],
-                None, self.cobs_post,
-                goal_steps=self.task.goal_steps, deployable=self.deployable,
-                mberr=self.mberr_post if self.use_mberr else None,
-            )
-            if k == h - 1:
-                self.cobs_H_raw.copy_(self.cobs_post)
-
-            self._build_noisy_parts(
-                self.q_post[k], self.frame_post[k], self.prop_post, self.anc_post, self.rerr_post,
-                self.p_noisy_post, self.a_noisy_post,
-            )
-            if self.obs_hist > 1:
-                self.hist_post[:, :-1, :].copy_(self.hist_buf[k][:, 1:, :])
-                self.hist_post[:, -1, :].copy_(self.p_noisy_post)
-            else:
-                self.hist_post[:, 0, :].copy_(self.p_noisy_post)
-            self._assemble_aobs(self.hist_post, self.a_noisy_post, self.frame_post[k], self.aobs_post)
-
-            if update_norms:
-                self.reward_normalizer.update_from_transitions(rew_safe, done_k)
-                if not self.is_bones:
-                    step_score = (rew_safe / self.task.max_reward) * (~term_k).float()
-                    self.sampler.update(self.frame_post[k], step_score, term_k)
-
-            d1 = done_k
-            d2 = done_k.unsqueeze(-1)
-            d3 = d2.unsqueeze(-1)
-            torch.where(d2, rst_q, self.q_post[k], out=self.q_buf[k + 1])
-            torch.where(d2, rst_v, self.v_post[k], out=self.v_buf[k + 1])
-            torch.where(d2, torch.zeros_like(self.ws_post), self.ws_post, out=self.ws_buf[k + 1])
-            torch.where(d2, rst_pa, self.a_nm_buf[k], out=self.pa_buf[k + 1])
-            torch.where(d1, self.rst_frames, self.frame_post[k], out=self.frame_buf[k + 1])
-            torch.where(d1, rst_ep_i32, ep_next, out=self.ep_buf[k + 1])
-            torch.where(d1, rst_fresh_u8, self._zero_u8, out=self.fresh_buf[k + 1])
-            torch.where(d1, rst_fric, self.fric_buf[k], out=self.fric_buf[k + 1])
-            torch.where(d2, rst_enc, self.enc_buf[k], out=self.enc_buf[k + 1])
-            torch.where(d2, rst_com, self.com_buf[k], out=self.com_buf[k + 1])
-            torch.where(d3, self.rst_hist_prop, self.hist_post, out=self.hist_buf[k + 1])
-            torch.where(d2, self.rst_aobs, self.aobs_post, out=self.aobs_all[k + 1])
-            torch.where(d2, self.rst_cobs, self.cobs_post, out=self.cobs_all[k + 1])
 
         if self.clip_end_pre and self.cend_all is not None:
             self.cend_all[:h].copy_(
                 self.frame_post_all[:h] >= self.ref_last_i32[self.frame_post_all[:h].long()]
             )
+
+        # K3.7: Fork async Target-V mid-rollout on stream_crit right after Fwd
+        if v_mid_overlapped:
+            self.ev_fwd_done.record(main_stream)
+            with torch.cuda.stream(self.stream_crit):
+                self.stream_crit.wait_event(self.ev_fwd_done)
+                if self.clip_end_pre and self.cend_all is not None:
+                    assert self.v_ws_pre is not None
+                    cobs_pre_ov = self.cobs_all[:h].reshape(h * w, -1)
+                    self.fast_v.forward_values(
+                        cobs_pre_ov, None, self.v_ws_pre, use_target=True, use_snapshot=True
+                    )
+                elif h > 1:
+                    assert self.v_ws_mid is not None
+                    cobs_mid_ov = self.cobs_all[1:h].reshape((h - 1) * w, -1)
+                    self.fast_v.forward_values(
+                        cobs_mid_ov, None, self.v_ws_mid, use_target=True, use_snapshot=True
+                    )
+                self.ev_crit_done.record(self.stream_crit)
+
         if update_norms and self.is_bones:
             if self.failure_curr is not None:
                 assert self._bones_qpos is not None
@@ -1219,27 +2295,65 @@ class SAPOTrainer:
                 scores_h = (self.rew_pure_all[:h] / self.task.max_reward) * (~self.term_all[:h]).float()
                 self.sampler.update(self.frame_post_all[:h], scores_h, self.term_all[:h])
 
-        # Pillar 1: Single batched analytic self-collision cost + dq gradient across all H*W steps!
-        if self.sc_cost is not None:
-            assert (
-                self._sc_q_stack is not None
-                and self._sc_qr_stack is not None
-                and self._sc_cost_all is not None
-                and self._sc_dq_all is not None
+        if update_norms and self.oracle_mgr is not None:
+            self.oracle_mgr.observe_online_rollout(
+                self.q_buf[:h],
+                self.v_buf[:h],
+                self.pa_buf[:h],
+                self.frame_pre_all[:h],
+                self.term_all[:h],
+                self.done_all[:h],
+                hist_pre_h=self.hist_buf[:h],
+                frame_post_h=self.frame_post_all[:h],
+                q_post_h=self.q_post[:h],
+                v_post_h=self.v_post[:h],
+                pa_post_h=self.a_nm_buf[:h],
+                hist_post_h=self.hist_buf[1 : h + 1],
+                bones_lib=self.bones_lib,
             )
-            for k_sc in range(h):
-                self._sc_q_stack[k_sc].copy_(self.q_post[k_sc][:, 7:36])
-                if self.is_bones and self._bones_qpos is not None:
-                    self._sc_qr_stack[k_sc].copy_(self._bones_qpos[k_sc, :w, 7:36])
+
+        # Native CUDA Capsule Self-Collision cost + dq gradient (K2.5a strided zero-copy fast path)
+        if self.sc_cost is not None:
+            assert self._sc_cost_all is not None and self._sc_dq_all is not None
+            if self._sc_strided_fn is not None and dev.type == "cuda":
+                if self.is_bones and self._bones_qpos is not None and self._sc_bones_qr_idx is not None:
+                    qr_base_p = _ptr(self._bones_qpos)
+                    qr_idx_p = _ptr(self._sc_bones_qr_idx[:h])
                 else:
                     assert self.ref_qpos_xyzw is not None
-                    self._sc_qr_stack[k_sc].copy_(self.ref_qpos_xyzw[self.frame_post[k_sc].long(), 7:36])
-            self.sc_cost.cost_and_grad(
-                self._sc_q_stack[:h].view(h * w, G1_NU),
-                self._sc_qr_stack[:h].view(h * w, G1_NU),
-                out_cost=self._sc_cost_all[:h].view(h * w),
-                out_dq=self._sc_dq_all[:h].view(h * w, G1_NU),
-            )
+                    qr_base_p = _ptr(self.ref_qpos_xyzw)
+                    qr_idx_p = _ptr(self.frame_post_all[:h])
+                rc = self._sc_strided_fn(
+                    ctypes.c_void_p(self.sc_cost._handle),
+                    int(h * w),
+                    _ptr(self.q_post_all[:h]),
+                    int(G1_NQ),
+                    7,
+                    qr_base_p,
+                    int(G1_NQ),
+                    7,
+                    qr_idx_p,
+                    ctypes.byref(self.sc_cost._cfg),
+                    _ptr(self._sc_cost_all[:h]),
+                    _ptr(self._sc_dq_all[:h]),
+                    st,
+                )
+                if rc != 0:
+                    raise RuntimeError(f"sapo capsule_sc_q_strided_fwd_bwd failed ({rc})")
+            else:
+                assert self._sc_q_stack is not None and self._sc_qr_stack is not None
+                self._sc_q_stack[:h].copy_(self.q_post_all[:h, :, 7:36])
+                if self.is_bones and self._bones_qpos is not None:
+                    self._sc_qr_stack[:h].copy_(self._bones_qpos[:h, :w, 7:36])
+                else:
+                    assert self.ref_qpos_xyzw is not None
+                    self._sc_qr_stack[:h].copy_(self.ref_qpos_xyzw[self.frame_post_all[:h].long(), 7:36])
+                self.sc_cost.cost_and_grad(
+                    self._sc_q_stack[:h].view(h * w, G1_NU),
+                    self._sc_qr_stack[:h].view(h * w, G1_NU),
+                    out_cost=self._sc_cost_all[:h].view(h * w),
+                    out_dq=self._sc_dq_all[:h].view(h * w, G1_NU),
+                )
             self.sc_cost_mean_out.copy_(self._sc_cost_all[:h].mean() / self.task.max_reward)
 
         self.rew_mean_out.copy_(self.rew_pure_all[:h].mean() / self.task.max_reward)
@@ -1249,7 +2363,7 @@ class SAPOTrainer:
         if not update_norms and hasattr(self, "_rscale_override") and self._rscale_override is not None:
             rscale_f = self._rscale_override
 
-        # 2. Terminal State Value V_target(s_H) & exact state gradient dV/ds_H (uses snapshot when overlapping!)
+        # 2. Terminal State Value V_target(s_H) & exact state gradient dV/ds_H
         boot_H = (~self.term_all[h - 1]) & (~self.bad_all[h - 1])
         if self.clip_end_pre and self.cend_all is not None:
             boot_H = boot_H & (~self.cend_all[h - 1])
@@ -1260,17 +2374,19 @@ class SAPOTrainer:
             self.cobs_H_raw, None, self.v_ws_H, use_target=True, use_snapshot=overlap_critic, scale=self.boot_scale
         )
         v_H_min = torch.minimum(v_H_pair[0], v_H_pair[1])
+        dc_sum = d_cobs_H.sum(dim=0)
         if self.v_bound is not None:
             v_H_min = v_H_min.clamp(-self.v_bound, self.v_bound)
 
         # 3. Direct First-Order Analytic Max-Ent Policy Gradient (Horner-discounted, k = H-1 .. 0)
+        gam = self.gamma
         self.fast_actor.pack.zero_grad()
         self.phys_w_sum.zero_()
         self.gq.zero_()
         self.gv.zero_()
         self.gpa_next.zero_()
-        dc_sum = d_cobs_H.sum(dim=0)
-        gam = self.gamma
+        if self.gpa2_carry is not None:
+            self.gpa2_carry.zero_()
         self.g_prop.copy_(dc_sum[:, :93]).mul_(gam)
         self.g_anc.copy_(dc_sum[:, 93:102]).mul_(gam)
         self.g_rerr.copy_(dc_sum[:, 102:106]).mul_(gam)
@@ -1279,16 +2395,18 @@ class SAPOTrainer:
         if self.d_hist is not None:
             self.d_hist.zero_()
 
-        h_off = self.obs_hist * 93
+        h_off = self.obs_hist * self.hist_frame_dim
         gq_tot, gv_tot = sim._get_adj_tot_scratch(w, dev)
+        has_sc = self.sc_cost is not None and self._sc_dq_all is not None
 
         for k in range(h - 1, -1, -1):
-            if (not use_fuse) and k < h - 1:
-                cont_g = (~self.done_all[k]).float() * gam
-                c2 = cont_g.unsqueeze(-1)
+            if (not use_bwd_fuse) and k < h - 1:
+                c2 = ((~self.done_all[k]).float() * gam).unsqueeze(-1)
                 self.gq.mul_(c2)
                 self.gv.mul_(c2)
                 self.gpa_next.mul_(c2)
+                if self.gpa2_carry is not None:
+                    self.gpa2_carry.mul_(c2)
                 self.g_prop.mul_(c2)
                 self.g_anc.mul_(c2)
                 self.g_rerr.mul_(c2)
@@ -1297,12 +2415,47 @@ class SAPOTrainer:
                 if self.d_hist is not None:
                     self.d_hist.mul_(c2.unsqueeze(-1))
 
-            torch.mul((~self.bad_all[k]).float(), rscale_f, out=self.gr_k)
-            if self.sc_cost is not None and self._sc_dq_all is not None:
-                # Maximize J = sum gamma^k * rscale * (r_track - c_sc): add -rscale * dc_sc/dq into gq[:, 7:36]!
-                self.gq[:, 7:36].add_(self._sc_dq_all[k] * (-self.gr_k).unsqueeze(-1))
+            if dev.type == "cuda":
+                _bwd_inject_gr_sc_kernel[(w,)](
+                    self.bad_all[k].view(torch.uint8),
+                    rscale_f,
+                    self._sc_dq_all[k] if (has_sc and self._sc_dq_all is not None) else self._dummy_f32,
+                    self.gr_k,
+                    self.gq,
+                    HAS_SC=1 if has_sc else 0,
+                    num_warps=2,
+                )
+            else:
+                torch.mul((~self.bad_all[k]).float(), rscale_f, out=self.gr_k)
+                if has_sc and self._sc_dq_all is not None:
+                    self.gq[:, 7:36].add_(self._sc_dq_all[k] * (-self.gr_k).unsqueeze(-1))
+
+            if self.actor_fail_penalty > 0.0:
+                ref_q_fail = (
+                    self._bones_qpos[k, :w]
+                    if (self.is_bones and self._bones_qpos is not None)
+                    else self.ref_qpos_xyzw[self.frame_post[k].long()]
+                )
+                compute_actor_fail_penalty_grad(
+                    self.q_post[k],
+                    ref_q_fail,
+                    P=self._actor_fail_P_t,
+                    z0=0.25,
+                    g0=0.80,
+                    tau_z=self.actor_fail_tau_z,
+                    tau_g=self.actor_fail_tau_g,
+                    weight=self.gr_k,
+                    gq_accum=self.gq,
+                    quat_order="xyzw",
+                )
+
             tape_k = sim._get_tape_buf(w, k, dev)
             gmb_ptr = _ptr(self.g_mberr) if self.g_mberr is not None else ctypes.c_void_p(0)
+            tcfg_bwd = (
+                sim._make_task_cfg(prev2_action=self.pa2_buf[k], gprev2_action=self.gpa2_bm)
+                if (self.pa2_buf is not None and self.gpa2_bm is not None)
+                else tcfg
+            )
             if self.is_bones:
                 assert (
                     self._bones_qpos is not None
@@ -1328,8 +2481,9 @@ class SAPOTrainer:
                 rba_p = _ptr(self.ref_body_ang)
                 ic_p = _ptr(self.frame_post[k])
                 ip_p = _ptr(self.frame_buf[k])
+
             rc = sim._lib.g1_launch_step_kin_bm_indexed_v4_bwd(
-                ctypes.byref(acfg), ctypes.byref(tcfg), with_tp,
+                ctypes.byref(acfg), ctypes.byref(tcfg_bwd), with_tp,
                 _ptr(tape_k), _ptr(self.q_post[k]), _ptr(self.v_post[k]),
                 _ptr(self.ctrl_buf[k]), _ptr(self.a_nm_buf[k]), _ptr(self.pa_buf[k]),
                 _ptr(self.fric_buf[k]), _ptr(self.com_buf[k]),
@@ -1343,7 +2497,10 @@ class SAPOTrainer:
             if rc != 0:
                 raise RuntimeError(f"sapo step_kin_bm_indexed_v4_bwd failed ({rc})")
 
-            if use_fuse:
+            if self.gpa2_carry is not None and k < h - 1:
+                self.gpa_bm.add_(self.gpa2_carry)
+
+            if use_bwd_fuse:
                 bargs = _BwdCtrlRmsArgs(
                     num_worlds=w, residual_action=int(sim.residual_action),
                     has_gpa_next=int(k < h - 1), is_last_step=int(k == h - 1),
@@ -1370,13 +2527,11 @@ class SAPOTrainer:
 
                 if self.clean_n > 0:
                     self.d_logp_k[: self.clean_n].zero_()
-                if self.is_pods:
-                    assert self.pods_ga_all is not None and self.pods_valid_all is not None
-                    self.pods_ga_all[k].copy_(self.ga_phys_k)
-                    self.pods_valid_all[k].copy_(self._v5_row_fin_phys.to(torch.float32))
+                if self._use_deferred_actor_dw:
                     self.fast_actor.sample_bwd(
                         self.ga_phys_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
-                        deterministic=True, do_dw=False, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
+                        deterministic=False, do_dw=True, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
+                        defer_dw=True, step_idx=k, dw_weight=(gam ** k), is_first_deferred=(k == h - 1),
                     )
                 else:
                     self.fast_actor.pack.g_fp32.mul_(gam)
@@ -1399,6 +2554,9 @@ class SAPOTrainer:
                     )
                     if rc != 0:
                         raise RuntimeError(f"sapo bwd_prop_cotangents_v5 failed ({rc})")
+                    if self.gpa2_bm is not None and self.gpa2_carry is not None:
+                        cg_prev = ((~self.done_all[k - 1]).float() * gam).unsqueeze(-1)
+                        torch.mul(self.gpa2_bm, cg_prev, out=self.gpa2_carry)
                 continue
 
             rc = sim._lib.g1_launch_ctrl_of_indexed_vjp(
@@ -1413,10 +2571,11 @@ class SAPOTrainer:
                 self.ga_k.add_(self.gpa_next)
             self.ga_k.mul_(self.action_range)
 
+            bad_any = self.bad_all[k] | (sim.last_adj_failed[:w] != 0)
             if k == h - 1:
-                self.ok_phys.copy_(~self.bad_all[k])
+                self.ok_phys.copy_(~bad_any)
             else:
-                self.ok_phys.copy_((~self.bad_all[k]) & (~self.trunc_all[k]) & (self.term_all[k] | self.ok_phys))
+                self.ok_phys.copy_((~bad_any) & (~self.trunc_all[k]) & (self.term_all[k] | self.ok_phys))
 
             if self.kappa > 0.0:
                 if self.sob_clip == "rms":
@@ -1430,13 +2589,11 @@ class SAPOTrainer:
             torch.mul(fin_pk.float(), -alpha_f, out=self.d_logp_k)
             if self.clean_n > 0:
                 self.d_logp_k[: self.clean_n].zero_()
-            if self.is_pods:
-                assert self.pods_ga_all is not None and self.pods_valid_all is not None
-                self.pods_ga_all[k].copy_(self.ga_phys_k)
-                self.pods_valid_all[k].copy_(fin_pk.float())
+            if self._use_deferred_actor_dw:
                 self.fast_actor.sample_bwd(
                     self.ga_phys_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
-                    deterministic=True, do_dw=False, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
+                    deterministic=False, do_dw=True, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
+                    defer_dw=True, step_idx=k, dw_weight=(gam ** k), is_first_deferred=(k == h - 1),
                 )
             else:
                 self.fast_actor.pack.g_fp32.mul_(gam)
@@ -1449,14 +2606,16 @@ class SAPOTrainer:
                 self.gq.copy_(self.gq_in)
                 self.gv.copy_(self.gv_in)
                 self.gpa_next.copy_(self.gpa_bm)
+                if self.gpa2_bm is not None and self.gpa2_carry is not None:
+                    self.gpa2_carry.copy_(self.gpa2_bm)
                 if self.d_hist is not None and self.d_hist_tmp is not None:
-                    self.d_hist.add_(self.d_aobs_k[:, :h_off].view(w, self.obs_hist, 93))
-                    self.g_prop.copy_(self.d_hist[:, -1, :])
+                    self.d_hist.add_(self.d_aobs_k[:, :h_off].view(w, self.obs_hist, self.hist_frame_dim))
+                    self.g_prop.copy_(self.d_hist[:, -1, :BM_PROPRIO_DIM])
                     self.d_hist_tmp[:, 1:, :].copy_(self.d_hist[:, :-1, :])
                     self.d_hist_tmp[:, 0, :].zero_()
                     self.d_hist, self.d_hist_tmp = self.d_hist_tmp, self.d_hist
                 else:
-                    self.g_prop.copy_(self.d_aobs_k[:, :93])
+                    self.g_prop.copy_(self.d_aobs_k[:, :BM_PROPRIO_DIM])
                 if self.deployable:
                     self.g_anc.zero_()
                     self.g_anc[:, 3:9].copy_(self.d_aobs_k[:, h_off : h_off + 6])
@@ -1467,138 +2626,165 @@ class SAPOTrainer:
                 if self.g_mberr is not None:
                     self.g_mberr.zero_()
 
-        # Negate (+J -> -J) & normalize by effective surviving env count (or PODS 2-stage action-target MSE!)
+        # K1.3: Batched H-step Actor dW GEMMs + zero-atomic LN/RMS/bias reductions
+        if self._use_deferred_actor_dw:
+            self.fast_actor.finalize_batched_dw(horizon=h, deterministic=False)
+
+        # K3.4: Join concurrent stream_ema BEFORE actor Polyak EMA weight update (zero race)
+        if ema_async_active:
+            main_stream.wait_event(self.ev_ema_done)
+        elif run_ema_stream and self.ema_stream is not None:
+            self.ema_stream.step_graph_body(
+                self.fast_actor,
+                self.actor_obs_norm,
+                use_ema=True,
+                refresh_reset_pool=False,
+            )
+
+        # Negate (+J -> -J) & normalize by effective surviving env count
         w_norm_const = (1.0 - (gam ** h)) / max(1.0 - gam, 1e-8) if gam < 0.999999 else float(h)
         self.phys_valid_out.copy_(self.phys_w_sum / (w_norm_const * float(w)))
+        eff_w = (self.phys_w_sum / w_norm_const).clamp_min(1.0)
+        self.fast_actor.pack.g_fp32.mul_(-1.0 / eff_w)
+        gn_raw = torch.linalg.norm(self.fast_actor.pack.g_fp32)
+        self.phys_gnorm_out.copy_(gn_raw)
 
-        if self.is_pods:
-            assert (
-                self.pods_api_all is not None
-                and self.pods_ga_all is not None
-                and self.pods_valid_all is not None
-                and self.pods_ws is not None
-            )
-            ga_h = self.pods_ga_all[:h]
-            val_h = self.pods_valid_all[:h]
-            ss = (val_h.unsqueeze(-1) * ga_h * ga_h).sum()
-            cnt = val_h.sum().clamp_min(1.0) * float(G1_NU)
-            rms_g = torch.sqrt(ss / cnt + 1e-30)
-            self.phys_gnorm_out.copy_(rms_g)
-            if apply_actor_step:
-                eta = self.pods_delta_act_t * torch.rsqrt(ss / cnt + 1e-30)
-                a_tgt = torch.clamp(self.pods_api_all[:h] + eta * ga_h, -0.999, 0.999)
-                hw = h * w
-                n_tot_p = self.pods_steps * self.pods_batch
-                idx_p = torch.floor(torch.rand((n_tot_p,), dtype=torch.float32, device=dev) * float(hw)).to(torch.int64).clamp_(max=hw - 1)
-                torch.index_select(self.aobs_all[:h].reshape(hw, -1), 0, idx_p, out=self.pods_aobs_mb.view(n_tot_p, -1))
-                torch.index_select(a_tgt.reshape(hw, G1_NU), 0, idx_p, out=self.pods_y_mb.view(n_tot_p, G1_NU))
-                torch.index_select(val_h.reshape(hw), 0, idx_p, out=self.pods_w_mb.view(n_tot_p))
-                self.pods_mse_out.zero_()
-                for ps in range(self.pods_steps):
-                    self.fast_actor.pack.zero_grad()
-                    a_pred, _ = self.fast_actor.sample_fwd(
-                        self.pods_aobs_mb[ps], self.pods_eps_zero, self.pods_ws,
-                        deterministic=True, use_snapshot=False,
-                    )
-                    err = a_pred - self.pods_y_mb[ps]
-                    w_mb = self.pods_w_mb[ps]
-                    w_denom = w_mb.sum().clamp_min(1.0) * float(G1_NU)
-                    mse_s = (w_mb.unsqueeze(-1) * err * err).sum() / w_denom
-                    self.pods_mse_out.add_(mse_s)
-                    torch.mul(err, (2.0 / w_denom) * w_mb.unsqueeze(-1), out=self.pods_dact_mb)
-                    self.fast_actor.sample_bwd(
-                        self.pods_dact_mb, self.pods_dlogp_zero, self.pods_eps_zero, self.pods_ws,
-                        deterministic=True, do_dw=True, d_obs_out=None, use_snapshot=False,
-                    )
-                    bad_p = (~torch.isfinite(mse_s)) | (w_mb.sum() < 0.5)
-                    self.found_inf_a[0].copy_(bad_p.float())
-                    self.fast_actor.pack.step(
-                        found_inf=self.found_inf_a,
-                        do_renorm=True,
-                        do_polyak=(ps == self.pods_steps - 1),
-                    )
-                self.pods_mse_out.mul_(1.0 / float(self.pods_steps))
-        else:
-            eff_w = (self.phys_w_sum / w_norm_const).clamp_min(1.0)
-            self.fast_actor.pack.g_fp32.mul_(-1.0 / eff_w)
-            gn_raw = torch.linalg.norm(self.fast_actor.pack.g_fp32)
-            self.phys_gnorm_out.copy_(gn_raw)
+        if apply_actor_step:
+            bad_a = (~torch.isfinite(gn_raw)) | (self.phys_w_sum < 0.5)
+            if self.actor_grad_clip > 0.0:
+                clip_s = torch.clamp(self.actor_grad_clip / (gn_raw + 1e-8), max=1.0)
+                self.fast_actor.pack.g_fp32.mul_(torch.where(bad_a, torch.zeros_like(clip_s), clip_s))
+            self.found_inf_a[0].copy_(bad_a.float())
+            self.fast_actor.pack.step(found_inf=self.found_inf_a, do_renorm=True, do_polyak=True)
 
-            if apply_actor_step:
-                bad_a = (~torch.isfinite(gn_raw)) | (self.phys_w_sum < 0.5)
-                if self.actor_grad_clip > 0.0:
-                    clip_s = torch.clamp(self.actor_grad_clip / (gn_raw + 1e-8), max=1.0)
-                    self.fast_actor.pack.g_fp32.mul_(torch.where(bad_a, torch.zeros_like(clip_s), clip_s))
-                self.found_inf_a[0].copy_(bad_a.float())
-                self.fast_actor.pack.step(found_inf=self.found_inf_a, do_renorm=True, do_polyak=True)
-
-                # Auto-tune entropy temperature alpha (over noisy envs when clean-env-share > 0)
-                if self.clean_n > 0 and self.clean_n < w:
-                    self.ent_mean_out[0].copy_(-self.logp_all[:h, self.clean_n :].mean())
-                else:
-                    self.ent_mean_out[0].copy_(-self.logp_all[:h].mean())
-                _temp_adam_step_kernel[(1,)](
-                    self.log_temp_t, self.alpha_t, self.ent_mean_out,
-                    self.temp_m_t, self.temp_v_t, self.temp_step_t,
-                    self.target_entropy,
-                    self.args.lr_actor, self.args.lr_actor, self.args.lr_actor_end,
-                    self.args.lr_warmup_iters, max(self.args.lr_decay_iters, 1),
-                    num_warps=1,
-                )
-
-        # 4. Exact Soft-TD(lambda) State-Value Targets & HLG-32 V(s) Updates (NO Q(s,a), NO Replay SAC)
-        if apply_critic_step:
-            self.v_next_all[h - 1].copy_(v_H_min)
-            if self.clip_end_pre and self.cend_all is not None and self.v_ws_pre is not None:
-                cobs_pre = self.cobs_all[:h].reshape(h * w, -1)
-                v_pre_pair = self.fast_v.forward_values(
-                    cobs_pre, None, self.v_ws_pre, use_target=True, use_snapshot=overlap_critic
-                )
-                v_pre_min = torch.minimum(v_pre_pair[0], v_pre_pair[1]).view(h, w)
-                if self.v_bound is not None:
-                    v_pre_min = v_pre_min.clamp(-self.v_bound, self.v_bound)
-                if h > 1:
-                    self.v_next_all[: h - 1].copy_(v_pre_min[1:h])
-                self.v_next_all[:h].copy_(torch.where(self.cend_all[:h], v_pre_min, self.v_next_all[:h]))
-            elif h > 1 and self.v_ws_mid is not None:
-                cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
-                v_mid_pair = self.fast_v.forward_values(
-                    cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
-                )
-                v_mid_min = torch.minimum(v_mid_pair[0], v_mid_pair[1]).view(h - 1, w)
-                if self.v_bound is not None:
-                    v_mid_min = v_mid_min.clamp(-self.v_bound, self.v_bound)
-                self.v_next_all[: h - 1].copy_(v_mid_min)
-
-            g_next = self.v_next_all[h - 1]
-            td_ok = torch.ones((w,), dtype=torch.bool, device=dev)
-            lam = self.td_lambda
-            for k in range(h - 1, -1, -1):
-                r_soft = self.rew_all[k] * rscale_f if self.is_pods else (self.rew_all[k] * rscale_f - alpha_f * self.logp_all[k])
-                not_term = (~self.term_all[k]).float()
-                not_done = (~self.done_all[k]).float()
-                if k == h - 1:
-                    g_k = r_soft + gam * not_term * self.v_next_all[k]
-                    ok_k = ~self.bad_all[k]
-                elif self.clip_end_pre and self.cend_all is not None:
-                    cont_boot = (1.0 - lam) * self.v_next_all[k] + lam * g_next
-                    boot_term = torch.where(self.done_all[k], self.v_next_all[k], cont_boot)
-                    g_k = r_soft + gam * not_term * boot_term
-                    ok_k = (~self.bad_all[k]) & (self.term_all[k] | self.cend_all[k] | ((~self.trunc_all[k]) & td_ok))
-                else:
-                    g_k = r_soft + gam * not_term * not_done * ((1.0 - lam) * self.v_next_all[k] + lam * g_next)
-                    ok_k = (~self.bad_all[k]) & (~self.trunc_all[k]) & (self.term_all[k] | td_ok)
-                if self.v_bound is not None:
-                    g_k = g_k.clamp(-self.v_bound, self.v_bound)
-                self.v_targ_all[k].copy_(g_k)
-                self.v_valid_all[k].copy_(ok_k.float())
-                g_next = g_k
-                td_ok = ok_k
-
-            if overlap_critic:
-                # Join concurrent stream_crit; current window's targets will be pushed on next iter before fork!
-                main_stream.wait_event(self.ev_crit_done)
+            # Auto-tune entropy temperature alpha
+            if self.clean_n > 0 and self.clean_n < w:
+                self.ent_mean_out[0].copy_(-self.logp_all[:h, self.clean_n :].mean())
             else:
+                self.ent_mean_out[0].copy_(-self.logp_all[:h].mean())
+            _temp_adam_step_kernel[(1,)](
+                self.log_temp_t, self.alpha_t, self.ent_mean_out,
+                self.temp_m_t, self.temp_v_t, self.temp_step_t,
+                self.target_entropy,
+                self.args.lr_actor, self.args.lr_actor, self.args.lr_actor_end,
+                self.args.lr_warmup_iters, max(self.args.lr_decay_iters, 1),
+                num_warps=1,
+            )
+
+        # 4. Exact Soft-TD(lambda) State-Value Targets & V(s) Updates
+        if apply_critic_step:
+            if overlap_critic:
+                main_stream.wait_event(self.ev_crit_done)
+
+            lam = self.td_lambda
+            use_fused_vmid_pair = bool(
+                (dev.type == "cuda")
+                and (not (self.clip_end_pre and self.cend_all is not None))
+                and (h > 1)
+                and (self.v_ws_mid is not None)
+            )
+            if use_fused_vmid_pair:
+                assert self.v_ws_mid is not None
+                if not v_mid_overlapped:
+                    cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
+                    self.fast_v.forward_values(
+                        cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
+                    )
+                fused_td_lambda_scan(
+                    self.rew_all[:h],
+                    self.term_all[:h].view(torch.uint8),
+                    self.done_all[:h].view(torch.uint8),
+                    self.trunc_all[:h].view(torch.uint8),
+                    self.bad_all[:h].view(torch.uint8),
+                    self.v_next_all[:h],
+                    self.v_targ_all[:h],
+                    self.v_valid_all[:h],
+                    rscale=rscale_f,
+                    alpha=self.alpha_t,
+                    logp_all=self.logp_all[:h],
+                    cend_all=None,
+                    v_mid_pair=self.v_ws_mid.v_out,
+                    v_H_min=v_H_min,
+                    gamma=float(gam),
+                    td_lambda=float(lam),
+                    v_bound=self.v_bound,
+                    write_v_next=True,
+                )
+            else:
+                self.v_next_all[h - 1].copy_(v_H_min)
+                if self.clip_end_pre and self.cend_all is not None:
+                    assert self.v_ws_pre is not None
+                    if v_mid_overlapped:
+                        v_pre_pair = self.v_ws_pre.v_out
+                    else:
+                        cobs_pre = self.cobs_all[:h].reshape(h * w, -1)
+                        v_pre_pair = self.fast_v.forward_values(
+                            cobs_pre, None, self.v_ws_pre, use_target=True, use_snapshot=overlap_critic
+                        )
+                    v_pre_min = torch.minimum(v_pre_pair[0], v_pre_pair[1]).view(h, w)
+                    if self.v_bound is not None:
+                        v_pre_min = v_pre_min.clamp(-self.v_bound, self.v_bound)
+                    if h > 1:
+                        self.v_next_all[: h - 1].copy_(v_pre_min[1:h])
+                    self.v_next_all[:h].copy_(torch.where(self.cend_all[:h], v_pre_min, self.v_next_all[:h]))
+                elif h > 1 and (not v_mid_overlapped):
+                    assert self.v_ws_mid is not None
+                    cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
+                    v_mid_pair = self.fast_v.forward_values(
+                        cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
+                    )
+                    v_mid_min = torch.minimum(v_mid_pair[0], v_mid_pair[1]).view(h - 1, w)
+                    if self.v_bound is not None:
+                        v_mid_min = v_mid_min.clamp(-self.v_bound, self.v_bound)
+                    self.v_next_all[: h - 1].copy_(v_mid_min)
+
+                if dev.type == "cuda":
+                    fused_td_lambda_scan(
+                        self.rew_all[:h],
+                        self.term_all[:h].view(torch.uint8),
+                        self.done_all[:h].view(torch.uint8),
+                        self.trunc_all[:h].view(torch.uint8),
+                        self.bad_all[:h].view(torch.uint8),
+                        self.v_next_all[:h],
+                        self.v_targ_all[:h],
+                        self.v_valid_all[:h],
+                        rscale=rscale_f,
+                        alpha=self.alpha_t,
+                        logp_all=self.logp_all[:h],
+                        cend_all=(self.cend_all[:h].view(torch.uint8) if (self.clip_end_pre and self.cend_all is not None) else None),
+                        v_mid_pair=None,
+                        v_H_min=None,
+                        gamma=float(gam),
+                        td_lambda=float(lam),
+                        v_bound=self.v_bound,
+                        write_v_next=False,
+                    )
+                else:
+                    g_next = self.v_next_all[h - 1]
+                    td_ok = torch.ones((w,), dtype=torch.bool, device=dev)
+                    for k in range(h - 1, -1, -1):
+                        r_soft = self.rew_all[k] * rscale_f - alpha_f * self.logp_all[k]
+                        not_term = (~self.term_all[k]).float()
+                        not_done = (~self.done_all[k]).float()
+                        if k == h - 1:
+                            g_k = r_soft + gam * not_term * self.v_next_all[k]
+                            ok_k = ~self.bad_all[k]
+                        elif self.clip_end_pre and self.cend_all is not None:
+                            cont_boot = (1.0 - lam) * self.v_next_all[k] + lam * g_next
+                            boot_term = torch.where(self.done_all[k], self.v_next_all[k], cont_boot)
+                            g_k = r_soft + gam * not_term * boot_term
+                            ok_k = (~self.bad_all[k]) & (self.term_all[k] | self.cend_all[k] | ((~self.trunc_all[k]) & td_ok))
+                        else:
+                            g_k = r_soft + gam * not_term * not_done * ((1.0 - lam) * self.v_next_all[k] + lam * g_next)
+                            ok_k = (~self.bad_all[k]) & (~self.trunc_all[k]) & (self.term_all[k] | td_ok)
+                        if self.v_bound is not None:
+                            g_k = g_k.clamp(-self.v_bound, self.v_bound)
+                        self.v_targ_all[k].copy_(g_k)
+                        self.v_valid_all[k].copy_(ok_k.float())
+                        g_next = g_k
+                        td_ok = ok_k
+
+            if not overlap_critic:
                 if self.v_ring_cobs is not None:
                     self._push_v_ring()
                     self._run_v_updates_from_ring()
@@ -1611,42 +2797,84 @@ class SAPOTrainer:
                         cur_n=hw,
                     )
 
+    def _capture_all_graphs(self, use_ov: bool, *, warmup_iters: int = 2) -> None:
+        """Capture main (+ shared-pool EMAStream) CUDA graphs cleanly without perturbing ema_stream state."""
+        dev = self.device
+        has_ema = self.ema_stream is not None
+        ema_snap = self.ema_stream.snapshot_state() if (has_ema and self.ema_stream is not None) else None
+
+        s_wu = torch.cuda.Stream(device=dev)
+        s_wu.wait_stream(torch.cuda.current_stream(dev))
+        with torch.cuda.stream(s_wu):
+            for _ in range(warmup_iters):
+                self.rollout_and_bwd(overlap_critic=use_ov, run_ema_stream=False)
+            if has_ema:
+                self.rollout_and_bwd(overlap_critic=use_ov, run_ema_stream=True)
+            if self.critic_every > 1:
+                self.rollout_and_bwd(apply_critic_step=False, overlap_critic=False, run_ema_stream=False)
+                if has_ema:
+                    self.rollout_and_bwd(apply_critic_step=False, overlap_critic=False, run_ema_stream=True)
+        torch.cuda.current_stream(dev).wait_stream(s_wu)
+        torch.cuda.synchronize(dev)
+
+        self._graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self._graph):
+            self.rollout_and_bwd(overlap_critic=use_ov, run_ema_stream=False)
+        shared_pool = self._graph.pool()
+        if has_ema:
+            self._graph_with_ema = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self._graph_with_ema, pool=shared_pool):
+                self.rollout_and_bwd(overlap_critic=use_ov, run_ema_stream=True)
+        else:
+            self._graph_with_ema = None
+
+        if self.critic_every > 1:
+            self._graph_no_critic = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self._graph_no_critic, pool=shared_pool):
+                self.rollout_and_bwd(apply_critic_step=False, overlap_critic=False, run_ema_stream=False)
+            if has_ema:
+                self._graph_no_critic_with_ema = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(self._graph_no_critic_with_ema, pool=shared_pool):
+                    self.rollout_and_bwd(apply_critic_step=False, overlap_critic=False, run_ema_stream=True)
+            else:
+                self._graph_no_critic_with_ema = None
+        else:
+            self._graph_no_critic = None
+            self._graph_no_critic_with_ema = None
+
+        torch.cuda.synchronize(dev)
+        if ema_snap is not None and self.ema_stream is not None:
+            self.ema_stream.restore_state(ema_snap)
+
     def warmup_and_capture(self) -> float:
         t0 = time.perf_counter()
-        use_ov = (self.args.mode == "graph_overlap")
-        # 2 warmup rollouts updating norms & V(s) (populates v_targ_all + v_ring before overlap fork!)
+        use_ov = (self.args.mode == "graph_overlap") and (self.critic_every == 1)
         for _ in range(2):
             self.rollout_and_bwd(update_norms=True, apply_actor_step=False, apply_critic_step=True, overlap_critic=False)
             self.env_steps += self.w * self.h
         torch.cuda.synchronize()
         if self.args.mode == "eager":
             return time.perf_counter() - t0
-        s_wu = torch.cuda.Stream(device=self.device)
-        s_wu.wait_stream(torch.cuda.current_stream(self.device))
-        with torch.cuda.stream(s_wu):
-            for _ in range(3):
-                self.rollout_and_bwd(overlap_critic=use_ov)
-        torch.cuda.current_stream(self.device).wait_stream(s_wu)
-        torch.cuda.synchronize()
-        self._graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self._graph):
-            self.rollout_and_bwd(overlap_critic=use_ov)
-        torch.cuda.synchronize()
+        self._capture_all_graphs(use_ov, warmup_iters=3)
         return time.perf_counter() - t0
 
     def switch_stage2_physics(self, dt: float, substeps: int, max_iters: int, new_horizon: int = 0) -> float:
         t0 = time.perf_counter()
         torch.cuda.synchronize()
         self._graph = None
+        self._graph_no_critic = None
+        self._graph_with_ema = None
+        self._graph_no_critic_with_ema = None
         old_h = self.h
         if new_horizon > 0 and new_horizon != old_h:
             new_h = int(new_horizon)
             assert new_h <= self.h_max, f"stage2_horizon={new_h} > h_max={self.h_max}"
-            # Preserve live state [old_h] -> [new_h] seamlessly!
             self.q_buf[new_h].copy_(self.q_buf[old_h])
             self.v_buf[new_h].copy_(self.v_buf[old_h])
             self.ws_buf[new_h].copy_(self.ws_buf[old_h])
             self.pa_buf[new_h].copy_(self.pa_buf[old_h])
+            if self.pa2_buf is not None:
+                self.pa2_buf[new_h].copy_(self.pa2_buf[old_h])
             self.frame_buf[new_h].copy_(self.frame_buf[old_h])
             self.ep_buf[new_h].copy_(self.ep_buf[old_h])
             self.fresh_buf[new_h].copy_(self.fresh_buf[old_h])
@@ -1656,7 +2884,7 @@ class SAPOTrainer:
             self.hist_buf[new_h].copy_(self.hist_buf[old_h])
             self.aobs_all[new_h].copy_(self.aobs_all[old_h])
             self.cobs_all[new_h].copy_(self.cobs_all[old_h])
-            self.h = int(new_horizon)
+            self.h = new_h
             self.norm_stride = max(self.h // 4, 1)
             self.v_ws_mid = self.fast_v.get_workspace(max((self.h - 1) * self.w, 1), slot=41) if self.h > 1 else None
             if self.clip_end_pre:
@@ -1675,35 +2903,51 @@ class SAPOTrainer:
         for k in range(self.h):
             self.sim._get_tape_buf(self.w, k, self.device)
         self.sim._get_adj_tot_scratch(self.w, self.device)
-        use_ov = (self.args.mode == "graph_overlap")
+        if self.ema_stream is not None:
+            self.ema_stream.switch_physics(dt, substeps, max_iters)
+        use_ov = (self.args.mode == "graph_overlap") and (self.critic_every == 1)
         if new_horizon > 0 and new_horizon != old_h:
-            # Prime v_ring with 1 fresh Stage-2 rollout so overlap_critic has valid targets!
             self.rollout_and_bwd(update_norms=True, apply_actor_step=True, apply_critic_step=True, overlap_critic=False)
             self.env_steps += self.w * self.h
             torch.cuda.synchronize()
         if self.args.mode != "eager":
-            s_wu = torch.cuda.Stream(device=self.device)
-            s_wu.wait_stream(torch.cuda.current_stream(self.device))
-            with torch.cuda.stream(s_wu):
-                for _ in range(2):
-                    self.rollout_and_bwd(overlap_critic=use_ov)
-            torch.cuda.current_stream(self.device).wait_stream(s_wu)
-            torch.cuda.synchronize()
-            self._graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph):
-                self.rollout_and_bwd(overlap_critic=use_ov)
+            self._capture_all_graphs(use_ov, warmup_iters=2)
         torch.cuda.synchronize()
         return time.perf_counter() - t0
 
-    def step_iter(self) -> None:
+    def step_iter(self, it_num: int | None = None) -> None:
+        ema_active = bool(self.ema_stream is not None and self.ema_stream.active)
+        if ema_active and self.ema_stream is not None:
+            if (self._ema_ref_cnt % 4) == 0:
+                self.ema_stream._refresh_reset_pool()
+            self._ema_ref_cnt += 1
+        do_crit = (
+            True
+            if (self.critic_every <= 1 or it_num is None)
+            else (((int(it_num) - 1) % self.critic_every) == 0)
+        )
         if self.args.mode == "eager":
-            self.rollout_and_bwd()
+            self.rollout_and_bwd(apply_critic_step=do_crit, run_ema_stream=ema_active)
+        elif do_crit:
+            if ema_active and self._graph_with_ema is not None:
+                self._graph_with_ema.replay()
+            else:
+                if ema_active and self.ema_stream is not None:
+                    self.ema_stream.step(self.fast_actor, self.actor_obs_norm, use_ema=True)
+                assert self._graph is not None
+                self._graph.replay()
         else:
-            assert self._graph is not None
-            self._graph.replay()
+            if ema_active and self._graph_no_critic_with_ema is not None:
+                self._graph_no_critic_with_ema.replay()
+            else:
+                if ema_active and self.ema_stream is not None:
+                    self.ema_stream.step(self.fast_actor, self.actor_obs_norm, use_ema=True)
+                assert self._graph_no_critic is not None
+                self._graph_no_critic.replay()
         self.env_steps += self.w * self.h
         self.actor_updates += 1
-        self.critic_updates += self.v_updates
+        if do_crit:
+            self.critic_updates += self.v_updates
 
     def save_checkpoint(
         self,
@@ -1718,18 +2962,30 @@ class SAPOTrainer:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
         peak_vram_gb = round(torch.cuda.max_memory_allocated(self.device) / 1e9, 3)
-        cfg_meta = {
+        actor_arch = self.actor_mod.arch_config()
+        cfg_meta: dict[str, Any] = {
             "algo": "symsapo",
             "norm_type": "ln",
             "actor_act": "silu",
             "critic_act": "silu",
-            "actor_num_blocks": int(self.args.actor_blocks),
+            "critic_arch": "simba",
+            "actor_num_blocks": int(actor_arch["actor_num_blocks"]),
             "critic_num_blocks": int(self.args.critic_blocks),
-            "actor_hidden": int(self.args.actor_hidden),
+            "actor_hidden": int(actor_arch["actor_hidden"]),
             "critic_hidden": int(self.args.critic_hidden),
+            "actor_hidden_dims": actor_arch["actor_hidden_dims"],
+            "goal_dim": int(actor_arch["goal_dim"]),
+            "goal_enc_dim": int(actor_arch["goal_enc_dim"]),
+            "goal_enc_hidden": actor_arch["goal_enc_hidden"],
             "actor_mean_scale": float(self.args.actor_mean_scale),
             "log_std_min": float(self.args.log_std_min),
             "log_std_max": float(self.args.log_std_max),
+            "action_head_beta": float(actor_arch["action_head_beta"]),
+            "critic_dist": str(self.critic_dist),
+            "goal_offsets": list(self.goal_offsets) if self.goal_offsets is not None else None,
+            "root_anchor_mode": str(self.root_anchor_mode),
+            "bare_sim": bool(self.bare_sim),
+            "actor_arch": actor_arch,
         }
         payload: dict[str, Any] = {
             "iter": int(it_num),
@@ -1740,6 +2996,7 @@ class SAPOTrainer:
             "train_wall_s": float(train_wall_s),
             "compile_s": float(compile_s),
             "peak_vram_gb": float(peak_vram_gb),
+            "actor_arch": actor_arch,
             "cfg": cfg_meta,
             "args": vars(self.args),
             "actor": self.actor_mod.state_dict(),
@@ -1747,7 +3004,13 @@ class SAPOTrainer:
             "actor_obs_norm": self.actor_obs_norm.state_dict() if self.actor_obs_norm is not None else None,
             "log_temp": float(self.log_temp_t.item()),
         }
-        if not compact:
+        critic_bytes = sum(par.numel() * par.element_size() for par in self.v_mod.parameters())
+        save_critic = (not compact) or (
+            bool(self.save_critic_in_wall_ckpt)
+            if self.save_critic_in_wall_ckpt is not None
+            else (critic_bytes < 15 * 1024 * 1024)
+        )
+        if save_critic:
             payload["critic"] = self.v_mod.state_dict()
             payload["critic_obs_norm"] = self.critic_obs_norm.state_dict() if self.critic_obs_norm is not None else None
         torch.save(payload, tmp)
@@ -1766,32 +3029,26 @@ class SAPOTrainer:
             "phys_gnorm": float(self.phys_gnorm_out.item()),
             "phys_valid_frac": float(self.phys_valid_out.item()),
             "sc_cost": float(self.sc_cost_mean_out.item()) if self.sc_cost is not None else 0.0,
-            "pods_mse": float(self.pods_mse_out.item()) if self.is_pods else 0.0,
         }
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="SAPO-Style Pure 1st-Order Max-Ent FOAC (or Same-Base PODS)")
+    ap = argparse.ArgumentParser(description="MimicDuo-Pelvis Differentiable First-Order Max-Ent Actor-Critic on G1CUDA")
     ap.add_argument("--out", required=True)
     ap.add_argument("--mode", default="graph_overlap", choices=["eager", "graph", "graph_overlap"])
-    ap.add_argument("--actor-update-mode", default="sapo", choices=["sapo", "pods"])
-    ap.add_argument("--pods-delta-rad", type=float, default=0.04)
-    ap.add_argument("--pods-delta-rad-end", type=float, default=0.02)
-    ap.add_argument("--pods-steps", type=int, default=8)
-    ap.add_argument("--pods-batch-size", type=int, default=4096)
-    ap.add_argument("--pods-act-noise", type=float, default=0.05)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--clips", nargs="+", default=["all"])
 
-    # Physics & Task (100% identical to GSAC!)
+    # Physics & Task
     ap.add_argument("--g1-dt", type=float, default=0.005)
     ap.add_argument("--g1-substeps", type=int, default=4)
     ap.add_argument("--g1-max-iters", type=int, default=12)
     ap.add_argument("--g1-model", default=str(DEFAULT_BAKED_NABLA))
     ap.add_argument("--nablamimic-dir", default=str(DEFAULT_NABLA_DIR))
     ap.add_argument("--bones-pt", default=None, help="Path to compact fp16 BONES-SEED .pt library")
-    ap.add_argument("--goal-steps", type=int, default=4)
+    ap.add_argument("--goal-steps", type=int, default=8)
+    ap.add_argument("--goal-offsets", type=str, default="0,1,2,3,8,16,28,44", help="Comma-separated sparse future goal offsets")
     ap.add_argument("--action-range", type=float, default=2.0)
     ap.add_argument("--actor-mean-scale", type=float, default=0.25)
     ap.add_argument("--log-std-min", type=float, default=-5.0)
@@ -1804,44 +3061,99 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-episode-steps", type=int, default=500)
     ap.add_argument("--short-long-ep", dest="short_long_ep", action="store_true", default=True)
     ap.add_argument("--no-short-long-ep", dest="short_long_ep", action="store_false")
-    ap.add_argument("--reset-sampling", default="deficit", choices=["uniform", "adaptive", "deficit", "failure_curriculum"])
+    ap.add_argument("--reset-sampling", default="failure_curriculum", choices=["uniform", "adaptive", "deficit", "failure_curriculum"])
     ap.add_argument("--def-share", type=float, default=0.75)
     ap.add_argument("--fail-reset", type=float, default=0.25)
     ap.add_argument("--no-dr", action="store_true")
     ap.add_argument("--no-obs-noise", action="store_true")
     ap.add_argument("--no-reset-noise", action="store_true")
+    ap.add_argument("--train-floor-friction", type=float, default=0.3)
 
-    # MimicNow-inspired SymSAPO-v2 Enhancements (all off/0.0 by default for 100% v1 reproducibility)
-    ap.add_argument("--action-prior-rho", type=float, default=0.0, help="Velocity feedforward prior q_ref + rho*(kd/kp)*qd_ref")
-    ap.add_argument("--clean-env-share", type=float, default=0.0, help="Fraction of envs with zero action/obs/reset noise & nominal DR")
-    ap.add_argument("--sc-leg-weight", type=float, default=0.0, help="Differentiable LegClearance BPTT cost weight (e.g. 1.0)")
-    ap.add_argument("--sc-leg-margin", type=float, default=0.05, help="LegClearance margin in meters (e.g. 0.05)")
-    ap.add_argument("--sc-body-weight", type=float, default=0.0, help="Differentiable Body Admissibility BPTT cost weight (e.g. 0.1)")
-    ap.add_argument("--sc-body-margin", type=float, default=0.01, help="Body Admissibility margin in meters (e.g. 0.01)")
-    ap.add_argument("--sc-body-floor", type=float, default=0.01, help="Body Admissibility floor gap in meters (e.g. 0.01)")
-    ap.add_argument("--sc-pinit-gap", type=float, default=0.0, help="P_init frame-0 leg separation gap in meters (e.g. 0.01)")
-    ap.add_argument("--exam-every-s", type=float, default=0.0, help="G1CUDA full-129k real-physics exam cadence in seconds (e.g. 180)")
-    ap.add_argument("--exam-start-s", type=float, default=120.0, help="First G1CUDA full-129k exam time in seconds")
-    ap.add_argument("--exam-risk-thresh", type=float, default=0.60, help="Exam risk + body_peak/0.25 threshold for flagging clips")
-    ap.add_argument("--exam-fall-boost", type=float, default=0.0, help="Direct sim_failures priority boost for actual real-physics exam falls")
-    ap.add_argument("--exam-width", type=int, default=16384, help="Parallel worlds for G1CUDA full-library exam")
-    ap.add_argument("--exam-segment", type=int, default=1000, help="Exam clip segmentation length (0 = full clips from frame 0)")
-    ap.add_argument("--exam-runup", type=int, default=50, help="Exam segment runup frames when exam-segment > 0")
-    ap.add_argument("--review-share", type=float, default=0.60, help="Failure review reset share (Beta-Thompson)")
-    ap.add_argument("--reverse-share", type=float, default=0.20, help="Parallel reverse bisection reset share")
-    ap.add_argument("--review-start-iters", type=int, default=40, help="Iters of base cluster resets before activating review")
-    ap.add_argument("--review-capacity", type=int, default=1024, help="Thompson practice cache size")
-    ap.add_argument("--review-levels", type=int, default=2, help="Review graduation levels")
-    ap.add_argument("--review-recent", type=int, default=3, help="Number of recent exams unioned into ucb_flag")
-    ap.add_argument("--reverse-max-lead", type=int, default=8, help="Max reverse bisection run-up bins")
-    ap.add_argument("--reverse-top-k", type=int, default=512, help="Reverse bisection active target count")
+    # Action Smoothness & Startup Alignment
+    ap.add_argument("--w-action-rate", type=float, default=-0.1)
+    ap.add_argument("--w-action-acc", type=float, default=0.0)
+    ap.add_argument("--fresh-mode", default="at_start_unaliased", choices=["off", "at_start", "at_start_unaliased", "non_carried"])
+    ap.add_argument("--frame0-align-frac", type=float, default=0.35)
+    ap.add_argument("--mid-pa-jitter", type=float, default=0.35)
+    ap.add_argument("--mid-hist-from-ref", dest="mid_hist_from_ref", action="store_true", default=True)
+    ap.add_argument("--no-mid-hist-from-ref", dest="mid_hist_from_ref", action="store_false")
+    ap.add_argument("--action-head-beta", type=float, default=1.0)
+    ap.add_argument("--action-prior-rho", type=float, default=0.0)
+    ap.add_argument("--clean-env-share", type=float, default=0.0)
+
+    # Native CUDA Capsule Self-Collision Clearance
+    ap.add_argument("--sc-leg-weight", type=float, default=0.65)
+    ap.add_argument("--sc-leg-margin", type=float, default=0.036)
+    ap.add_argument("--sc-body-weight", type=float, default=0.085)
+    ap.add_argument("--sc-body-margin", type=float, default=0.008)
+    ap.add_argument("--sc-body-floor", type=float, default=0.0015)
+    ap.add_argument("--sc-quad", action="store_true", default=False)
+    ap.add_argument("--sc-project-soft-limits", dest="sc_project_soft_limits", action="store_true", default=True)
+    ap.add_argument("--no-sc-project-soft-limits", dest="sc_project_soft_limits", action="store_false")
+    ap.add_argument("--sc-soft-limit-ratio", type=float, default=0.90)
+    ap.add_argument("--sc-bin", type=str, default=str(DEFAULT_SC_BIN))
+    ap.add_argument("--sc-pinit-gap", type=float, default=0.0)
+
+    # Full-129k Incremental Exam & 2-Stage Failure Curriculum
+    ap.add_argument("--exam-every-s", type=float, default=180.0)
+    ap.add_argument("--exam-start-s", type=float, default=150.0)
+    ap.add_argument("--exam-risk-thresh", type=float, default=0.60)
+    ap.add_argument("--exam-fall-boost", type=float, default=0.0)
+    ap.add_argument("--exam-width", type=int, default=16384)
+    ap.add_argument("--exam-segment", type=int, default=1000)
+    ap.add_argument("--exam-runup", type=int, default=50)
+    ap.add_argument("--exam-incremental", dest="exam_incremental", action="store_true", default=True)
+    ap.add_argument("--no-exam-incremental", dest="exam_incremental", action="store_false")
+    ap.add_argument("--exam-near-thresh", type=float, default=0.35)
+    ap.add_argument("--exam-rot-period", type=int, default=8)
+    ap.add_argument("--frontier-share", type=float, default=0.25)
+    ap.add_argument("--frontier-share-end", type=float, default=0.50)
+    ap.add_argument("--frontier-win-frames", type=int, default=50)
+    ap.add_argument("--hard-floor-q", type=float, default=0.001)
+    ap.add_argument("--review-share", type=float, default=0.15)
+    ap.add_argument("--reverse-share", type=float, default=0.05)
+    ap.add_argument("--review-start-iters", type=int, default=40)
+    ap.add_argument("--review-capacity", type=int, default=1024)
+    ap.add_argument("--review-levels", type=int, default=2)
+    ap.add_argument("--review-recent", type=int, default=3)
+    ap.add_argument("--reverse-max-lead", type=int, default=8)
+    ap.add_argument("--reverse-top-k", type=int, default=512)
     ap.add_argument("--use-carried-states", dest="use_carried_states", action="store_true", default=True)
     ap.add_argument("--no-carried-states", dest="use_carried_states", action="store_false")
+    ap.add_argument("--review-share-end", type=float, default=0.45)
+    ap.add_argument("--reverse-share-end", type=float, default=0.20)
+    ap.add_argument("--stage2-start-frac", type=float, default=0.55)
+    ap.add_argument("--stage2-ramp-frac", type=float, default=0.20)
+    ap.add_argument("--exam-every-s-stage2", type=float, default=60.0)
+    ap.add_argument("--real-falls-only", action="store_true", default=False)
+    ap.add_argument("--stage2-real-falls-only", dest="stage2_real_falls_only", action="store_true", default=True)
+    ap.add_argument("--no-stage2-real-falls-only", dest="stage2_real_falls_only", action="store_false")
+    ap.add_argument("--real-fall-top-k", type=int, default=0)
 
-    # Observability & Symmetry
+    # OracleBranch & RealPhysicsEMAStream & Late Survival Barrier
+    ap.add_argument("--oracle-branch-frac", type=float, default=0.35)
+    ap.add_argument("--oracle-hard-frac", type=float, default=0.50)
+    ap.add_argument("--oracle-hard-frac-end", type=float, default=0.85)
+    ap.add_argument("--oracle-clean-phys", action="store_true", default=False)
+    ap.add_argument("--ema-stream-frac", type=float, default=0.25)
+    ap.add_argument("--ema-stream-width", type=int, default=2048)
+    ap.add_argument("--ema-stream-steps", type=int, default=2)
+    ap.add_argument("--ema-stream-start-frac", type=float, default=0.35)
+    ap.add_argument("--ema-stream-start-iter", type=int, default=-1)
+    ap.add_argument("--ema-stream-burn-in", type=int, default=150)
+    ap.add_argument("--ema-stream-priority-mix", type=float, default=0.0)
+    ap.add_argument("--actor-fail-penalty", type=float, default=0.75)
+    ap.add_argument("--actor-fail-start-frac", type=float, default=0.50)
+    ap.add_argument("--actor-fail-start-iter", type=int, default=-1)
+    ap.add_argument("--actor-fail-tau-z", type=float, default=0.015)
+    ap.add_argument("--actor-fail-tau-g", type=float, default=0.03)
+
+    # Observability, Pelvis Anchor & 2x2 Bare-Sim Fairness Toggle
     ap.add_argument("--actor-obs-mode", default="deployable", choices=["full", "deployable"])
-    ap.add_argument("--obs-hist", type=int, default=5)
+    ap.add_argument("--obs-hist", type=int, default=10)
     ap.add_argument("--ori-mode", default="full6d", choices=["full6d", "tilt_only"])
+    ap.add_argument("--root-anchor-mode", default="pelvis", choices=["pelvis", "torso"])
+    ap.add_argument("--bare-sim", action="store_true", default=False, help="Unconstrained bare-sim 2x2 fairness control")
     ap.add_argument("--use-mberr", dest="use_mberr", action="store_true", default=True)
     ap.add_argument("--no-use-mberr", dest="use_mberr", action="store_false")
     ap.add_argument("--obs-norm", dest="obs_norm", action="store_true", default=True)
@@ -1850,12 +3162,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--sym", dest="sym", action="store_true", default=True)
     ap.add_argument("--no-sym", dest="sym", action="store_false")
 
-    # SAPO Rollout & Critic Hyperparams
+    # Rollout & Critic Hyperparams
     ap.add_argument("--num-envs", type=int, default=2048)
     ap.add_argument("--horizon", type=int, default=24)
-    ap.add_argument("--v-updates", type=int, default=12)
+    ap.add_argument("--v-updates", type=int, default=4)
     ap.add_argument("--v-batch-size", type=int, default=4096)
-    ap.add_argument("--v-buf-iters", type=int, default=4)
+    ap.add_argument("--v-buf-iters", type=int, default=2)
+    ap.add_argument("--critic-every", type=int, default=1)
     ap.add_argument("--gamma", type=float, default=0.98)
     ap.add_argument("--td-lambda", type=float, default=0.95)
     ap.add_argument("--tau", type=float, default=0.05)
@@ -1863,16 +3176,23 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--v-tau-ramp-steps", type=int, default=20000)
     ap.add_argument("--sob-clip", default="rms", choices=["median", "rms"])
     ap.add_argument("--sob-kappa", type=float, default=2.0)
-    ap.add_argument("--v-bound", action="store_true", default=False, help="Clamp critic bootstrap & TD targets to [min_v, max_v]")
-    ap.add_argument("--clip-end-boot", default="next", choices=["next", "pre"], help="Clip-end bootstrap mode")
+    ap.add_argument("--v-bound", dest="v_bound", action="store_true", default=True)
+    ap.add_argument("--no-v-bound", dest="v_bound", action="store_false")
+    ap.add_argument("--clip-end-boot", default="next", choices=["next", "pre"])
     ap.add_argument("--actor-grad-clip", type=float, default=10.0)
     ap.add_argument("--critic-grad-clip", type=float, default=10.0)
+    ap.add_argument("--save-critic-in-wall-ckpt", action=argparse.BooleanOptionalAction, default=True)
 
     # Networks & Optimizer
     ap.add_argument("--actor-hidden", type=int, default=512)
-    ap.add_argument("--critic-hidden", type=int, default=512)
+    ap.add_argument("--actor-hidden-dims", type=str, default="2048,1024,512,256")
+    ap.add_argument("--goal-enc-dim", type=int, default=64)
+    ap.add_argument("--goal-enc-hidden", type=str, default="512,256")
+    ap.add_argument("--critic-hidden", type=int, default=384)
     ap.add_argument("--actor-blocks", type=int, default=2)
     ap.add_argument("--critic-blocks", type=int, default=2)
+    ap.add_argument("--critic-dist", default="scalar_huber", choices=["hlg", "scalar", "scalar_huber", "scalar_mse"])
+    ap.add_argument("--scalar-huber-delta", type=float, default=1.0)
     ap.add_argument("--num-atoms", type=int, default=32)
     ap.add_argument("--hlg-sigma-ratio", type=float, default=0.75)
     ap.add_argument("--zero-init-critic-head", action="store_true", default=True)
@@ -1886,22 +3206,24 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--lr-critic", type=float, default=5e-4)
     ap.add_argument("--lr-critic-end", type=float, default=3e-5)
     ap.add_argument("--lr-warmup-iters", type=int, default=0)
-    ap.add_argument("--lr-decay-iters", type=int, default=10000)
+    ap.add_argument("--lr-decay-iters", type=int, default=28000)
+    ap.add_argument("--lr-boost-mult", type=float, default=1.0)
+    ap.add_argument("--lr-boost-hold", type=int, default=0)
+    ap.add_argument("--lr-boost-decay", type=int, default=0)
+    ap.add_argument("--lr-decay-start", type=int, default=0)
     ap.add_argument("--temp-init", type=float, default=0.005)
     ap.add_argument("--target-sigma", type=float, default=0.15)
     ap.add_argument("--actor-ema-tau", type=float, default=0.005)
     ap.add_argument("--ema-tau-start", type=float, default=0.08)
-    ap.add_argument("--ema-ramp-steps", type=int, default=3000)
+    ap.add_argument("--ema-ramp-steps", type=int, default=5500)
 
-    # Budget & 2-Stage Physics
-    ap.add_argument("--iters", type=int, default=50000)
+    # Budget & Optional 2-Stage Physics
+    ap.add_argument("--iters", type=int, default=100000)
     ap.add_argument("--max-wall-s", type=float, default=575.0)
-    ap.add_argument("--max-wall-mins", type=float, default=None, help="Stop once pure train wall_s >= mins*60 (overrides --max-wall-s)")
+    ap.add_argument("--max-wall-mins", type=float, default=None)
     ap.add_argument("--log-every", type=int, default=200)
     ap.add_argument("--ckpt-every", type=int, default=0)
-    ap.add_argument("--ckpt-wall-mins", nargs="*", default=[], help="Wall-clock checkpoint times in minutes (comma or space separated)")
-    ap.add_argument("--eval-wall-s", type=float, nargs="*", default=[])
-    ap.add_argument("--eval-strict-5ms", action="store_true", default=False)
+    ap.add_argument("--ckpt-wall-mins", nargs="*", default=[])
     ap.add_argument("--stage2-wall-s", type=float, default=0.0)
     ap.add_argument("--stage2-dt", type=float, default=0.005)
     ap.add_argument("--stage2-substeps", type=int, default=4)
@@ -1912,6 +3234,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+    apply_bare_sim_overrides(args)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
@@ -1926,6 +3249,7 @@ def main(argv: list[str] | None = None) -> None:
     peak_vram_gb = round(torch.cuda.max_memory_allocated(tr.device) / 1e9, 3)
     run_cfg: dict[str, Any] = {
         "args": vars(args),
+        "actor_arch": tr.actor_mod.arch_config(),
         "actor_obs_dim": tr.task.actor_obs_dim,
         "critic_obs_dim": tr.task.critic_obs_dim,
         "action_dim": tr.task.action_dim,
@@ -1936,27 +3260,52 @@ def main(argv: list[str] | None = None) -> None:
         "peak_vram_gb": peak_vram_gb,
     }
     (out_dir / "config.json").write_text(json.dumps(run_cfg, indent=2) + "\n")
+
+    tags = [f"anc={tr.root_anchor_mode}"]
+    if tr.actor_mod.goal_enc_dim > 0:
+        tags.append(f"ge={tr.actor_mod.goal_enc_dim}")
+    if tr.actor_mod.is_pyramid and tr.actor_mod.hidden_dims is not None:
+        tags.append("pyr=" + "x".join(str(d) for d in tr.actor_mod.hidden_dims))
+    if tr.critic_dist != "hlg":
+        tags.append(f"vdist={tr.critic_dist}")
+    if tr.oracle_mgr is not None:
+        tags.append(f"oracle={tr.oracle_mgr.w_online}+{tr.oracle_mgr.w_branch}")
+    if tr.bare_sim:
+        tags.append("bareSim=1")
+    if tr.startup_cfg.fresh_mode != "off":
+        tags.append(f"fresh={tr.startup_cfg.fresh_mode}")
+    if tr.action_head_beta != 0.0:
+        tags.append(f"hbeta={tr.action_head_beta}")
+    if tr.ema_stream is not None:
+        tags.append(f"emaStr={tr.ema_stream_frac}(W{tr.ema_stream.width}x{tr.ema_stream.steps_per_iter})")
+    if tr.actor_fail_penalty > 0.0:
+        tags.append(f"failP={tr.actor_fail_penalty:g}@{args.actor_fail_start_frac}")
+    if getattr(args, "exam_incremental", False):
+        tags.append(f"exInc={args.exam_near_thresh}/r{args.exam_rot_period}")
+    if tr.goal_offsets is not None:
+        tags.append("go=" + ",".join(str(x) for x in tr.goal_offsets))
+    tag_str = (" " + " ".join(tags)) if tags else ""
+
     print(
-        f"[SAPO-MaxEnt] mode={args.mode} obs={args.actor_obs_mode}/h{args.obs_hist}/{args.ori_mode} "
+        f"[MimicDuo] mode={args.mode} obs={args.actor_obs_mode}/h{args.obs_hist}/{args.ori_mode} "
         f"aobs={tr.task.actor_obs_dim} cobs={tr.task.critic_obs_dim} mb={int(args.use_mberr)} sym={int(args.sym)} "
         f"opt={args.opt}(ns{args.muon_steps}) dt={args.g1_dt}x{args.g1_substeps} W={args.num_envs} H={args.horizon} "
-        f"vU={args.v_updates}x{args.v_batch_size}(buf={args.v_buf_iters}) lrA={args.lr_actor} "
-        f"clips={tr.task.n_clips} vbound={int(args.v_bound)} cend={args.clip_end_boot} "
-        f"capture={cap_s:.2f}s peak_vram={peak_vram_gb:.2f}GB",
+        f"vU={args.v_updates}x{args.v_batch_size}(buf={args.v_buf_iters},ev={tr.critic_every}) lrA={args.lr_actor} "
+        f"clips={tr.task.n_clips}{tag_str} capture={cap_s:.2f}s peak_vram={peak_vram_gb:.2f}GB",
         flush=True,
     )
 
     log_f = (out_dir / "log.jsonl").open("a", buffering=1)
     max_wall_lim = float(args.max_wall_mins) * 60.0 if args.max_wall_mins is not None else args.max_wall_s
-    wall_triggers = sorted(float(x) for x in args.eval_wall_s)
-    next_trig_idx = 0
     ckpt_sched: list[tuple[float, str]] = [
         (m * 60.0, _fmt_wall_tag(m * 60.0, is_mins=True)) for m in _parse_float_list(args.ckpt_wall_mins)
     ]
     ckpt_sched.sort(key=lambda x: x[0])
     next_ck_idx = 0
     stage2_switched = False
-    next_exam_s = float(args.exam_start_s) if float(args.exam_every_s) > 0.0 else float("inf")
+    ema_stream_activated = False
+    actor_fail_activated = False
+    last_exam_wall_s: float | None = None
     exam_round = 0
     train_wall_s = 0.0
     total_start = time.perf_counter()
@@ -1964,9 +3313,59 @@ def main(argv: list[str] | None = None) -> None:
     last_it = 0
     final_it = 0
 
+    def _budget_progress(it_cur: int, wall_cur: float) -> float:
+        iter_p = float(it_cur) / float(max(args.iters, 1))
+        if max_wall_lim is not None and float(max_wall_lim) > 0.0:
+            return max(float(wall_cur) / float(max_wall_lim), iter_p)
+        return iter_p
+
     for it in range(1, args.iters + 1):
-        tr.step_iter()
+        # Zero-recapture activations: RealPhysicsEMAStream burn-in & Actor-only late fail barrier
+        if tr.ema_stream is not None and (not ema_stream_activated):
+            est_wall = train_wall_s + (time.perf_counter() - last_t)
+            ema_trigger = (
+                (int(args.ema_stream_start_iter) >= 0 and it >= int(args.ema_stream_start_iter))
+                or (int(args.ema_stream_start_iter) < 0 and _budget_progress(it, est_wall) >= float(args.ema_stream_start_frac))
+            )
+            if ema_trigger:
+                torch.cuda.synchronize(tr.device)
+                now_em = time.perf_counter()
+                train_wall_s += now_em - last_t
+                burn_s = tr.ema_stream.burn_in(
+                    tr.fast_actor,
+                    tr.actor_obs_norm,
+                    steps=int(args.ema_stream_burn_in),
+                    use_ema=True,
+                )
+                train_wall_s += burn_s
+                ema_stream_activated = True
+                print(
+                    f"[MimicDuo] Activated RealPhysicsEMAStream @ it={it} wall={train_wall_s:.1f}s "
+                    f"(burn_in={args.ema_stream_burn_in} in {burn_s:.2f}s, "
+                    f"vram={tr.ema_stream.memory_bytes()/1e6:.1f}MB)",
+                    flush=True,
+                )
+                last_t = time.perf_counter()
+                last_it = it - 1
+
+        if tr.actor_fail_penalty > 0.0 and (not actor_fail_activated):
+            est_wall = train_wall_s + (time.perf_counter() - last_t)
+            fail_trigger = (
+                (int(args.actor_fail_start_iter) >= 0 and it >= int(args.actor_fail_start_iter))
+                or (int(args.actor_fail_start_iter) < 0 and _budget_progress(it, est_wall) >= float(args.actor_fail_start_frac))
+            )
+            if fail_trigger:
+                tr._actor_fail_P_t.fill_(float(tr.actor_fail_penalty))
+                actor_fail_activated = True
+                print(
+                    f"[MimicDuo] Activated Actor-Only Fail Barrier P={tr.actor_fail_penalty:g} "
+                    f"@ it={it} wall={est_wall:.1f}s",
+                    flush=True,
+                )
+
+        tr.step_iter(it)
         final_it = it
+
         if (it % 10 != 0) and (it != 1) and (it != args.iters):
             continue
         torch.cuda.synchronize()
@@ -1977,68 +3376,91 @@ def main(argv: list[str] | None = None) -> None:
         last_t = now
         last_it = it
 
-        # Refresh Beta-Thompson review CDF & reverse-bisection targets outside CUDA graph (<0.5ms)
         if tr.failure_curr is not None:
+            tr.failure_curr.update_schedule(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
             tr.failure_curr.refresh_caches(it)
+        if tr.oracle_mgr is not None:
+            tr.oracle_mgr.update_schedule(
+                wall_s=train_wall_s,
+                stage2_start_frac=float(args.stage2_start_frac),
+                total_wall_s=tr.total_wall_s,
+            )
 
-        # Periodic G1CUDA Full-129k Real-Physics Exam (wall-clock HONESTLY counted inside train_wall_s!)
+        # Periodic G1CUDA Full-129k Incremental Exam (honestly counted inside train_wall_s)
+        cur_exam_every_s = (
+            tr.failure_curr.current_exam_every_s(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
+            if tr.failure_curr is not None
+            else float(args.exam_every_s)
+        )
+        exam_due = (
+            (last_exam_wall_s is None and train_wall_s >= float(args.exam_start_s))
+            or (last_exam_wall_s is not None and train_wall_s >= (last_exam_wall_s + cur_exam_every_s))
+        )
         if (
-            tr.exam_runner is not None
-            and tr.failure_curr is not None
-            and train_wall_s >= next_exam_s
+            float(args.exam_every_s) > 0.0
+            and tr.exam_runner is not None
+            and (tr.failure_curr is not None or tr.oracle_mgr is not None)
+            and exam_due
             and (max_wall_lim is None or (float(max_wall_lim) - train_wall_s) > 35.0)
         ):
             exam_round += 1
             ex = tr.exam_runner.run_exam(
                 tr.actor_mod,
                 tr.actor_obs_norm,
-                carry_bank=tr.failure_curr.carry_bank,
+                carry_bank=(tr.failure_curr.carry_bank if tr.failure_curr is not None else None),
+                oracle_pool=(tr.oracle_mgr.pool if tr.oracle_mgr is not None else None),
             )
-            ex_st = tr.failure_curr.observe_exam(
-                ex["bin_peak"],
-                ex["clip_risk"],
-                ex["clip_body_peak"],
-                ex["peak_frame"],
-                risk_thresh=float(args.exam_risk_thresh),
-                fall_boost=float(args.exam_fall_boost),
+            ex_st = (
+                tr.failure_curr.observe_exam(
+                    ex["bin_peak"],
+                    ex["clip_risk"],
+                    ex["clip_body_peak"],
+                    ex["peak_frame"],
+                    fail_frame=ex["fail_frame"],
+                    risk_thresh=float(args.exam_risk_thresh),
+                    fall_boost=float(args.exam_fall_boost),
+                )
+                if tr.failure_curr is not None
+                else None
             )
-            tr.failure_curr.refresh_caches(it)
+            if tr.failure_curr is not None:
+                tr.failure_curr.refresh_caches(it)
+            if tr.ema_stream is not None and float(args.ema_stream_priority_mix) > 0.0:
+                tr.ema_stream.set_clip_priority(ex["clip_risk"], float(args.ema_stream_priority_mix))
             now_ex = time.perf_counter()
-            ex_wall = now_ex - last_t
-            train_wall_s += ex_wall  # Honest accounting: exam time is part of training budget!
+            train_wall_s += now_ex - last_t
             last_t = now_ex
-            next_exam_s = train_wall_s + float(args.exam_every_s)
-            print(
-                f"[G1CUDA-EXAM #{exam_round:2d} @ wall={train_wall_s:6.1f}s ({ex['exam_s']:.1f}s)] "
-                f"fail_risk={ex_st['n_fail_risk']} real_falls={ex_st['n_real_falls']} "
-                f"cand_bins={ex_st['n_cand_bins']} rev_bins={ex_st['n_review_bins']} "
-                f"grad={ex_st['n_graduated']}",
-                flush=True,
+            last_exam_wall_s = train_wall_s
+            ex_msg = (
+                f"[G1CUDA-EXAM #{exam_round:2d} @ wall={train_wall_s:6.1f}s ({ex['exam_s']:.1f}s)]"
+                f" swept={ex['n_swept_clips']}/{tr.task.n_clips}"
             )
-
-        if tr.is_pods:
-            frac = min(max(float(it) / float(max(args.lr_decay_iters, 1)), 0.0), 1.0)
-            c = 0.5 * (1.0 + math.cos(math.pi * frac))
-            d_rad = float(args.pods_delta_rad_end) + (float(args.pods_delta_rad) - float(args.pods_delta_rad_end)) * c
-            tr.pods_delta_act_t.fill_(d_rad / max(tr.action_range, 1e-6))
+            if ex_st is not None:
+                ex_msg += (
+                    f" front={ex_st.get('n_frontier_clips', 0)}"
+                    f" fail_risk={ex_st['n_fail_risk']} real_falls={ex_st['n_real_falls']}"
+                    f" cand_bins={ex_st['n_cand_bins']} rev_bins={ex_st['n_review_bins']}"
+                    f" grad={ex_st['n_graduated']} rf_only={int(ex_st.get('real_falls_only_active', False))}"
+                )
+            if tr.oracle_mgr is not None:
+                ex_msg += f" oracle_push=+{ex.get('oracle_hard_pushed', 0)}H/+{ex.get('oracle_carry_pushed', 0)}C"
+            print(ex_msg, flush=True)
 
         if (not stage2_switched) and float(args.stage2_wall_s) > 0.0 and train_wall_s >= float(args.stage2_wall_s):
             stage2_switched = True
             recap_s = tr.switch_stage2_physics(
                 args.stage2_dt, args.stage2_substeps, args.stage2_max_iters, new_horizon=int(args.stage2_horizon)
             )
-            print(f"[SAPO-MaxEnt] Stage-2 physics switch @ wall={train_wall_s:.1f}s -> dt={args.stage2_dt}x{args.stage2_substeps}(it{args.stage2_max_iters}) H={tr.h} (recap={recap_s:.2f}s)", flush=True)
+            print(
+                f"[MimicDuo] Stage-2 physics switch @ wall={train_wall_s:.1f}s "
+                f"-> dt={args.stage2_dt}x{args.stage2_substeps}(it{args.stage2_max_iters}) H={tr.h} (recap={recap_s:.2f}s)",
+                flush=True,
+            )
             last_t = time.perf_counter()
 
-        hit_trig = (next_trig_idx < len(wall_triggers)) and (train_wall_s >= wall_triggers[next_trig_idx])
         hit_ck_wall = (next_ck_idx < len(ckpt_sched)) and (train_wall_s >= ckpt_sched[next_ck_idx][0])
         hit_max = (max_wall_lim is not None) and (train_wall_s >= float(max_wall_lim))
-        do_eval = (tr.sim_eval is not None) and (hit_trig or hit_max or (it == args.iters))
-        do_log = do_eval or hit_trig or hit_ck_wall or hit_max or (it % args.log_every == 0) or (it == 1) or (it == args.iters)
-
-        if hit_trig:
-            while next_trig_idx < len(wall_triggers) and train_wall_s >= wall_triggers[next_trig_idx]:
-                next_trig_idx += 1
+        do_log = hit_ck_wall or hit_max or (it % args.log_every == 0) or (it == 1) or (it == args.iters)
 
         if do_log:
             m = tr.read_metrics()
@@ -2056,31 +3478,14 @@ def main(argv: list[str] | None = None) -> None:
                 "ms_per_iter": round(ms_it, 2),
             }
             rec.update(m)
-            if do_eval and tr.sim_eval is not None:
-                t_ev0 = time.perf_counter()
-                ev = evaluate_40_clips(tr.actor_mod, tr.task, tr.sim_eval, obs_norm=tr.actor_obs_norm)
-                rec.update(ev)
-                if tr.eval_actor_mod is not None:
-                    ev_ema = evaluate_40_clips(tr.eval_actor_mod, tr.task, tr.sim_eval, obs_norm=tr.actor_obs_norm)
-                    rec["eval_ema_return"] = ev_ema["eval_return"]
-                    rec["eval_ema_alive"] = ev_ema["eval_alive"]
-                    rec["eval_ema_failed"] = ev_ema["eval_failed"]
-                    rec["eval_ema_jerr"] = ev_ema["eval_jerr"]
-                    rec["eval_ema_terms"] = ev_ema["eval_terms"]
-                last_t = time.perf_counter()
-                rec["eval_wall_s"] = round(last_t - t_ev0, 2)
             log_f.write(json.dumps(rec) + "\n")
-            msg = (
-                f"[sapo] it={it:5d} aUpd={tr.actor_updates:5d} vUpd={tr.critic_updates:6d} steps={tr.env_steps/1e6:6.2f}M "
+            print(
+                f"[mimicduo] it={it:5d} aUpd={tr.actor_updates:5d} vUpd={tr.critic_updates:6d} steps={tr.env_steps/1e6:6.2f}M "
                 f"wall={train_wall_s:6.1f}s ({ms_it:5.1f}ms/it) rew={rec['rew_mean']:.3f} v={rec['v_mean']:.3f} "
-                f"a={rec['alpha']:.4f} vl={rec['v_loss']:.3f} |gPhys|={rec['phys_gnorm']:.3f} pv={rec['phys_valid_frac']:.2f} "
-                f"sc={rec['sc_cost']:.3f} vram={peak_vram_gb:.2f}GB"
+                f"a={rec['alpha']:.4f} vl={rec['v_loss']:.3f} |gPhys|={rec['phys_gnorm']:.3f} "
+                f"pv={rec['phys_valid_frac']:.2f} sc={rec['sc_cost']:.3f} vram={peak_vram_gb:.2f}GB",
+                flush=True,
             )
-            if "eval_return" in rec:
-                msg += f" | EVAL ret={rec['eval_return']:.4f} al={rec['eval_alive']:.4f} j={rec['eval_jerr']:.4f}"
-                if "eval_ema_return" in rec:
-                    msg += f" (EMA ret={rec['eval_ema_return']:.4f} al={rec['eval_ema_alive']:.4f} j={rec['eval_ema_jerr']:.4f})"
-            print(msg, flush=True)
 
         if hit_ck_wall:
             while next_ck_idx < len(ckpt_sched) and train_wall_s >= ckpt_sched[next_ck_idx][0]:
@@ -2089,7 +3494,7 @@ def main(argv: list[str] | None = None) -> None:
                     out_dir / "ckpt" / f"{tag_ck}.pt",
                     it_num=it, train_wall_s=train_wall_s, compile_s=cap_s, compact=True,
                 )
-                print(f"[SAPO-MaxEnt] saved wall-clock ckpt {tag_ck}.pt @ wall={train_wall_s:.1f}s it={it}", flush=True)
+                print(f"[MimicDuo] saved wall-clock ckpt {tag_ck}.pt @ wall={train_wall_s:.1f}s it={it}", flush=True)
                 next_ck_idx += 1
             last_t = time.perf_counter()
         elif args.ckpt_every > 0 and (it % args.ckpt_every == 0):

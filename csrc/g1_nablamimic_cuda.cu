@@ -1,6 +1,6 @@
 // Single-TU unified shared library for G1Cuda Physics + Kinematics + BeyondMimic/NablaMimic Task Kernels.
-// Shares d_g1_model & d_bm_consts in one .so with zero -rdc=true overhead, zero host syncs, zero host mallocs,
-// and 100% CUDA Graph compatibility.
+// Per-instance G1EngineHandle owns immutable device copies of G1CudaModel & BMTaskConsts (zero mutable globals,
+// zero -rdc=true overhead, zero host syncs, zero host mallocs, 100% multi-instance & CUDA Graph safe).
 
 #include "g1_cuda.cu"
 #include "g1_bm_task.cu"
@@ -31,6 +31,7 @@ extern "C" int g1_launch_step_kin_fwd(
     float*             out_subtree_com,
     cudaStream_t       stream
 ) {
+    if (cfg == nullptr || cfg->model == nullptr) return (int)cudaErrorInvalidValue;
     if (cfg->num_worlds <= 0) return 0;
     int rc = g1_launch_forward_pure(
         cfg,
@@ -46,6 +47,7 @@ extern "C" int g1_launch_step_kin_fwd(
     if (rc != 0) return rc;
 
     return g1_launch_kin_fwd(
+        cfg->model,
         cfg->num_worlds,
         q_out, v_out, com_off,
         out_xpos, out_xquat_wxyz, out_cvel, out_subtree_com,
@@ -80,6 +82,7 @@ extern "C" int g1_launch_step_kin_bwd(
     int32_t              wpb_mode,
     cudaStream_t         stream
 ) {
+    if (acfg == nullptr || acfg->model == nullptr) return (int)cudaErrorInvalidValue;
     const int32_t W = acfg->num_worlds;
     if (W <= 0) return 0;
 
@@ -103,6 +106,7 @@ extern "C" int g1_launch_step_kin_bwd(
 
     if (run_kin_vjp != 0) {
         int rc = g1_launch_kin_vjp(
+            acfg->model,
             W,
             q_out, v_out, com_off,
             g_xpos, g_xquat_wxyz, g_cvel, g_subtree_com,
@@ -118,7 +122,7 @@ extern "C" int g1_launch_step_kin_bwd(
         ctrl, mu_robot, com_off,
         gq_tot_scratch, gv_tot_scratch,
         gq_in, gv_in, gctrl_out,
-        adj_failed,
+        (adj_failed != nullptr) ? adj_failed : acfg->adj_failed_out,
         wpb_mode,
         stream
     );
@@ -162,6 +166,9 @@ extern "C" int g1_launch_step_kin_bm_indexed_fwd(
     float*             out_terms_sum,
     cudaStream_t       stream
 ) {
+    if (scfg == nullptr || scfg->model == nullptr || tcfg == nullptr || tcfg->model == nullptr || tcfg->bm == nullptr) {
+        return (int)cudaErrorInvalidValue;
+    }
     const int32_t W = scfg->num_worlds;
     if (W <= 0) return 0;
     int rc = g1_launch_forward_pure(
@@ -226,6 +233,9 @@ extern "C" int g1_launch_step_kin_bm_indexed_bwd(
     int32_t              wpb_mode,
     cudaStream_t         stream
 ) {
+    if (acfg == nullptr || acfg->model == nullptr || tcfg == nullptr || tcfg->model == nullptr || tcfg->bm == nullptr) {
+        return (int)cudaErrorInvalidValue;
+    }
     const int32_t W = acfg->num_worlds;
     if (W <= 0) return 0;
 
@@ -249,7 +259,7 @@ extern "C" int g1_launch_step_kin_bm_indexed_bwd(
         ctrl, mu_robot, com_off,
         gq_tot_scratch, gv_tot_scratch,
         gq_in, gv_in, gctrl_out,
-        nullptr,
+        acfg->adj_failed_out,
         wpb_mode,
         stream
     );
@@ -284,6 +294,9 @@ extern "C" int g1_launch_kin_bm_obs_rew_indexed_v4_fwd(
     float*             out_mberr,
     cudaStream_t       stream
 ) {
+    if (tcfg == nullptr || tcfg->model == nullptr || tcfg->bm == nullptr) {
+        return (int)cudaErrorInvalidValue;
+    }
     if (num_worlds <= 0) return 0;
     constexpr int WPB = 4;
     int grid = (num_worlds + WPB - 1) / WPB;
@@ -334,6 +347,9 @@ extern "C" int g1_launch_step_kin_bm_indexed_v4_fwd(
     float*             out_mberr,
     cudaStream_t       stream
 ) {
+    if (scfg == nullptr || scfg->model == nullptr || tcfg == nullptr || tcfg->model == nullptr || tcfg->bm == nullptr) {
+        return (int)cudaErrorInvalidValue;
+    }
     const int32_t W = scfg->num_worlds;
     if (W <= 0) return 0;
     int rc = g1_launch_forward_pure(
@@ -360,6 +376,76 @@ extern "C" int g1_launch_step_kin_bm_indexed_v4_fwd(
         out_reward, out_terminated, out_proprio, out_anchor_rel, out_root_err, out_terms_sum, out_mberr
     );
     return (int)cudaGetLastError();
+}
+
+extern "C" int g1_launch_step_kin_bm_indexed_v4_bwd_ex(
+    const G1AdjConfig*   acfg,
+    const BMTaskCfg*     tcfg,
+    int32_t              with_term_penalty,
+    const G1SubstepTape* tape_buf,
+    const float*         q_out,
+    const float*         v_out,
+    const float*         ctrl,
+    const float*         action,
+    const float*         prev_action,
+    const float*         mu_robot,
+    const float*         com_off,
+    const float*         ref_qpos_table,
+    const float*         ref_body_pos_table,
+    const float*         ref_body_quat_table,
+    const float*         ref_body_lin_table,
+    const float*         ref_body_ang_table,
+    const int32_t*       ref_idx_cur,
+    const int32_t*       ref_idx_prev,
+    const uint8_t*       is_fresh,
+    const float*         gq_out,
+    const float*         gv_out,
+    const float*         g_reward,
+    const float*         g_proprio,
+    const float*         g_anchor_rel,
+    const float*         g_root_err,
+    const float*         g_mberr,
+    float*               gq_tot_scratch,
+    float*               gv_tot_scratch,
+    float*               gq_in,
+    float*               gv_in,
+    float*               gctrl_out,
+    float*               gaction_out,
+    float*               gprev_action_out,
+    uint8_t*             adj_failed,
+    int32_t              wpb_mode,
+    cudaStream_t         stream
+) {
+    if (acfg == nullptr || acfg->model == nullptr || tcfg == nullptr || tcfg->model == nullptr || tcfg->bm == nullptr) {
+        return (int)cudaErrorInvalidValue;
+    }
+    const int32_t W = acfg->num_worlds;
+    if (W <= 0) return 0;
+
+    constexpr int WPB = 2;
+    int grid = (W + WPB - 1) / WPB;
+    bm_task::k_kin_bm_obs_rew_indexed_vjp<<<grid, 32 * WPB, 0, stream>>>(
+        *tcfg, W, with_term_penalty,
+        q_out, v_out, action, prev_action,
+        ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
+        ref_body_lin_table, ref_body_ang_table,
+        ref_idx_cur, ref_idx_prev, is_fresh,
+        gq_out, gv_out, g_reward, g_proprio, g_anchor_rel, g_root_err,
+        gq_tot_scratch, gv_tot_scratch, gaction_out, gprev_action_out, g_mberr
+    );
+    cudaError_t ce = cudaGetLastError();
+    if (ce != cudaSuccess) return (int)ce;
+
+    return g1_launch_adjoint(
+        acfg,
+        tape_buf,
+        ctrl, mu_robot, com_off,
+        gq_tot_scratch, gv_tot_scratch,
+        gq_in, gv_in, gctrl_out,
+        (adj_failed != nullptr) ? adj_failed : acfg->adj_failed_out,
+        wpb_mode,
+        stream
+    );
 }
 
 extern "C" int g1_launch_step_kin_bm_indexed_v4_bwd(
@@ -399,31 +485,16 @@ extern "C" int g1_launch_step_kin_bm_indexed_v4_bwd(
     int32_t              wpb_mode,
     cudaStream_t         stream
 ) {
-    const int32_t W = acfg->num_worlds;
-    if (W <= 0) return 0;
-
-    constexpr int WPB = 2;
-    int grid = (W + WPB - 1) / WPB;
-    bm_task::k_kin_bm_obs_rew_indexed_vjp<<<grid, 32 * WPB, 0, stream>>>(
-        *tcfg, W, with_term_penalty,
-        q_out, v_out, action, prev_action,
+    return g1_launch_step_kin_bm_indexed_v4_bwd_ex(
+        acfg, tcfg, with_term_penalty, tape_buf,
+        q_out, v_out, ctrl, action, prev_action, mu_robot, com_off,
         ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
         ref_body_lin_table, ref_body_ang_table,
         ref_idx_cur, ref_idx_prev, is_fresh,
-        gq_out, gv_out, g_reward, g_proprio, g_anchor_rel, g_root_err,
-        gq_tot_scratch, gv_tot_scratch, gaction_out, gprev_action_out, g_mberr
-    );
-    cudaError_t ce = cudaGetLastError();
-    if (ce != cudaSuccess) return (int)ce;
-
-    return g1_launch_adjoint(
-        acfg,
-        tape_buf,
-        ctrl, mu_robot, com_off,
-        gq_tot_scratch, gv_tot_scratch,
-        gq_in, gv_in, gctrl_out,
-        nullptr,
-        wpb_mode,
-        stream
+        gq_out, gv_out, g_reward, g_proprio, g_anchor_rel, g_root_err, g_mberr,
+        gq_tot_scratch, gv_tot_scratch, gq_in, gv_in, gctrl_out,
+        gaction_out, gprev_action_out,
+        (acfg != nullptr) ? acfg->adj_failed_out : nullptr,
+        wpb_mode, stream
     );
 }

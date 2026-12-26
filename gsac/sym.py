@@ -18,6 +18,7 @@ Runtime overhead: ZERO forward/backward change, and ONE single 1D in-place Trito
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -82,6 +83,19 @@ def cat_maps(*maps: SymMap) -> SymMap:
     return _check_involution((np.concatenate(ps), np.concatenate(ss)), "cat")
 
 
+def split_sym_map(sym_map: SymMap, split_idx: int) -> tuple[SymMap, SymMap]:
+    """Split a block-diagonal SymMap ``[0:split_idx]`` and ``[split_idx:]`` into two valid involutions."""
+    p, s = np.asarray(sym_map[0], dtype=np.int64), np.asarray(sym_map[1], dtype=np.float32)
+    n = len(p)
+    k = int(split_idx)
+    assert 0 < k < n, f"split_idx={k} must satisfy 0 < split_idx < {n}"
+    p_lo, s_lo = p[:k], s[:k]
+    p_hi, s_hi = p[k:] - k, s[k:]
+    assert int(p_lo.max()) < k and int(p_lo.min()) >= 0, f"SymMap crosses split boundary {k} (lower)"
+    assert int(p_hi.min()) >= 0 and int(p_hi.max()) < (n - k), f"SymMap crosses split boundary {k} (upper)"
+    return _check_involution((p_lo, s_lo), "split_lo"), _check_involution((p_hi, s_hi), "split_hi")
+
+
 def _body_block_map(inner_signs: tuple[float, ...]) -> SymMap:
     k = len(inner_signs)
     perm, sign = [], []
@@ -110,8 +124,10 @@ ID1_MAP: SymMap = ident_map(1)
 PROPRIO_MAP: SymMap = cat_maps(PJ_MAP, PJ_MAP, W3_MAP, V3_MAP, PJ_MAP)                # 93D
 ANCHOR_REL_MAP: SymMap = cat_maps(V3_MAP, R6_COL_MAP)                                  # 9D
 ANCHOR_ORI_MAP: SymMap = R6_COL_MAP                                                    # 6D
+PROPRIO_ORI_MAP: SymMap = cat_maps(PROPRIO_MAP, R6_COL_MAP)                            # 99D
 ROOT_ERR_MAP: SymMap = cat_maps(ID1_MAP, V3_MAP)                                       # 4D
 GOAL_FRAME_MAP: SymMap = cat_maps(PJ_MAP, PJ_MAP, V3_MAP, W3_MAP, V3_MAP, ID1_MAP)    # 68D
+GOAL_FRAME_73D_MAP: SymMap = cat_maps(V3_MAP, R6_COL_MAP, V3_MAP, W3_MAP, PJ_MAP, PJ_MAP)  # 73D
 XI_MAP: SymMap = cat_maps(ID1_MAP, PJ_MAP, V3_MAP)                                     # 33D
 MBERR_MAP: SymMap = cat_maps(
     _body_block_map((1.0, -1.0, 1.0)),                # e_bpos [14, 3] = 42D
@@ -122,16 +138,36 @@ MBERR_MAP: SymMap = cat_maps(
 )  # 239D
 
 
-def build_aobs_map(actor_obs_mode: str, obs_hist: int, goal_steps: int) -> SymMap:
-    hist_maps = [PROPRIO_MAP] * int(obs_hist)
-    goal_maps = [GOAL_FRAME_MAP] * int(goal_steps)
+def build_aobs_map(
+    actor_obs_mode: str,
+    obs_hist: int,
+    goal_steps: int,
+    *,
+    obs_ori_hist: bool = False,
+    goal_rel_pos_full6d: bool = False,
+) -> SymMap:
+    hist_unit = PROPRIO_ORI_MAP if obs_ori_hist else PROPRIO_MAP
+    goal_unit = GOAL_FRAME_73D_MAP if goal_rel_pos_full6d else GOAL_FRAME_MAP
+    hist_maps = [hist_unit] * int(obs_hist)
+    goal_maps = [goal_unit] * int(goal_steps)
     if actor_obs_mode == "deployable":
+        if obs_ori_hist:
+            return cat_maps(*hist_maps, *goal_maps)
         return cat_maps(*hist_maps, ANCHOR_ORI_MAP, *goal_maps)
     return cat_maps(*hist_maps, ANCHOR_REL_MAP, ROOT_ERR_MAP, *goal_maps)
 
 
-def build_cobs_map(goal_steps: int, use_mberr: bool) -> SymMap:
-    goal_maps = [GOAL_FRAME_MAP] * int(goal_steps)
+build_obs_perm_sign = build_aobs_map
+
+
+def build_cobs_map(
+    goal_steps: int,
+    use_mberr: bool,
+    *,
+    goal_rel_pos_full6d: bool = False,
+) -> SymMap:
+    goal_unit = GOAL_FRAME_73D_MAP if goal_rel_pos_full6d else GOAL_FRAME_MAP
+    goal_maps = [goal_unit] * int(goal_steps)
     if use_mberr:
         return cat_maps(PROPRIO_MAP, ANCHOR_REL_MAP, ROOT_ERR_MAP, MBERR_MAP, *goal_maps, XI_MAP)
     return cat_maps(PROPRIO_MAP, ANCHOR_REL_MAP, ROOT_ERR_MAP, *goal_maps, XI_MAP)
@@ -289,35 +325,101 @@ class FlatSymProjector:
 
 
 def build_actor_sym_specs(
-    in_map: SymMap, h_dim: int, n_blocks: int, *, emb_is_rms: bool
+    in_map: SymMap,
+    h_dim: int,
+    n_blocks: int,
+    *,
+    emb_is_rms: bool,
+    goal_dim: int = 0,
+    goal_enc_dim: int = 0,
+    goal_enc_hidden: Sequence[int] = (),
+    hidden_dims: Sequence[int] | None = None,
 ) -> list[tuple[SymMap | None, SymMap, str]]:
-    """Build exact parameter symmetry specs matching ``FastActor`` parameter registration order."""
-    sh = swap_map(h_dim)
-    sh4 = swap_map(4 * h_dim)
+    """Build exact parameter symmetry specs matching ``FastActor`` parameter registration order.
+
+    Supports all combinations of:
+      - Optional ``GoalBottleneckEncoder`` (``goal_enc_dim > 0``, ``goal_dim > 0``):
+        splits ``in_map = [prop_map, goal_map]`` at ``len(in_map) - goal_dim``, compresses
+        ``goal`` via RMSNorm + SiLU MLP -> ``tanh`` latent ``z`` with ``swap_map(goal_enc_dim)``,
+        and feeds ``cat([prop, z])`` with ``cat_maps(prop_map, swap_map(goal_enc_dim))`` into trunk.
+      - Classic SimBa ResNet trunk (``hidden_dims is None``, ``n_blocks`` blocks of width ``h_dim``)
+      - Asymmetric Pyramid MLP trunk (``hidden_dims = (d0, d1, ..., d_{L-1})``).
+    """
     specs: list[tuple[SymMap | None, SymMap, str]] = []
-    # Embedder norm
-    if emb_is_rms:
-        specs.append((None, in_map, "norm"))
+
+    # 1. Optional GoalBottleneckEncoder (registered BEFORE embedder in FastActor)
+    if goal_enc_dim > 0:
+        assert goal_dim > 0, f"goal_dim must be > 0 when goal_enc_dim={goal_enc_dim}"
+        prop_dim = len(in_map[0]) - int(goal_dim)
+        prop_map, goal_map = split_sym_map(in_map, prop_dim)
+        if emb_is_rms:
+            specs.append((None, goal_map, "norm"))
+        else:
+            specs.append((None, goal_map, "norm"))
+            specs.append((None, goal_map, "bias"))
+        prev_map = goal_map
+        for eh in goal_enc_hidden:
+            sh_e = swap_map(int(eh))
+            specs.append((prev_map, sh_e, "weight"))
+            specs.append((None, sh_e, "norm"))
+            specs.append((None, sh_e, "bias"))
+            prev_map = sh_e
+        sz = swap_map(int(goal_enc_dim))
+        specs.append((prev_map, sz, "weight"))  # goal_enc.out_w
+        specs.append((None, sz, "bias"))        # goal_enc.out_bias
+        trunk_in_map = cat_maps(prop_map, sz)
     else:
-        specs.append((None, in_map, "norm"))
-        specs.append((None, in_map, "bias"))
-    # Embedder linear: [H, in]
-    specs.append((in_map, sh, "weight"))
-    # SimBa blocks
-    for _ in range(n_blocks):
-        specs.append((sh, sh4, "weight"))     # w1: [4H, H]
-        specs.append((None, sh4, "norm"))     # ln1_w
-        specs.append((None, sh4, "bias"))     # ln1_b (all +1 signs on swap)
-        specs.append((sh4, sh, "weight"))     # w2: [H, 4H]
-        specs.append((None, sh, "norm"))      # ln2_w
-        specs.append((None, sh, "bias"))      # ln2_b
-    # Post RMSNorm
-    specs.append((None, sh, "norm"))
-    # Policy heads: mean is SIGNED (PJ_MAP), std is UNSIGNED (PJ_UNSIGNED_MAP)!
-    specs.append((sh, PJ_MAP, "weight"))            # mean_w
-    specs.append((None, PJ_MAP, "bias"))            # mean_b
-    specs.append((sh, PJ_UNSIGNED_MAP, "weight"))   # std_w
-    specs.append((None, PJ_UNSIGNED_MAP, "bias"))   # std_b
+        trunk_in_map = in_map
+
+    # 2. Trunk Embedder
+    if hidden_dims is not None:
+        hd_list = [int(d) for d in hidden_dims]
+        assert len(hd_list) >= 1, "hidden_dims must be non-empty"
+        d0 = hd_list[0]
+    else:
+        hd_list = None
+        d0 = int(h_dim)
+
+    sh0 = swap_map(d0)
+    if emb_is_rms:
+        specs.append((None, trunk_in_map, "norm"))
+    else:
+        specs.append((None, trunk_in_map, "norm"))
+        specs.append((None, trunk_in_map, "bias"))
+    specs.append((trunk_in_map, sh0, "weight"))
+
+    # 3. Trunk: SimBa ResNet OR Asymmetric Pyramid MLP
+    if hd_list is None:
+        sh4 = swap_map(4 * d0)
+        for _ in range(n_blocks):
+            specs.append((sh0, sh4, "weight"))    # w1: [4H, H]
+            specs.append((None, sh4, "norm"))     # ln1_w
+            specs.append((None, sh4, "bias"))     # ln1_b (all +1 signs on swap)
+            specs.append((sh4, sh0, "weight"))    # w2: [H, 4H]
+            specs.append((None, sh0, "norm"))     # ln2_w
+            specs.append((None, sh0, "bias"))     # ln2_b
+        sh_out = sh0
+    else:
+        # Post-embedder norm+SiLU on d0
+        specs.append((None, sh0, "norm"))
+        specs.append((None, sh0, "bias"))
+        prev_sh = sh0
+        for d_next in hd_list[1:]:
+            cur_sh = swap_map(d_next)
+            specs.append((prev_sh, cur_sh, "weight"))
+            specs.append((None, cur_sh, "norm"))
+            specs.append((None, cur_sh, "bias"))
+            prev_sh = cur_sh
+        sh_out = prev_sh
+
+    # 4. Post RMSNorm
+    specs.append((None, sh_out, "norm"))
+
+    # 5. Policy heads: mean is SIGNED (PJ_MAP), std is UNSIGNED (PJ_UNSIGNED_MAP)!
+    specs.append((sh_out, PJ_MAP, "weight"))            # mean_w
+    specs.append((None, PJ_MAP, "bias"))                # mean_b
+    specs.append((sh_out, PJ_UNSIGNED_MAP, "weight"))   # std_w
+    specs.append((None, PJ_UNSIGNED_MAP, "bias"))       # std_b
     return specs
 
 

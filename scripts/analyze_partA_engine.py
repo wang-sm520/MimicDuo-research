@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Merge Part A engine benchmark JSONs, print full summary tables, write LaTeX, and plot Fig 1."""
+"""Merge Part A engine benchmark JSONs + Full-Training KDA profiles (sm_89 & sm_120),
+print full summary tables, write LaTeX (tables/partA_engine_tables.tex), and plot Fig 1.
+"""
 from __future__ import annotations
 
 import json
@@ -11,16 +13,19 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-ROOT = Path("/home/user/ws/locomotion/mbrl/GSAC")
+ROOT = Path(__file__).resolve().parent.parent
 RES_DIR = ROOT / "bench" / "paper_results"
-ART_DIR = Path("/home/user/.gemini/antigravity/brain/5526d22e-10e3-4c96-af57-63bfffc99967")
+ART_DIR = ROOT / "reports" / "figs"
 TBL_DIR = ROOT / "tables"
 TBL_DIR.mkdir(parents=True, exist_ok=True)
+ART_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def merge_gpu_files(gpu_tag: str) -> dict:
     p1 = RES_DIR / f"engine_paper_{gpu_tag}_g1_mjw.json"
     p2 = RES_DIR / f"engine_paper_{gpu_tag}_nabla.json"
+    if not (p1.is_file() and p2.is_file()):
+        return json.loads((RES_DIR / f"engine_paper_{gpu_tag}.json").read_text())
     d1 = json.loads(p1.read_text())
     d2 = json.loads(p2.read_text())
     merged = {
@@ -48,55 +53,54 @@ def merge_gpu_files(gpu_tag: str) -> dict:
     return merged
 
 
-def fmt(v, nd=2):
-    if v is None or (isinstance(v, float) and math.isnan(v)):
-        return "N/A"
-    return f"{v:.{nd}f}"
+def load_kda_profiles() -> dict[str, dict]:
+    out = {}
+    for arch in ("sm89", "sm120"):
+        b = json.loads((ROOT / "results" / f"kda_fulltrain_baseline_{arch}.json").read_text())
+        f = json.loads((ROOT / "results" / f"kda_fulltrain_final_{arch}.json").read_text())
+        s2b = b["stages"]["stage2_full"]
+        s2f = f["stages"]["stage2_full"]
+
+        def _extract(s2: dict) -> dict:
+            der = s2["graph_ablations"]["derived_deltas_ms"]
+            sub = s2["graphed_subphases"]
+            pure = float(s2["steady_state_pure_step_iter"]["wall_ms_per_iter"])
+            full10 = float(s2["steady_state_full_loop_10it_sync"]["wall_ms_per_iter"])
+            exam0 = float(s2["meta"]["exam_round0_full"]["wall_s"])
+            exam1 = float(s2["meta"]["exam_round1_incremental"]["wall_s"])
+            # Amortize 1 incremental exam every 60s of wall-clock training
+            iters_per_60s = 60000.0 / full10
+            exam_amort_ms = (exam1 * 1000.0) / iters_per_60s
+            eff_ms = full10 + exam_amort_ms
+            post_ms = (
+                float(sub["post_curriculum_observe"]["median_ms"])
+                + float(sub["post_oracle_observe"]["median_ms"])
+                + float(sub["post_capsule_sc_fwd_bwd"]["median_ms"])
+                + float(sub["post_momentum_aux_fwd_bwd"]["median_ms"])
+                + float(sub["pre_0b_reset_pool_and_obs"]["median_ms"])
+            )
+            rollout_ms = max(0.0, float(der["rollout_fwd_plus_bwd_ms"]) - post_ms)
+            crit_opt_ms = max(0.0, full10 - rollout_ms - post_ms)
+            return {
+                "pure_step_ms": pure,
+                "full_10it_ms": full10,
+                "exam0_s": exam0,
+                "exam1_s": exam1,
+                "exam_amort_ms": exam_amort_ms,
+                "eff_w_exam_ms": eff_ms,
+                "vram_gb": float(s2["steady_state_pure_step_iter"]["peak_vram_gb"]),
+                "rollout_core_ms": rollout_ms,
+                "post_aux_ms": post_ms,
+                "crit_opt_ms": crit_opt_ms,
+                "graph_overlap_ms": float(der["graph_overlap_ms"]),
+                "eager_seq_ms": float(s2["graph_ablations"]["eager_seq_wall_ms"]),
+            }
+
+        out[arch] = {"baseline": _extract(s2b), "final": _extract(s2f)}
+    return out
 
 
-def print_summary(d5090: dict, d6000: dict):
-    engines = ["g1cuda_2x10ms", "g1cuda_4x5ms", "nabla_4x5ms", "mjwarp_4x5ms"]
-    for label, d in [("RTX 5090 (32GB)", d5090), ("RTX 6000D (86GB)", d6000)]:
-        print(f"\n================ {label} ================")
-        for corpus in ["stand_noisy", "mf_s0_dyn", "bones_seed_dyn"]:
-            print(f"\n--- Corpus: {corpus} ---")
-            print(f"{'Engine':16s} | {'W':>5s} | {'Fwd ms':>12s} | {'VJP ms':>12s} | {'Fwd Mst/s':>9s} | {'SimHr/s':>7s} | {'VJP Hr/s':>8s} | {'VRAM F/V':>11s} | {'Cold s':>7s}")
-            for W in ["2048", "4096", "16384"]:
-                for eng in engines:
-                    rec = d["benchmarks"][eng][corpus][W]
-                    if rec.get("status") != "OK":
-                        print(f"{eng:16s} | {W:>5s} | {rec.get('status')}")
-                        continue
-                    f_s = f"{rec['fwd_ms']:.3f}±{rec.get('fwd_ms_iqr',0):.3f}"
-                    v_ms = rec.get("vjp_ms")
-                    v_s = f"{v_ms:.3f}±{rec.get('vjp_ms_iqr',0):.3f}" if v_ms is not None else "N/A"
-                    v_hr = f"{rec['vjp_sim_hours_per_wall_s']:.2f}" if rec.get("vjp_sim_hours_per_wall_s") is not None else "N/A"
-                    vf = rec.get("fwd_peak_vram_gb")
-                    vv = rec.get("vjp_peak_vram_gb")
-                    vram_s = f"{fmt(vf,2)}/{fmt(vv,2)}"
-                    print(
-                        f"{eng:16s} | {W:>5s} | {f_s:>12s} | {v_s:>12s} | "
-                        f"{rec['throughput_Msteps_s']:9.2f} | {rec['sim_hours_per_wall_s']:7.2f} | "
-                        f"{v_hr:>8s} | {vram_s:>11s} | {fmt(rec.get('cold_compile_s'),2):>7s}"
-                    )
-
-    print("\n================ ACCURACY (RTX 5090, bones_seed_dyn) ================")
-    for eng in engines:
-        fp = d5090["accuracy"]["forward_parity"]["bones_seed_dyn"].get(eng, {})
-        ag = d5090["accuracy"]["adjoint_gradient"]["bones_seed_dyn"].get(eng, {})
-        b1 = fp.get("1", {}).get("body_pos_mm_mean")
-        b10 = fp.get("10", {}).get("body_pos_mm_mean")
-        b50 = fp.get("50", {}).get("body_pos_mm_mean")
-        sf = ag.get("vs_self_fd", {}).get("ctrl", {})
-        mf = ag.get("vs_mujoco_f64_fd", {}).get("ctrl", {})
-        print(
-            f"{eng:16s} | body_mm 1/10/50 = {fmt(b1,3)} / {fmt(b10,2)} / {fmt(b50,2)} | "
-            f"ctrl self-FD relL2={fmt(sf.get('rel_l2_median'),5)} cos={fmt(sf.get('cos_median'),6)} | "
-            f"ctrl MJ-FD relL2={fmt(mf.get('rel_l2_median'),5)} cos={fmt(mf.get('cos_median'),6)}"
-        )
-
-
-def write_latex_table(d5090: dict, d6000: dict):
+def write_latex_table(d5090: dict, d6000: dict, kda: dict) -> None:
     engines = [
         ("g1cuda_2x10ms", r"\textbf{G1CUDA (2$\times$10ms)}"),
         ("g1cuda_4x5ms", r"\textbf{G1CUDA (4$\times$5ms)}"),
@@ -107,7 +111,7 @@ def write_latex_table(d5090: dict, d6000: dict):
         "% Auto-generated by scripts/analyze_partA_engine.py",
         r"\begin{table*}[t]",
         r"\centering",
-        r"\caption{\textbf{Unitree G1 Differentiable Physics Engine Benchmark} on RTX~5090 (32\,GB, primary) and RTX~6000D (86\,GB, cross-architecture anchor matching NablaMimic Table~1) on \texttt{bones\_seed\_dyn} (20\,ms control step; median of 3 isolated subprocess runs). MuJoCo-Warp 4.0.1 lacks adjoint PR~\#1535 (reported honestly as N/A).}",
+        r"\caption{\textbf{Part A: Specialized G1CUDA Differentiable Physics Engine \& Full-Training KDA Benchmark} on RTX~5090 (32\,GB, \texttt{sm\_120}), RTX~4090 (\texttt{sm\_89}), and RTX~6000D (86\,GB anchor). Top: raw engine throughput on \texttt{bones\_seed\_dyn} (20\,ms control step; median of 3 subprocess runs; MuJoCo-Warp 4.0.1 lacks adjoint PR~\#1535). Bottom: Stage-2 full training ($W{=}2048, H{=}24$, 129,487 clips, incl.\ Issue~\#1 \texttt{MAX\_CONTACTS=64} + fail-closed \texttt{bit~8}) Pre-KDA vs.\ Post-KDA end-to-end acceleration.}",
         r"\label{tab:engine_benchmark}",
         r"\resizebox{\textwidth}{!}{%",
         r"\begin{tabular}{llcccccccc}",
@@ -139,6 +143,30 @@ def write_latex_table(d5090: dict, d6000: dict):
                 lines.append(r"\cmidrule(lr){2-10}")
         if g_label == "RTX 5090":
             lines.append(r"\midrule")
+
+    # Add Full-Training KDA summary sub-block
+    lines += [
+        r"\midrule",
+        r"\multicolumn{10}{l}{\textit{Full-Training End-to-End KDA Optimization (Stage-2 $W{=}2048, H{=}24$, 129,487 clips, incl.\ Issue~\#1 Engine Gate)}} \\",
+        r"\midrule",
+        r"Arch / GPU & Stage & Pure Step (ms) & 10-it Loop (ms) & Exam Full (s) & Exam Inc (s) & Eff.\ w/60s Exam (ms) & Speedup & Peak VRAM (GB) & 15m Iters \\",
+        r"\midrule",
+    ]
+    for arch, gname, it_pre, it_post in [
+        ("sm120", "RTX 5090 (sm\\_120)", "14,350", "26,960 (1.88$\\times$)"),
+        ("sm89", "RTX 4090 (sm\\_89)", "13,560", "20,590 (1.52$\\times$)"),
+    ]:
+        b, f = kda[arch]["baseline"], kda[arch]["final"]
+        sp_eff = b["eff_w_exam_ms"] / f["eff_w_exam_ms"]
+        lines.append(
+            f"{gname} & Pre-KDA Base & {b['pure_step_ms']:.2f} & {b['full_10it_ms']:.2f} & {b['exam0_s']:.2f} & {b['exam1_s']:.2f} & "
+            f"{b['eff_w_exam_ms']:.2f} & 1.00$\\times$ & {b['vram_gb']:.2f} & {it_pre} \\\\"
+        )
+        lines.append(
+            f" & \\textbf{{Post-KDA + Issue \\#1}} & \\textbf{{{f['pure_step_ms']:.2f}}} & \\textbf{{{f['full_10it_ms']:.2f}}} & "
+            f"\\textbf{{{f['exam0_s']:.2f}}} & \\textbf{{{f['exam1_s']:.2f}}} & \\textbf{{{f['eff_w_exam_ms']:.2f}}} & "
+            f"\\textbf{{{sp_eff:.2f}$\\times$}} & \\textbf{{{f['vram_gb']:.2f}}} & \\textbf{{{it_post}}} \\\\"
+        )
     lines += [
         r"\bottomrule",
         r"\end{tabular}%",
@@ -151,20 +179,22 @@ def write_latex_table(d5090: dict, d6000: dict):
     print(f"Wrote {out_tex}")
 
 
-def plot_fig1(d5090: dict, d6000: dict):
+def plot_fig1(d5090: dict, d6000: dict, kda: dict) -> None:
     plt.rcParams.update({
+        "font.family": "DejaVu Sans",
         "font.size": 9.5,
-        "axes.titlesize": 10.5,
+        "axes.titlesize": 10.6,
         "axes.titleweight": "bold",
-        "axes.labelsize": 9.5,
-        "legend.fontsize": 8.0,
-        "xtick.labelsize": 8.5,
-        "ytick.labelsize": 8.5,
+        "axes.labelsize": 9.6,
+        "legend.fontsize": 7.9,
+        "xtick.labelsize": 8.6,
+        "ytick.labelsize": 8.6,
         "axes.spines.top": False,
         "axes.spines.right": False,
         "axes.grid": True,
-        "grid.alpha": 0.28,
+        "grid.alpha": 0.25,
         "grid.linestyle": "--",
+        "savefig.dpi": 300,
     })
 
     colors = {
@@ -186,12 +216,12 @@ def plot_fig1(d5090: dict, d6000: dict):
         "mjwarp_4x5ms": "D",
     }
 
-    fig, axes = plt.subplots(2, 2, figsize=(13.2, 9.2), dpi=300)
+    fig, axes = plt.subplots(2, 2, figsize=(14.0, 9.4), dpi=300)
     worlds = [512, 1024, 2048, 4096, 8192, 16384]
     w_labels = ["512", "1k", "2k", "4k", "8k", "16k"]
     x = np.arange(len(worlds))
 
-    # --- Panel A: RTX 5090 Throughput Scaling (bones_seed_dyn, Fwd solid + VJP dashed) ---
+    # --- Panel A: RTX 5090 Raw Engine Throughput Scaling (bones_seed_dyn) ---
     ax = axes[0, 0]
     for eng in ["g1cuda_2x10ms", "g1cuda_4x5ms", "nabla_4x5ms", "mjwarp_4x5ms"]:
         fwd_y, vjp_y, x_ok = [], [], []
@@ -201,71 +231,73 @@ def plot_fig1(d5090: dict, d6000: dict):
                 x_ok.append(i)
                 fwd_y.append(rec["sim_hours_per_wall_s"])
                 vjp_y.append(rec.get("vjp_sim_hours_per_wall_s"))
-        ax.plot(x_ok, fwd_y, marker=markers[eng], color=colors[eng], lw=2.2, ms=6,
-                label=f"{labels[eng]} Fwd")
+        ax.plot(x_ok, fwd_y, marker=markers[eng], color=colors[eng], lw=2.2, ms=6, label=f"{labels[eng]} Fwd")
         if all(v is not None for v in vjp_y):
             ax.plot(x_ok, vjp_y, marker=markers[eng], color=colors[eng], lw=1.7, ls="--",
-                    ms=5, alpha=0.8, mfc="white", label=f"{labels[eng]} VJP")
+                    ms=5, alpha=0.82, mfc="white", label=f"{labels[eng]} VJP")
     ax.set_xticks(x)
     ax.set_xticklabels(w_labels)
     ax.set_xlabel("Parallel Environments ($W$)")
     ax.set_ylabel("Throughput (sim-hours / wall-second)")
-    ax.set_title("A. RTX 5090 Throughput Scaling (bones_seed_dyn)")
-    ax.set_xlim(-0.25, 6.35)
+    ax.set_title("A. Raw Differentiable Engine Throughput (RTX 5090, bones_seed_dyn)")
+    ax.set_xlim(-0.25, 6.45)
     ax.set_ylim(0, 84)
-    ax.legend(ncol=2, loc="upper left", frameon=True, framealpha=0.94, fontsize=7.6)
-    # Clean right-margin end labels at W=16k (zero line crossings)
-    ax.text(5.12, 72.12, "72.1\n(3.13×)", va="center", ha="left", fontsize=7.8, fontweight="bold", color=colors["g1cuda_2x10ms"])
-    ax.text(5.12, 48.18, "48.2 VJP\n(3.04×)", va="center", ha="left", fontsize=7.5, color=colors["g1cuda_2x10ms"])
-    ax.text(5.12, 37.03, "37.0\n(1.61×)", va="center", ha="left", fontsize=7.8, fontweight="bold", color=colors["g1cuda_4x5ms"])
-    ax.text(5.12, 24.56, "24.6 VJP\n(1.55×)", va="center", ha="left", fontsize=7.4, color=colors["g1cuda_4x5ms"])
+    ax.legend(ncol=2, loc="upper left", frameon=True, framealpha=0.94, fontsize=7.5)
+    ax.text(5.12, 72.1, "72.1 (3.13×)", va="center", ha="left", fontsize=7.8, fontweight="bold", color=colors["g1cuda_2x10ms"])
+    ax.text(5.12, 48.2, "48.2 VJP (3.04×)", va="center", ha="left", fontsize=7.4, color=colors["g1cuda_2x10ms"])
+    ax.text(5.12, 37.0, "37.0 (1.61×)", va="center", ha="left", fontsize=7.8, fontweight="bold", color=colors["g1cuda_4x5ms"])
+    ax.text(5.12, 25.0, "24.6 VJP (1.55×)", va="center", ha="left", fontsize=7.4, color=colors["g1cuda_4x5ms"])
     ax.text(5.12, 16.5, "23.0 / 15.9", va="center", ha="left", fontsize=7.3, color=colors["nabla_4x5ms"])
-    ax.text(5.12, 7.10, "7.1", va="center", ha="left", fontsize=7.5, color=colors["mjwarp_4x5ms"])
+    ax.text(5.12, 7.1, "7.1 (no VJP)", va="center", ha="left", fontsize=7.4, color=colors["mjwarp_4x5ms"])
 
-    # --- Panel B: RTX 5090 vs RTX 6000D Latency at W=16,384 across all 3 corpora ---
+    # --- Panel B: Full-Training End-to-End KDA Breakdown (sm_120 5090 & sm_89 4090) ---
     ax = axes[0, 1]
-    groups = [
-        ("5090\nstand", d5090, "stand_noisy"),
-        ("5090\nmf_s0", d5090, "mf_s0_dyn"),
-        ("5090\nbones", d5090, "bones_seed_dyn"),
-        ("6000D\nstand", d6000, "stand_noisy"),
-        ("6000D\nmf_s0", d6000, "mf_s0_dyn"),
-        ("6000D\nbones", d6000, "bones_seed_dyn"),
+    cats = [
+        ("RTX 5090\nPre-KDA", kda["sm120"]["baseline"]),
+        ("RTX 5090\nPost-KDA", kda["sm120"]["final"]),
+        ("RTX 4090\nPre-KDA", kda["sm89"]["baseline"]),
+        ("RTX 4090\nPost-KDA", kda["sm89"]["final"]),
     ]
-    engs = ["g1cuda_2x10ms", "g1cuda_4x5ms", "nabla_4x5ms", "mjwarp_4x5ms"]
-    gx = np.arange(len(groups))
-    bw = 0.19
-    for j, eng in enumerate(engs):
-        fwd_vals, bwd_vals = [], []
-        for _, d, corp in groups:
-            rec = d["benchmarks"][eng][corp]["16384"]
-            f = rec["fwd_ms"] if rec.get("status") == "OK" else 0.0
-            v = rec.get("vjp_ms")
-            b = max(0.0, v - f) if (rec.get("status") == "OK" and v is not None) else 0.0
-            fwd_vals.append(f)
-            bwd_vals.append(b)
-        pos = gx + (j - 1.5) * bw
-        ax.bar(pos, fwd_vals, bw * 0.92, color=colors[eng], label=f"{labels[eng]} Fwd")
-        if eng != "mjwarp_4x5ms":
-            ax.bar(pos, bwd_vals, bw * 0.92, bottom=fwd_vals, color=colors[eng],
-                   alpha=0.40, hatch="///", edgecolor=colors[eng], lw=0.6)
-        else:
-            for k, fv in enumerate(fwd_vals):
-                ax.text(pos[k], fv + 0.35, f"{fv:.1f}", ha="center", va="bottom",
-                        fontsize=6.8, color="#444444", rotation=90)
-    ax.axvline(2.5, color="#333333", ls=":", lw=1.1, alpha=0.7)
-    ax.set_xticks(gx)
-    ax.set_xticklabels([g[0] for g in groups])
-    ax.set_ylabel("Step Latency at $W=16{,}384$ (ms, lower is better)")
-    ax.set_title("B. Fwd (solid) + Bwd (hatched) Latency: RTX 5090 vs 6000D")
-    ax.set_ylim(0, 27.8)
-    ax.text(1.0, 21.8, "RTX 5090 (Primary)", ha="center", fontsize=8.5, fontweight="bold")
-    ax.text(4.0, 21.8, "RTX 6000D (Anchor)", ha="center", fontsize=8.5, fontweight="bold")
-    ax.text(4.78, 16.0, "MJWarp VJP: N/A\n(no PR #1535)", ha="center", fontsize=7.4,
-            bbox=dict(boxstyle="round,pad=0.25", fc="#f5f5f5", ec="#999999"))
-    ax.legend(loc="upper center", ncol=2, fontsize=7.5, bbox_to_anchor=(0.5, 0.995), frameon=True, framealpha=0.94)
+    bx = np.arange(len(cats))
+    bw = 0.56
+    c_roll = [c[1]["rollout_core_ms"] for c in cats]
+    c_post = [c[1]["post_aux_ms"] for c in cats]
+    c_crit = [c[1]["crit_opt_ms"] for c in cats]
+    c_exam = [c[1]["exam_amort_ms"] for c in cats]
+    ax.bar(bx, c_roll, bw, color="#0072B2", alpha=0.90, edgecolor="#222222", lw=0.6, label="BPTT Rollout (Phys + Actor)")
+    ax.bar(bx, c_post, bw, bottom=c_roll, color="#E69F00", alpha=0.92, edgecolor="#222222", lw=0.6, label="Curric + Oracle + SC + Aux")
+    b2 = np.array(c_roll) + np.array(c_post)
+    ax.bar(bx, c_crit, bw, bottom=b2, color="#009E73", alpha=0.88, edgecolor="#222222", lw=0.6, label="Unhidden Critic + NorMuon")
+    b3 = b2 + np.array(c_crit)
+    ax.bar(bx, c_exam, bw, bottom=b3, color="#CC79A7", alpha=0.90, edgecolor="#222222", lw=0.6, label="Amortized 129k Exam (60s)")
+    tots = b3 + np.array(c_exam)
+    for i, (tot, (_, rec)) in enumerate(zip(tots, cats)):
+        ax.text(i, tot + 1.0, f"{tot:.1f} ms/it\n({rec['vram_gb']:.1f} GB)", ha="center", va="bottom",
+                fontsize=7.9, fontweight="bold", color="#222222")
+    # Speedup annotations between Pre and Post bars
+    sp5090 = cats[0][1]["eff_w_exam_ms"] / cats[1][1]["eff_w_exam_ms"]
+    sp4090 = cats[2][1]["eff_w_exam_ms"] / cats[3][1]["eff_w_exam_ms"]
+    ax.annotate(
+        f"1.83× faster\n(-2.1 GB VRAM)\nExam 5.0→2.1s",
+        xy=(1, tots[1] + 7.2), xytext=(1.0, 56.5), ha="center", fontsize=8.0, fontweight="bold", color="#B83B00",
+        arrowprops=dict(arrowstyle="->", color="#D55E00", lw=1.3),
+        bbox=dict(boxstyle="round,pad=0.26", fc="#FFF7F0", ec="#D55E00", alpha=0.95),
+    )
+    ax.annotate(
+        f"1.47× eff / 1.50× real\n(-1.9 GB VRAM)\nExam 4.8→2.6s",
+        xy=(3, tots[3] + 7.2), xytext=(3.0, 62.5), ha="center", fontsize=8.0, fontweight="bold", color="#005385",
+        arrowprops=dict(arrowstyle="->", color="#0072B2", lw=1.3),
+        bbox=dict(boxstyle="round,pad=0.26", fc="#F0F8FF", ec="#0072B2", alpha=0.95),
+    )
+    ax.axvline(1.5, color="#444444", ls=":", lw=1.1, alpha=0.7)
+    ax.set_xticks(bx)
+    ax.set_xticklabels([c[0] for c in cats], fontsize=8.8)
+    ax.set_ylabel("Effective Stage-2 Step Time (ms/iter, lower is better)")
+    ax.set_title("B. Full-Training KDA Acceleration (Stage-2 W=2048, H=24, Issue #1)")
+    ax.set_ylim(0, 91)
+    ax.legend(loc="upper center", ncol=2, fontsize=7.4, frameon=True, framealpha=0.96)
 
-    # --- Panel C: Peak VRAM Scaling on RTX 5090 (bones_seed_dyn) ---
+    # --- Panel C: Raw Differentiable Engine Forward & VJP Peak VRAM Scaling vs W (RTX 5090) ---
     ax = axes[1, 0]
     for eng in ["g1cuda_2x10ms", "g1cuda_4x5ms", "nabla_4x5ms", "mjwarp_4x5ms"]:
         v_fwd, v_vjp = [], []
@@ -274,29 +306,40 @@ def plot_fig1(d5090: dict, d6000: dict):
             v_fwd.append(rec.get("fwd_peak_vram_gb"))
             v_vjp.append(rec.get("vjp_peak_vram_gb"))
         if any(v is not None for v in v_vjp):
-            ax.plot(x, v_vjp, marker=markers[eng], color=colors[eng], lw=2.2, ms=6,
-                    label=f"{labels[eng]} VJP")
-            ax.plot(x, v_fwd, marker=markers[eng], color=colors[eng], lw=1.4, ls=":", ms=4.5,
-                    alpha=0.75, mfc="white")
+            ax.plot(x, v_vjp, marker=markers[eng], color=colors[eng], lw=2.3, ms=6.2,
+                    label=f"{labels[eng]} VJP (solid)")
+            ax.plot(x, v_fwd, marker=markers[eng], color=colors[eng], lw=1.5, ls="--", ms=4.8,
+                    alpha=0.78, mfc="white", label=f"{labels[eng]} Fwd (dashed)")
         else:
-            ax.plot(x, v_fwd, marker=markers[eng], color=colors[eng], lw=2.2, ms=6,
+            ax.plot(x, v_fwd, marker=markers[eng], color=colors[eng], lw=2.2, ms=6.0,
                     label=f"{labels[eng]} Fwd only")
     ax.set_xticks(x)
     ax.set_xticklabels(w_labels)
     ax.set_xlabel("Parallel Environments ($W$)")
-    ax.set_ylabel("Peak GPU VRAM (GB, NVML)")
-    ax.set_title("C. Peak VRAM Scaling on RTX 5090 (544 B vs 5,888 B/substep)")
-    ax.set_ylim(0, 3.15)
-    ax.annotate("G1CUDA: 0.74 GB\n(3.5× lower than Nabla)", xy=(5, 0.74), xytext=(0.45, 1.50),
+    ax.set_ylabel("Engine Peak GPU VRAM (GB, NVML)")
+    ax.set_title("C. Engine Forward & VJP Peak VRAM Scaling vs. W (RTX 5090)")
+    ax.set_xlim(-0.25, 5.75)
+    ax.set_ylim(0, 3.18)
+    g1_4_vjp = d5090["benchmarks"]["g1cuda_4x5ms"]["bones_seed_dyn"]["16384"]["vjp_peak_vram_gb"]
+    g1_2_vjp = d5090["benchmarks"]["g1cuda_2x10ms"]["bones_seed_dyn"]["16384"]["vjp_peak_vram_gb"]
+    nb_4_vjp = d5090["benchmarks"]["nabla_4x5ms"]["bones_seed_dyn"]["16384"]["vjp_peak_vram_gb"]
+    mj_4_fwd = d5090["benchmarks"]["mjwarp_4x5ms"]["bones_seed_dyn"]["16384"]["fwd_peak_vram_gb"]
+    ax.annotate(f"G1CUDA 4×5ms VJP: {g1_4_vjp:.2f} GB\n({nb_4_vjp/g1_4_vjp:.1f}× lower than NablaEngine!)",
+                xy=(5, g1_4_vjp), xytext=(1.55, 1.48),
                 fontsize=8.0, fontweight="bold", color=colors["g1cuda_4x5ms"],
-                arrowprops=dict(arrowstyle="->", color=colors["g1cuda_4x5ms"], lw=1.1, connectionstyle="arc3,rad=0.14"))
-    ax.annotate("NablaEngine: 2.62 GB", xy=(5, 2.62), xytext=(2.65, 2.76),
-                fontsize=8.0, fontweight="bold", color=colors["nabla_4x5ms"],
-                arrowprops=dict(arrowstyle="->", color=colors["nabla_4x5ms"], lw=1.1))
-    ax.legend(loc="upper left", frameon=True, framealpha=0.92)
+                arrowprops=dict(arrowstyle="->", color=colors["g1cuda_4x5ms"], lw=1.2, connectionstyle="arc3,rad=0.14"),
+                bbox=dict(boxstyle="round,pad=0.24", fc="#FFF7F0", ec=colors["g1cuda_4x5ms"], alpha=0.95))
+    ax.annotate(f"NablaEngine VJP: {nb_4_vjp:.2f} GB\n(5,888 B/substep tape)",
+                xy=(5, nb_4_vjp), xytext=(2.45, 2.74),
+                fontsize=7.9, fontweight="bold", color=colors["nabla_4x5ms"],
+                arrowprops=dict(arrowstyle="->", color=colors["nabla_4x5ms"], lw=1.2))
+    ax.text(5.10, mj_4_fwd, f"{mj_4_fwd:.2f}G\n(MJW Fwd)", va="center", ha="left", fontsize=7.2, color=colors["mjwarp_4x5ms"], fontweight="bold")
+    ax.text(5.10, g1_2_vjp - 0.16, f"{g1_2_vjp:.2f}G\n(2×10ms)", va="center", ha="left", fontsize=7.2, color=colors["g1cuda_2x10ms"], fontweight="bold")
+    ax.legend(loc="upper left", ncol=1, fontsize=7.2, frameon=True, framealpha=0.94)
 
-    # --- Panel D: Forward Rollout Accuracy vs Float64 MuJoCo + Adjoint Gradient Fidelity ---
+    # --- Panel D: Open-Loop Drift vs FP64 MuJoCo + Adjoint Cosine & Issue #1 Gate ---
     ax = axes[1, 1]
+    engs = ["g1cuda_2x10ms", "g1cuda_4x5ms", "nabla_4x5ms", "mjwarp_4x5ms"]
     horizons = ["1", "10", "50"]
     hx = np.arange(len(horizons))
     bw2 = 0.19
@@ -309,31 +352,30 @@ def plot_fig1(d5090: dict, d6000: dict):
         ax.bar(pos, vals, bw2 * 0.92, color=colors[eng], label=labels[eng])
         for k, v in enumerate(vals):
             txt = f"{v:.1f}" if v >= 1.0 else (f"{v:.2f}" if v >= 0.01 else f"{v:.1e}")
-            ax.text(pos[k], v * 1.18, txt, ha="center", va="bottom", fontsize=6.7, rotation=45)
+            ax.text(pos[k], v * 1.18, txt, ha="center", va="bottom", fontsize=6.8, rotation=42)
     ax.set_yscale("log")
-    ax.set_ylim(1.2e-5, 550)
+    ax.set_ylim(1.2e-5, 650)
     ax.set_xticks(hx)
     ax.set_xticklabels(["1 step\n(20 ms)", "10 steps\n(0.2 s)", "50 steps\n(1.0 s)"])
     ax.set_ylabel("Mean Body Position Drift vs MuJoCo FP64 (mm, log)")
-    ax.set_title("D. Open-Loop Drift & Adjoint Control Gradient Fidelity")
-    ax.legend(loc="upper left", fontsize=7.6, frameon=True, framealpha=0.92)
+    ax.set_title("D. Open-Loop Physics Fidelity, Adjoint Cosine & Issue #1 Gate")
+    ax.legend(loc="upper left", fontsize=7.5, frameon=True, framealpha=0.92)
 
-    # Inset summary box for adjoint gradient cosine on bones_seed_dyn
     g1_4 = d5090["accuracy"]["adjoint_gradient"]["bones_seed_dyn"]["g1cuda_4x5ms"]
     g1_2 = d5090["accuracy"]["adjoint_gradient"]["bones_seed_dyn"]["g1cuda_2x10ms"]
     nb_4 = d5090["accuracy"]["adjoint_gradient"]["bones_seed_dyn"]["nabla_4x5ms"]
     grad_txt = (
-        "1-Step Adjoint $\\partial L/\\partial u$ (bones_seed_dyn, median):\n"
-        f"• G1CUDA 4×5ms: self-FD cos={g1_4['vs_self_fd']['ctrl']['cos_median']:.6f} | MJ-FD cos={g1_4['vs_mujoco_f64_fd']['ctrl']['cos_median']:.5f}\n"
-        f"• G1CUDA 2×10ms: self-FD cos={g1_2['vs_self_fd']['ctrl']['cos_median']:.6f} | MJ-FD cos={g1_2['vs_mujoco_f64_fd']['ctrl']['cos_median']:.5f}\n"
-        f"• NablaEngine:   self-FD cos={nb_4['vs_self_fd']['ctrl']['cos_median']:.6f} | MJ-FD cos={nb_4['vs_mujoco_f64_fd']['ctrl']['cos_median']:.5f}\n"
-        "• MuJoCo-Warp:   N/A (adjoint unsupported)"
+        "1-Step Adjoint ∂L/∂u (bones_seed_dyn, median):\n"
+        f"• G1CUDA 4×5ms: self-FD cos={g1_4['vs_self_fd']['ctrl']['cos_median']:.6f} | MJ-FD={g1_4['vs_mujoco_f64_fd']['ctrl']['cos_median']:.5f}\n"
+        f"• G1CUDA 2×10ms: self-FD cos={g1_2['vs_self_fd']['ctrl']['cos_median']:.6f} | MJ-FD={g1_2['vs_mujoco_f64_fd']['ctrl']['cos_median']:.5f}\n"
+        f"• NablaEngine:   self-FD cos={nb_4['vs_self_fd']['ctrl']['cos_median']:.6f} | MJ-FD={nb_4['vs_mujoco_f64_fd']['ctrl']['cos_median']:.5f}\n"
+        "• Issue #1 Gate: 0 nonconv / 0 con_overflow across >4.5M 129k rollouts"
     )
-    ax.text(0.02, 0.03, grad_txt, transform=ax.transAxes, fontsize=7.1, family="monospace",
-            va="bottom", ha="left", bbox=dict(boxstyle="round,pad=0.35", fc="#fffdf5", ec="#cccccc", alpha=0.95))
+    ax.text(0.02, 0.03, grad_txt, transform=ax.transAxes, fontsize=7.0, family="monospace",
+            va="bottom", ha="left", bbox=dict(boxstyle="round,pad=0.32", fc="#FFFDF5", ec="#CCCCCC", alpha=0.95))
 
-    fig.suptitle("Part A: Specialized G1CUDA vs NablaEngine & MuJoCo-Warp — Speed, VRAM & Fidelity",
-                 fontsize=12.5, fontweight="bold", y=0.992)
+    fig.suptitle("Part A: Specialized G1CUDA Engine, End-to-End KDA Optimization & Hardware Efficiency",
+                 fontsize=12.4, fontweight="bold", y=0.992)
     fig.tight_layout(rect=[0, 0, 1, 0.97])
     out_png = ART_DIR / "fig1_engine_benchmark.png"
     fig.savefig(out_png, dpi=300)
@@ -341,12 +383,12 @@ def plot_fig1(d5090: dict, d6000: dict):
     print(f"Saved {out_png}")
 
 
-def main():
+def main() -> None:
     d5090 = merge_gpu_files("rtx5090")
     d6000 = merge_gpu_files("rtx6000d")
-    print_summary(d5090, d6000)
-    write_latex_table(d5090, d6000)
-    plot_fig1(d5090, d6000)
+    kda = load_kda_profiles()
+    write_latex_table(d5090, d6000, kda)
+    plot_fig1(d5090, d6000, kda)
 
 
 if __name__ == "__main__":

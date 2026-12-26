@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BAKED_MODEL = ROOT / "baked" / "g1_nablamimic.bin"
+DEFAULT_BAKED_MODEL = ROOT / "baked" / "g1_supermimic.bin"
 DEFAULT_CACHE_DIR = ROOT / "third_party" / "NablaMimic" / "data" / "cache"
 CACHE_TAG = "50hz_3696f8c8"
 

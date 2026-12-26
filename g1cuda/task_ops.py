@@ -20,14 +20,18 @@ import torch
 from .build import BUILD_DIR, build_task_library
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_NABLA_BAKED = ROOT / "baked" / "g1_nablamimic.bin"
+DEFAULT_NABLA_BAKED = ROOT / "baked" / "g1_supermimic.bin"
 
 G1_NB = 30
 G1_NUM_LINKS = 32
 G1_NQ = 36
 G1_NV = 35
 G1_NU = 29
-G1_TAPE_BYTES = 544
+G1_MAX_CONTACTS = 64
+G1_TAPE_BYTES = 576
+G1_FLAG_NONCONV = 1 << 8
+G1_FLAG_FAILED = 1 << 9
+G1_FLAG_CON_OVERFLOW = 1 << 10
 
 BM_NUM_BODIES = 14
 BM_ANCHOR_K = 7
@@ -77,6 +81,8 @@ class _G1SimConfig(ctypes.Structure):
         ("solver_tol", ctypes.c_float),
         ("floor_friction", ctypes.c_float),
         ("_pad1", ctypes.c_float),
+        ("model", ctypes.c_void_p),
+        ("stats_counters", ctypes.c_void_p),
     ]
 
 
@@ -93,8 +99,14 @@ class _G1AdjConfig(ctypes.Structure):
         ("floor_friction", ctypes.c_float),
         ("enable_gravity", ctypes.c_int32),
         ("_pad0", ctypes.c_int32),
-        ("_pad1", ctypes.c_int32),
+        ("allow_nonconv", ctypes.c_int32),
+        ("model", ctypes.c_void_p),
+        ("adj_failed_out", ctypes.c_void_p),
     ]
+
+
+assert ctypes.sizeof(_G1SimConfig) == 64
+assert ctypes.sizeof(_G1AdjConfig) == 64
 
 
 class _BMTaskConsts(ctypes.Structure):
@@ -118,7 +130,18 @@ class _BMTaskCfg(ctypes.Structure):
         ("tp_dtilt0", ctypes.c_float),
         ("residual_action", ctypes.c_int32),
         ("action_rate_setpoint", ctypes.c_int32),
+        ("w_action_rate", ctypes.c_float),
+        ("w_action_acc", ctypes.c_float),
+        ("anchor_pelvis", ctypes.c_int32),
+        ("_pad1", ctypes.c_int32),
+        ("prev2_action", ctypes.c_void_p),
+        ("gprev2_action", ctypes.c_void_p),
+        ("model", ctypes.c_void_p),
+        ("bm", ctypes.c_void_p),
     ]
+
+
+assert ctypes.sizeof(_BMTaskCfg) == 80
 
 
 class _StepPackMuxArgs(ctypes.Structure):
@@ -197,6 +220,59 @@ class _StepPackMuxArgs(ctypes.Structure):
         ("bones_ref", ctypes.c_void_p),
         ("bones_is_fp16", ctypes.c_int32),
         ("obs_noise_start_env", ctypes.c_int32),
+        # K2.4 additive optional fields (default 0/nullptr -> 100% backward compatible!)
+        ("goal_offsets_i32", ctypes.c_void_p),
+        ("ref_q_post", ctypes.c_void_p),
+        ("out_risk", ctypes.c_void_p),
+        ("risk_z_dead", ctypes.c_float),
+        ("risk_inv_z_span", ctypes.c_float),
+        ("risk_g_dead", ctypes.c_float),
+        ("risk_inv_g_span", ctypes.c_float),
+        ("bm", ctypes.c_void_p),
+    ]
+
+
+class _ExamStepArgs(ctypes.Structure):
+    _fields_ = [
+        ("num_worlds", ctypes.c_int32),
+        ("obs_hist", ctypes.c_int32),
+        ("aobs_dim", ctypes.c_int32),
+        ("goal_dim", ctypes.c_int32),
+        ("anc_stride", ctypes.c_int32),
+        ("aobs_is_bf16", ctypes.c_int32),
+        ("eval_body", ctypes.c_int32),
+        ("inv_z_term", ctypes.c_float),
+        ("inv_g_term", ctypes.c_float),
+        ("inv_body_term", ctypes.c_float),
+        ("q_n", ctypes.c_void_p),
+        ("v_n", ctypes.c_void_p),
+        ("ws_n", ctypes.c_void_p),
+        ("a_nm", ctypes.c_void_p),
+        ("xpos_32", ctypes.c_void_p),
+        ("prop_n", ctypes.c_void_p),
+        ("anc_n", ctypes.c_void_p),
+        ("goal_n", ctypes.c_void_p),
+        ("ref_qpos", ctypes.c_void_p),
+        ("ref_bpos_14", ctypes.c_void_p),
+        ("bm_link_ids", ctypes.c_void_p),
+        ("f_next", ctypes.c_void_p),
+        ("end_cur", ctypes.c_void_p),
+        ("bin_idx", ctypes.c_void_p),
+        ("q_cur", ctypes.c_void_p),
+        ("v_cur", ctypes.c_void_p),
+        ("ws_cur", ctypes.c_void_p),
+        ("pa_cur", ctypes.c_void_p),
+        ("f_cur", ctypes.c_void_p),
+        ("aobs_buf", ctypes.c_void_p),
+        ("speak", ctypes.c_void_p),
+        ("sdanger", ctypes.c_void_p),
+        ("sbody", ctypes.c_void_p),
+        ("spf", ctypes.c_void_p),
+        ("sff", ctypes.c_void_p),
+        ("done", ctypes.c_void_p),
+        ("active", ctypes.c_void_p),
+        ("bin_peak", ctypes.c_void_p),
+        ("out_body_err", ctypes.c_void_p),
     ]
 
 
@@ -236,6 +312,8 @@ class _BwdCtrlRmsArgs(ctypes.Structure):
         ("row_fin_all", ctypes.c_void_p),
         ("row_fin_phys", ctypes.c_void_p),
         ("accum", ctypes.c_void_p),
+        ("bm", ctypes.c_void_p),
+        ("adj_failed", ctypes.c_void_p),
     ]
 
 
@@ -295,7 +373,6 @@ class _G1CudaModelHeader(ctypes.Structure):
 
 
 _TASK_LIB_CACHE: dict[str, ctypes.CDLL] = {}
-_UPLOADED_MODELS: set[tuple[int, str, str]] = set()
 
 
 def _ptr(t: torch.Tensor | None) -> ctypes.c_void_p:
@@ -320,12 +397,25 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
         return _TASK_LIB_CACHE[key]
 
     lib = ctypes.CDLL(key)
-    vp, i32, u32, f32, sz = ctypes.c_void_p, ctypes.c_int32, ctypes.c_uint32, ctypes.c_float, ctypes.c_size_t
+    vp, i32, u32, u64, f32, sz = (
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+        ctypes.c_uint64,
+        ctypes.c_float,
+        ctypes.c_size_t,
+    )
 
-    lib.g1_upload_model.argtypes = [vp, vp]
-    lib.g1_upload_model.restype = i32
-    lib.g1_upload_bm_consts.argtypes = [ctypes.POINTER(_BMTaskConsts), vp]
-    lib.g1_upload_bm_consts.restype = i32
+    lib.g1_engine_create.argtypes = [vp, ctypes.POINTER(_BMTaskConsts), i32]
+    lib.g1_engine_create.restype = vp
+    lib.g1_engine_destroy.argtypes = [vp]
+    lib.g1_engine_destroy.restype = None
+    lib.g1_engine_model_ptr.argtypes = [vp]
+    lib.g1_engine_model_ptr.restype = vp
+    lib.g1_engine_bm_ptr.argtypes = [vp]
+    lib.g1_engine_bm_ptr.restype = vp
+    lib.g1_engine_model_hash.argtypes = [vp]
+    lib.g1_engine_model_hash.restype = u64
 
     lib.g1_fwd_smem_bytes.argtypes = []
     lib.g1_fwd_smem_bytes.restype = sz
@@ -336,9 +426,9 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     lib.g1_median_clip_scratch_bytes.argtypes = [i32]
     lib.g1_median_clip_scratch_bytes.restype = sz
 
-    lib.g1_launch_kin_fwd.argtypes = [i32, vp, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_kin_fwd.argtypes = [vp, i32, vp, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_kin_fwd.restype = i32
-    lib.g1_launch_kin_vjp.argtypes = [i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_kin_vjp.argtypes = [vp, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_kin_vjp.restype = i32
 
     lib.g1_launch_step_kin_fwd.argtypes = [
@@ -383,9 +473,9 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     lib.g1_launch_median_clip_rows.argtypes = [i32, i32, f32, i32, vp, vp, vp, i32, vp]
     lib.g1_launch_median_clip_rows.restype = i32
 
-    lib.g1_launch_ctrl_of_fwd.argtypes = [i32, i32, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_ctrl_of_fwd.argtypes = [vp, i32, i32, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_ctrl_of_fwd.restype = i32
-    lib.g1_launch_ctrl_of_vjp.argtypes = [i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_ctrl_of_vjp.argtypes = [vp, i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_ctrl_of_vjp.restype = i32
 
     lib.g1_launch_post_step_reset.argtypes = [
@@ -428,9 +518,9 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     ]
     lib.g1_launch_bm_obs_rew_indexed_vjp.restype = i32
 
-    lib.g1_launch_ctrl_of_indexed_fwd.argtypes = [i32, i32, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_ctrl_of_indexed_fwd.argtypes = [vp, i32, i32, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_ctrl_of_indexed_fwd.restype = i32
-    lib.g1_launch_ctrl_of_indexed_vjp.argtypes = [i32, i32, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_ctrl_of_indexed_vjp.argtypes = [vp, i32, i32, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_ctrl_of_indexed_vjp.restype = i32
 
     lib.g1_launch_gather_goal_ref_bf16.argtypes = [i32, i32, vp, vp, vp, vp, vp, vp]
@@ -515,11 +605,11 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     lib.g1_launch_hist_update_bf16_vjp.restype = i32
 
     lib.g1_launch_action_to_ctrl_fwd.argtypes = [
-        i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp
+        vp, i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp
     ]
     lib.g1_launch_action_to_ctrl_fwd.restype = i32
     lib.g1_launch_action_to_ctrl_vjp.argtypes = [
-        i32, i32, f32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp
+        vp, i32, i32, f32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp
     ]
     lib.g1_launch_action_to_ctrl_vjp.restype = i32
 
@@ -586,9 +676,19 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     ]
     lib.g1_launch_step_kin_bm_indexed_v4_bwd.restype = i32
 
+    lib.g1_launch_step_kin_bm_indexed_v4_bwd_ex.argtypes = [
+        ctypes.POINTER(_G1AdjConfig), ctypes.POINTER(_BMTaskCfg), i32,
+        vp, vp, vp, vp, vp, vp, vp, vp,
+        vp, vp, vp, vp, vp, vp, vp, vp,
+        vp, vp, vp, vp, vp, vp, vp,
+        vp, vp, vp, vp, vp, vp, vp,
+        vp, i32, vp,
+    ]
+    lib.g1_launch_step_kin_bm_indexed_v4_bwd_ex.restype = i32
+
     # --- V5 Deep Step-Level Fused Kernels (SymSAPO & GSAC V6 Roofline) ---
     lib.g1_launch_act_to_ctrl_indexed_fwd.argtypes = [
-        i32, i32, f32, vp, vp, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, f32, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_act_to_ctrl_indexed_fwd.restype = i32
 
@@ -625,7 +725,7 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
 
     # --- Low-VRAM fp16/fp32 BONES-SEED On-the-Fly FK & Goal-Feature Kernels ---
     lib.g1_launch_bones_materialize_ref.argtypes = [
-        i32, i32, i32, i32,
+        vp, vp, i32, i32, i32, i32, i32,
         vp, vp, vp, vp,
         vp, vp, vp, vp, vp, vp, vp, vp, vp,
         vp,
@@ -633,50 +733,50 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     lib.g1_launch_bones_materialize_ref.restype = i32
 
     lib.g1_launch_bones_ctrl_of_indexed_fwd.argtypes = [
-        i32, i32, i32, vp, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, i32, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_ctrl_of_indexed_fwd.restype = i32
 
     lib.g1_launch_bones_ctrl_of_indexed_vjp.argtypes = [
-        i32, i32, i32, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, i32, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_ctrl_of_indexed_vjp.restype = i32
 
     lib.g1_launch_bones_action_to_ctrl_fwd.argtypes = [
-        i32, i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_action_to_ctrl_fwd.restype = i32
 
     lib.g1_launch_bones_action_to_ctrl_vjp.argtypes = [
-        i32, i32, i32, f32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, i32, f32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_action_to_ctrl_vjp.restype = i32
 
     lib.g1_launch_bones_gather_goal_ref_bf16.argtypes = [
-        i32, i32, i32, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, i32, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_gather_goal_ref_bf16.restype = i32
 
     lib.g1_launch_bones_pods_gather_batch_bf16.argtypes = [
-        i32, i32, i32, i32,
+        vp, i32, i32, i32, i32,
         vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_pods_gather_batch_bf16.restype = i32
 
     lib.g1_launch_bones_pack_cobs_norm_bf16_fwd.argtypes = [
-        i32, i32, i32,
+        vp, i32, i32, i32,
         vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_pack_cobs_norm_bf16_fwd.restype = i32
 
     lib.g1_launch_bones_build_critic_xnorm_bf16.argtypes = [
-        i32, i32, i32, i32, i32,
+        vp, i32, i32, i32, i32, i32,
         vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_build_critic_xnorm_bf16.restype = i32
 
     lib.g1_launch_bones_update_cnorm_from_post.argtypes = [
-        i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp,
+        vp, i32, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp,
     ]
     lib.g1_launch_bones_update_cnorm_from_post.restype = i32
 
@@ -690,8 +790,118 @@ def _load_task_lib(so_path: Path) -> ctypes.CDLL:
     ]
     lib.g1_launch_bones_step_kin_bm_v5_fwd.restype = i32
 
+    # --- K2.6 Fused Exam Step Bookkeeping (1-launch, zero .nonzero() syncs, CUDA-Graph safe) ---
+    if hasattr(lib, "g1_launch_exam_step_bookkeeping"):
+        lib.g1_launch_exam_step_bookkeeping.argtypes = [ctypes.POINTER(_ExamStepArgs), vp]
+        lib.g1_launch_exam_step_bookkeeping.restype = i32
+
     _TASK_LIB_CACHE[key] = lib
     return lib
+
+
+def get_task_lib(device: torch.device | str = "cuda:0", so_path: str | Path | None = None) -> ctypes.CDLL:
+    """Resolve and load libg1cuda_task_<arch>.so for standalone CUDA kernel callers."""
+    dev = torch.device(device)
+    return _load_task_lib(_resolve_task_so(dev, so_path))
+
+
+def exam_step_update_cuda(
+    *,
+    q_n: torch.Tensor,
+    v_n: torch.Tensor,
+    a_nm: torch.Tensor,
+    prop_n: torch.Tensor,
+    anc_n: torch.Tensor,
+    ref_qpos: torch.Tensor,
+    f_next: torch.Tensor,
+    end_cur: torch.Tensor,
+    q_cur: torch.Tensor,
+    v_cur: torch.Tensor,
+    pa_cur: torch.Tensor,
+    f_cur: torch.Tensor,
+    aobs_buf: torch.Tensor,
+    speak: torch.Tensor,
+    done: torch.Tensor,
+    obs_hist: int,
+    ws_n: torch.Tensor | None = None,
+    ws_cur: torch.Tensor | None = None,
+    xpos_32: torch.Tensor | None = None,
+    ref_bpos_14: torch.Tensor | None = None,
+    bm_link_ids: torch.Tensor | None = None,
+    goal_n: torch.Tensor | None = None,
+    bin_idx: torch.Tensor | None = None,
+    sdanger: torch.Tensor | None = None,
+    sbody: torch.Tensor | None = None,
+    spf: torch.Tensor | None = None,
+    sff: torch.Tensor | None = None,
+    active: torch.Tensor | None = None,
+    bin_peak: torch.Tensor | None = None,
+    out_body_err: torch.Tensor | None = None,
+    eval_body: bool = True,
+    z_term: float = 0.25,
+    g_term: float = 0.80,
+    body_term: float = 0.25,
+) -> None:
+    """Fused 1-launch CUDA exam step bookkeeping (anchored 14-body RMS, peak/danger/fail_frame,
+    bin_peak atomicMax, termination/done, NaN state sanitize, in-place hist shift & aobs_buf pack).
+    Zero PyTorch glue ops, zero .nonzero() syncs, 100% CUDA-Graph safe!"""
+    W = int(q_n.shape[0])
+    if W <= 0:
+        return
+    dev = q_n.device
+    lib = get_task_lib(dev)
+    aobs_is_bf16 = 1 if aobs_buf.dtype == torch.bfloat16 else 0
+    if not aobs_is_bf16 and aobs_buf.dtype != torch.float32:
+        raise TypeError(f"aobs_buf must be bfloat16 or float32, got {aobs_buf.dtype}")
+    goal_dim = int(goal_n.shape[1]) if goal_n is not None else 0
+    anc_stride = int(anc_n.shape[1])
+    done_u8 = done.view(torch.uint8)
+    act_u8 = active.view(torch.uint8) if active is not None else None
+    args = _ExamStepArgs(
+        num_worlds=W,
+        obs_hist=int(obs_hist),
+        aobs_dim=int(aobs_buf.shape[1]),
+        goal_dim=goal_dim,
+        anc_stride=anc_stride,
+        aobs_is_bf16=aobs_is_bf16,
+        eval_body=1 if (eval_body and xpos_32 is not None and ref_bpos_14 is not None and bm_link_ids is not None) else 0,
+        inv_z_term=1.0 / float(z_term),
+        inv_g_term=1.0 / float(g_term),
+        inv_body_term=1.0 / float(body_term),
+        q_n=_ptr(q_n),
+        v_n=_ptr(v_n),
+        ws_n=_ptr(ws_n),
+        a_nm=_ptr(a_nm),
+        xpos_32=_ptr(xpos_32),
+        prop_n=_ptr(prop_n),
+        anc_n=_ptr(anc_n),
+        goal_n=_ptr(goal_n),
+        ref_qpos=_ptr(ref_qpos),
+        ref_bpos_14=_ptr(ref_bpos_14),
+        bm_link_ids=_ptr(bm_link_ids),
+        f_next=_ptr(f_next),
+        end_cur=_ptr(end_cur),
+        bin_idx=_ptr(bin_idx),
+        q_cur=_ptr(q_cur),
+        v_cur=_ptr(v_cur),
+        ws_cur=_ptr(ws_cur),
+        pa_cur=_ptr(pa_cur),
+        f_cur=_ptr(f_cur),
+        aobs_buf=_ptr(aobs_buf),
+        speak=_ptr(speak),
+        sdanger=_ptr(sdanger),
+        sbody=_ptr(sbody),
+        spf=_ptr(spf),
+        sff=_ptr(sff),
+        done=_ptr(done_u8),
+        active=_ptr(act_u8),
+        bin_peak=_ptr(bin_peak),
+        out_body_err=_ptr(out_body_err),
+    )
+    st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
+    rc = lib.g1_launch_exam_step_bookkeeping(ctypes.byref(args), st)
+    if rc != 0:
+        raise RuntimeError(f"g1_launch_exam_step_bookkeeping failed (CUDA error {rc})")
 
 
 def _extract_robot_vectors_from_baked(raw: bytes) -> dict[str, np.ndarray]:
@@ -726,6 +936,182 @@ def _as_u8_mask(x: torch.Tensor | None) -> torch.Tensor | None:
     if x.dtype == torch.uint8 or x.dtype == torch.bool:
         return x.contiguous()
     return (x != 0).to(torch.uint8).contiguous()
+
+
+class _EngineBoundLib:
+    """Zero-global per-instance C-ABI wrapper bound to a G1TaskEngine's device handles.
+
+    Automatically injects per-instance `d_model`, `d_bm`, `adj_failed`, and `use_link_origin_vel`
+    for legacy positional callers (e.g. `gsac/*`, `scripts/*`) while transparently passing through
+    full explicit-arity calls. Zero allocations, 100% CUDA-Graph safe!
+    """
+
+    _PREPEND_MODEL = frozenset({"g1_launch_kin_fwd", "g1_launch_kin_vjp"})
+    _PREPEND_BM = frozenset(
+        {
+            "g1_launch_ctrl_of_fwd",
+            "g1_launch_ctrl_of_vjp",
+            "g1_launch_ctrl_of_indexed_fwd",
+            "g1_launch_ctrl_of_indexed_vjp",
+            "g1_launch_action_to_ctrl_fwd",
+            "g1_launch_action_to_ctrl_vjp",
+            "g1_launch_act_to_ctrl_indexed_fwd",
+            "g1_launch_bones_ctrl_of_indexed_fwd",
+            "g1_launch_bones_ctrl_of_indexed_vjp",
+            "g1_launch_bones_action_to_ctrl_fwd",
+            "g1_launch_bones_action_to_ctrl_vjp",
+            "g1_launch_bones_gather_goal_ref_bf16",
+            "g1_launch_bones_pods_gather_batch_bf16",
+            "g1_launch_bones_pack_cobs_norm_bf16_fwd",
+            "g1_launch_bones_build_critic_xnorm_bf16",
+            "g1_launch_bones_update_cnorm_from_post",
+        }
+    )
+    _SIM_CFG_0 = frozenset({"g1_launch_step_kin_fwd"})
+    _ADJ_CFG_0 = frozenset({"g1_launch_step_kin_bwd"})
+    _TASK_CFG_0 = frozenset(
+        {
+            "g1_launch_bm_obs_rew_fwd",
+            "g1_launch_bm_obs_rew_vjp",
+            "g1_launch_bm_obs_rew_indexed_fwd",
+            "g1_launch_bm_obs_rew_indexed_vjp",
+            "g1_launch_kin_bm_obs_rew_indexed_v4_fwd",
+        }
+    )
+    _SIM_TASK_01 = frozenset(
+        {
+            "g1_launch_step_kin_bm_indexed_fwd",
+            "g1_launch_step_kin_bm_indexed_v4_fwd",
+            "g1_launch_step_kin_bm_indexed_v5_fwd",
+            "g1_launch_bones_step_kin_bm_v5_fwd",
+        }
+    )
+    _ADJ_TASK_01 = frozenset(
+        {
+            "g1_launch_step_kin_bm_indexed_bwd",
+            "g1_launch_step_kin_bm_indexed_v4_bwd",
+            "g1_launch_step_kin_bm_indexed_v4_bwd_ex",
+        }
+    )
+
+    def __init__(self, raw_lib: ctypes.CDLL, engine: "G1TaskEngine"):
+        self._raw = raw_lib
+        self._engine = engine
+        self._cache: dict[str, Any] = {}
+
+    @staticmethod
+    def _deref(arg: Any) -> Any:
+        return arg._obj if hasattr(arg, "_obj") else arg
+
+    def _fill_sim_cfg(self, arg: Any) -> None:
+        obj = self._deref(arg)
+        if not obj.model:
+            obj.model = ctypes.c_void_p(self._engine._d_model_ptr)
+        if not obj.stats_counters and self._engine._stats_counters is not None:
+            obj.stats_counters = _ptr(self._engine._stats_counters)
+
+    def _fill_adj_cfg(self, arg: Any) -> None:
+        obj = self._deref(arg)
+        if not obj.model:
+            obj.model = ctypes.c_void_p(self._engine._d_model_ptr)
+        if not obj.adj_failed_out:
+            obj.adj_failed_out = ctypes.c_void_p(self._engine._get_adj_failed_ptr(int(obj.num_worlds)))
+
+    def _fill_task_cfg(self, arg: Any) -> None:
+        obj = self._deref(arg)
+        if not obj.model:
+            obj.model = ctypes.c_void_p(self._engine._d_model_ptr)
+        if not obj.bm:
+            obj.bm = ctypes.c_void_p(self._engine._d_bm_ptr)
+
+    def __getattr__(self, name: str) -> Any:
+        cached = self._cache.get(name)
+        if cached is not None:
+            return cached
+        fn = getattr(self._raw, name)
+        eng = self._engine
+
+        if name == "g1_launch_pack_post_and_mux_v5":
+            def _wrap_pack(pargs_ref, st):
+                obj = self._deref(pargs_ref)
+                if not obj.bm:
+                    obj.bm = ctypes.c_void_p(eng._d_bm_ptr)
+                return fn(pargs_ref, st)
+            wrapped = _wrap_pack
+        elif name == "g1_launch_bwd_ctrl_rms_v5":
+            def _wrap_bwd_rms(bargs_ref, st):
+                obj = self._deref(bargs_ref)
+                if not obj.bm:
+                    obj.bm = ctypes.c_void_p(eng._d_bm_ptr)
+                if not obj.adj_failed:
+                    obj.adj_failed = ctypes.c_void_p(eng._get_adj_failed_ptr(int(obj.num_worlds)))
+                return fn(bargs_ref, st)
+            wrapped = _wrap_bwd_rms
+        elif name == "g1_launch_bones_materialize_ref":
+            def _wrap_mat(*args):
+                n = len(args)
+                if n == 18:
+                    return fn(
+                        ctypes.c_void_p(eng._d_model_ptr),
+                        ctypes.c_void_p(eng._d_bm_ptr),
+                        args[0], args[1], args[2], args[3],
+                        int(eng.anchor_pelvis),
+                        *args[4:],
+                    )
+                if n == 19:
+                    return fn(
+                        ctypes.c_void_p(eng._d_model_ptr),
+                        ctypes.c_void_p(eng._d_bm_ptr),
+                        *args,
+                    )
+                return fn(*args)
+            wrapped = _wrap_mat
+        elif name in self._PREPEND_MODEL:
+            full_arity = len(fn.argtypes)
+            def _wrap_model(*args):
+                if len(args) == full_arity - 1:
+                    return fn(ctypes.c_void_p(eng._d_model_ptr), *args)
+                return fn(*args)
+            wrapped = _wrap_model
+        elif name in self._PREPEND_BM:
+            full_arity = len(fn.argtypes)
+            def _wrap_bm(*args):
+                if len(args) == full_arity - 1:
+                    return fn(ctypes.c_void_p(eng._d_bm_ptr), *args)
+                return fn(*args)
+            wrapped = _wrap_bm
+        elif name in self._SIM_CFG_0:
+            def _wrap_s0(*args):
+                self._fill_sim_cfg(args[0])
+                return fn(*args)
+            wrapped = _wrap_s0
+        elif name in self._ADJ_CFG_0:
+            def _wrap_a0(*args):
+                self._fill_adj_cfg(args[0])
+                return fn(*args)
+            wrapped = _wrap_a0
+        elif name in self._TASK_CFG_0:
+            def _wrap_t0(*args):
+                self._fill_task_cfg(args[0])
+                return fn(*args)
+            wrapped = _wrap_t0
+        elif name in self._SIM_TASK_01:
+            def _wrap_st01(*args):
+                self._fill_sim_cfg(args[0])
+                self._fill_task_cfg(args[1])
+                return fn(*args)
+            wrapped = _wrap_st01
+        elif name in self._ADJ_TASK_01:
+            def _wrap_at01(*args):
+                self._fill_adj_cfg(args[0])
+                self._fill_task_cfg(args[1])
+                return fn(*args)
+            wrapped = _wrap_at01
+        else:
+            wrapped = fn
+
+        self._cache[name] = wrapped
+        return wrapped
 
 
 # ============================================================================
@@ -788,6 +1174,7 @@ class _StepKinDiffFn(torch.autograd.Function):
             ctx.save_for_backward(q_out, v_out, u_c, fr_c, cm_c)
             ctx.tape = tape
             ctx.engine = engine
+            ctx.adj_snap = engine._snapshot_adj_params()
         return q_out, v_out, ws_out, xpos, xquat, cvel
 
     @staticmethod
@@ -814,15 +1201,16 @@ class _StepKinDiffFn(torch.autograd.Function):
         gv_in = torch.empty((W, G1_NV), dtype=torch.float32, device=dev)
         gctrl = torch.empty((W, G1_NU), dtype=torch.float32, device=dev)
 
-        acfg = engine._make_adj_cfg(W)
+        adj_failed_ptr = engine._get_adj_failed_ptr(W)
+        acfg = engine._make_adj_cfg_from_snap(W, ctx.adj_snap, adj_failed_ptr=adj_failed_ptr)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_step_kin_bwd(
+        rc = engine._raw_lib.g1_launch_step_kin_bwd(
             ctypes.byref(acfg),
             _ptr(tape), _ptr(q_out), _ptr(v_out), _ptr(u_c), _ptr(fr_c), _ptr(cm_c),
             _ptr(gq_o), _ptr(gv_o), _ptr(gx), _ptr(gq), _ptr(gv), _ptr(gc),
             run_kin, _ptr(gq_tot), _ptr(gv_tot),
-            _ptr(gq_in), _ptr(gv_in), _ptr(gctrl), ctypes.c_void_p(0),
-            int(engine.adj_wpb),
+            _ptr(gq_in), _ptr(gv_in), _ptr(gctrl), ctypes.c_void_p(adj_failed_ptr),
+            int(ctx.adj_snap["adj_wpb"]),
             st,
         )
         if rc != 0:
@@ -852,8 +1240,10 @@ class _KinDiffFn(torch.autograd.Function):
         xquat = torch.empty((W, G1_NUM_LINKS, 4), dtype=torch.float32, device=dev)
         cvel = torch.empty((W, G1_NUM_LINKS, 6), dtype=torch.float32, device=dev)
         scom = engine._get_scom_scratch(W, dev)
+        d_model_ptr = int(engine._d_model_ptr)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_kin_fwd(
+        rc = engine._raw_lib.g1_launch_kin_fwd(
+            ctypes.c_void_p(d_model_ptr),
             W, _ptr(q_c), _ptr(v_c), _ptr(cm_c),
             _ptr(xpos), _ptr(xquat), _ptr(cvel), _ptr(scom), st,
         )
@@ -862,6 +1252,7 @@ class _KinDiffFn(torch.autograd.Function):
         if ctx.needs_input_grad[0] or ctx.needs_input_grad[1]:
             ctx.save_for_backward(q_c, v_c, cm_c)
             ctx.engine = engine
+            ctx.d_model_ptr = d_model_ptr
         return xpos, xquat, cvel
 
     @staticmethod
@@ -877,7 +1268,8 @@ class _KinDiffFn(torch.autograd.Function):
         gq_out = torch.zeros((W, G1_NQ), dtype=torch.float32, device=dev)
         gv_out = torch.zeros((W, G1_NV), dtype=torch.float32, device=dev)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_kin_vjp(
+        rc = engine._raw_lib.g1_launch_kin_vjp(
+            ctypes.c_void_p(ctx.d_model_ptr),
             W, _ptr(q_c), _ptr(v_c), _ptr(cm_c),
             _ptr(gx), _ptr(gq), _ptr(gv), _ptr(gc), _ptr(gq_out), _ptr(gv_out), st,
         )
@@ -913,6 +1305,7 @@ class _BMObsRewDiffFn(torch.autograd.Function):
         is_fresh: torch.Tensor | None,
         engine: "G1TaskEngine",
         return_terms: bool,
+        prev2_action: torch.Tensor | None,
     ):
         q_c = q_next.contiguous()
         v_c = v_next.contiguous()
@@ -921,6 +1314,7 @@ class _BMObsRewDiffFn(torch.autograd.Function):
         cv_c = cvel.contiguous()
         a_c = action.contiguous()
         pa_c = prev_action.contiguous()
+        pa2_c = None if prev2_action is None else prev2_action.contiguous()
         eb_c = None if enc_bias is None else enc_bias.contiguous()
         rqc_c = ref_qpos_cur.contiguous()
         rqp_c = ref_qpos_prev.contiguous()
@@ -941,7 +1335,7 @@ class _BMObsRewDiffFn(torch.autograd.Function):
         out_rerr = torch.empty((W, BM_ROOT_ERR_DIM), dtype=torch.float32, device=dev)
         out_terms = torch.empty((W, len(BM_TERM_NAMES)), dtype=torch.float32, device=dev) if return_terms else None
 
-        tcfg = engine._make_task_cfg()
+        tcfg = engine._make_task_cfg(prev2_action=pa2_c)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         rc = engine._lib.g1_launch_bm_obs_rew_fwd(
             ctypes.byref(tcfg), W,
@@ -962,13 +1356,14 @@ class _BMObsRewDiffFn(torch.autograd.Function):
         else:
             ctx.mark_non_differentiable(out_term)
 
-        need_grad = any(ctx.needs_input_grad[i] for i in range(7))
+        need_grad = any(ctx.needs_input_grad[i] for i in range(7)) or ctx.needs_input_grad[18]
         if need_grad:
             ctx.save_for_backward(
-                q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c,
+                q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c, pa2_c,
                 rqc_c, rqp_c, rqb_c, rbp_c, rbq_c, rbl_c, rba_c, fr_u8,
             )
             ctx.engine = engine
+            ctx.task_snap = engine._snapshot_task_params()
 
         if return_terms:
             return out_rew, out_tp, out_term, out_prop, out_anc, out_rerr, out_terms
@@ -978,7 +1373,7 @@ class _BMObsRewDiffFn(torch.autograd.Function):
     def backward(ctx, *grads):
         g_rew, g_tp, _g_term, g_prop, g_anc, g_rerr = grads[:6]
         (
-            q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c,
+            q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c, pa2_c,
             rqc_c, rqp_c, rqb_c, rbp_c, rbq_c, rbl_c, rba_c, fr_u8,
         ) = ctx.saved_tensors
         engine: G1TaskEngine = ctx.engine
@@ -998,10 +1393,11 @@ class _BMObsRewDiffFn(torch.autograd.Function):
         gcv = torch.empty((W, G1_NUM_LINKS, 6), dtype=torch.float32, device=dev) if ctx.needs_input_grad[4] else None
         gact = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[5] else None
         gpact = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[6] else None
+        gp2act = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if (pa2_c is not None and ctx.needs_input_grad[18]) else None
 
-        tcfg = engine._make_task_cfg()
+        tcfg = engine._make_task_cfg_from_snap(ctx.task_snap, prev2_action=pa2_c, gprev2_action=gp2act)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_bm_obs_rew_vjp(
+        rc = engine._raw_lib.g1_launch_bm_obs_rew_vjp(
             ctypes.byref(tcfg), W,
             _ptr(q_c), _ptr(v_c), _ptr(xp_c), _ptr(xq_c), _ptr(cv_c),
             _ptr(a_c), _ptr(pa_c),
@@ -1017,7 +1413,7 @@ class _BMObsRewDiffFn(torch.autograd.Function):
 
         return (
             gq, gv, gxp, gxq, gcv, gact, gpact,
-            None, None, None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None, None, gp2act,
         )
 
 
@@ -1079,8 +1475,10 @@ class _CtrlOfFn(torch.autograd.Function):
         W = a_c.shape[0]
         base_is_batched = 1 if b_c.ndim == 2 else 0
         out_ctrl = torch.empty_like(a_c)
+        d_bm_ptr = int(engine._d_bm_ptr)
         st = ctypes.c_void_p(torch.cuda.current_stream(a_c.device).cuda_stream)
-        rc = engine._lib.g1_launch_ctrl_of_fwd(
+        rc = engine._raw_lib.g1_launch_ctrl_of_fwd(
+            ctypes.c_void_p(d_bm_ptr),
             W, base_is_batched, _ptr(a_c), _ptr(b_c), _ptr(sc_c), _ptr(lo_c), _ptr(hi_c), _ptr(out_ctrl), st
         )
         if rc != 0:
@@ -1089,6 +1487,7 @@ class _CtrlOfFn(torch.autograd.Function):
             ctx.save_for_backward(a_c, b_c, sc_c, lo_c, hi_c)
             ctx.base_is_batched = base_is_batched
             ctx.engine = engine
+            ctx.d_bm_ptr = d_bm_ptr
         return out_ctrl
 
     @staticmethod
@@ -1100,7 +1499,8 @@ class _CtrlOfFn(torch.autograd.Function):
         ga = torch.empty_like(a_c) if ctx.needs_input_grad[0] else None
         gb = torch.empty_like(b_c) if (ctx.needs_input_grad[1] and ctx.base_is_batched) else None
         st = ctypes.c_void_p(torch.cuda.current_stream(a_c.device).cuda_stream)
-        rc = engine._lib.g1_launch_ctrl_of_vjp(
+        rc = engine._raw_lib.g1_launch_ctrl_of_vjp(
+            ctypes.c_void_p(ctx.d_bm_ptr),
             W, ctx.base_is_batched,
             _ptr(a_c), _ptr(b_c), _ptr(sc_c), _ptr(lo_c), _ptr(hi_c),
             _ptr(gc_c), _ptr(ga), _ptr(gb), st,
@@ -1181,6 +1581,7 @@ class _BMObsRewIndexedDiffFn(torch.autograd.Function):
         terms_sum_out: torch.Tensor | None,
         engine: "G1TaskEngine",
         with_term_penalty: bool,
+        prev2_action: torch.Tensor | None,
     ):
         q_c = q_next.contiguous()
         v_c = v_next.contiguous()
@@ -1189,6 +1590,7 @@ class _BMObsRewIndexedDiffFn(torch.autograd.Function):
         cv_c = cvel.contiguous()
         a_c = action.contiguous()
         pa_c = prev_action.contiguous()
+        pa2_c = None if prev2_action is None else prev2_action.contiguous()
         eb_c = None if enc_bias is None else enc_bias.contiguous()
         rc_i32 = ref_idx_cur if ref_idx_cur.dtype == torch.int32 else ref_idx_cur.to(torch.int32)
         rp_i32 = ref_idx_prev if ref_idx_prev.dtype == torch.int32 else ref_idx_prev.to(torch.int32)
@@ -1205,7 +1607,7 @@ class _BMObsRewIndexedDiffFn(torch.autograd.Function):
         out_anc = torch.empty((W, BM_ANCHOR_DIM), dtype=torch.float32, device=dev)
         out_rerr = torch.empty((W, BM_ROOT_ERR_DIM), dtype=torch.float32, device=dev)
 
-        tcfg = engine._make_task_cfg()
+        tcfg = engine._make_task_cfg(prev2_action=pa2_c)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         rc = engine._lib.g1_launch_bm_obs_rew_indexed_fwd(
             ctypes.byref(tcfg), W,
@@ -1224,21 +1626,22 @@ class _BMObsRewIndexedDiffFn(torch.autograd.Function):
 
         rew_total = out_rew + out_tp if with_term_penalty else out_rew
         ctx.mark_non_differentiable(out_term)
-        need_grad = any(ctx.needs_input_grad[i] for i in range(7))
+        need_grad = any(ctx.needs_input_grad[i] for i in range(7)) or ctx.needs_input_grad[19]
         if need_grad:
             ctx.save_for_backward(
-                q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c,
+                q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c, pa2_c,
                 ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
                 ref_body_lin_table, ref_body_ang_table, rc_i32, rp_i32, fr_u8,
             )
             ctx.engine = engine
             ctx.with_term_penalty = bool(with_term_penalty)
+            ctx.task_snap = engine._snapshot_task_params()
         return rew_total, out_term, out_prop, out_anc, out_rerr
 
     @staticmethod
     def backward(ctx, g_rew_tot, _g_term, g_prop, g_anc, g_rerr):
         (
-            q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c,
+            q_c, v_c, xp_c, xq_c, cv_c, a_c, pa_c, pa2_c,
             rqt, rbpt, rbqt, rblt, rbat, rc_i32, rp_i32, fr_u8,
         ) = ctx.saved_tensors
         engine: G1TaskEngine = ctx.engine
@@ -1258,10 +1661,11 @@ class _BMObsRewIndexedDiffFn(torch.autograd.Function):
         gcv = torch.empty((W, G1_NUM_LINKS, 6), dtype=torch.float32, device=dev) if ctx.needs_input_grad[4] else None
         gact = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[5] else None
         gpact = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[6] else None
+        gp2act = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if (pa2_c is not None and ctx.needs_input_grad[19]) else None
 
-        tcfg = engine._make_task_cfg()
+        tcfg = engine._make_task_cfg_from_snap(ctx.task_snap, prev2_action=pa2_c, gprev2_action=gp2act)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_bm_obs_rew_indexed_vjp(
+        rc = engine._raw_lib.g1_launch_bm_obs_rew_indexed_vjp(
             ctypes.byref(tcfg), W,
             _ptr(q_c), _ptr(v_c), _ptr(xp_c), _ptr(xq_c), _ptr(cv_c),
             _ptr(a_c), _ptr(pa_c),
@@ -1275,7 +1679,7 @@ class _BMObsRewIndexedDiffFn(torch.autograd.Function):
             raise RuntimeError(f"g1_launch_bm_obs_rew_indexed_vjp failed (CUDA error {rc})")
         return (
             gq, gv, gxp, gxq, gcv, gact, gpact,
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None, None, None, gp2act,
         )
 
 
@@ -1295,16 +1699,20 @@ class _CtrlOfIndexedFn(torch.autograd.Function):
         dev = a_c.device
         out_ctrl = torch.empty_like(a_c)
         out_f_next = torch.empty((W,), dtype=torch.int32, device=dev)
+        d_bm_ptr = int(engine._d_bm_ptr)
+        res_act = int(engine.residual_action)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         if ref_qpos.shape[-1] == 71:
             is_fp16 = 1 if ref_qpos.dtype == torch.float16 else 0
-            rc = engine._lib.g1_launch_bones_ctrl_of_indexed_fwd(
-                W, int(engine.residual_action), is_fp16, _ptr(a_c), _ptr(fc_c),
+            rc = engine._raw_lib.g1_launch_bones_ctrl_of_indexed_fwd(
+                ctypes.c_void_p(d_bm_ptr),
+                W, res_act, is_fp16, _ptr(a_c), _ptr(fc_c),
                 _ptr(ref_last_i32), _ptr(ref_qpos), _ptr(out_ctrl), _ptr(out_f_next), st,
             )
         else:
-            rc = engine._lib.g1_launch_ctrl_of_indexed_fwd(
-                W, int(engine.residual_action), _ptr(a_c), _ptr(fc_c),
+            rc = engine._raw_lib.g1_launch_ctrl_of_indexed_fwd(
+                ctypes.c_void_p(d_bm_ptr),
+                W, res_act, _ptr(a_c), _ptr(fc_c),
                 _ptr(ref_last_i32), _ptr(ref_qpos), _ptr(out_ctrl), _ptr(out_f_next), st,
             )
         if rc != 0:
@@ -1313,6 +1721,8 @@ class _CtrlOfIndexedFn(torch.autograd.Function):
         if ctx.needs_input_grad[0]:
             ctx.save_for_backward(a_c, out_f_next, ref_qpos)
             ctx.engine = engine
+            ctx.d_bm_ptr = d_bm_ptr
+            ctx.residual_action = res_act
         return out_ctrl, out_f_next
 
     @staticmethod
@@ -1325,13 +1735,15 @@ class _CtrlOfIndexedFn(torch.autograd.Function):
         st = ctypes.c_void_p(torch.cuda.current_stream(a_c.device).cuda_stream)
         if ref_qpos.shape[-1] == 71:
             is_fp16 = 1 if ref_qpos.dtype == torch.float16 else 0
-            rc = engine._lib.g1_launch_bones_ctrl_of_indexed_vjp(
-                W, int(engine.residual_action), is_fp16, _ptr(a_c), _ptr(f_next), _ptr(ref_qpos),
+            rc = engine._raw_lib.g1_launch_bones_ctrl_of_indexed_vjp(
+                ctypes.c_void_p(ctx.d_bm_ptr),
+                W, ctx.residual_action, is_fp16, _ptr(a_c), _ptr(f_next), _ptr(ref_qpos),
                 _ptr(gc_c), _ptr(ga), st,
             )
         else:
-            rc = engine._lib.g1_launch_ctrl_of_indexed_vjp(
-                W, int(engine.residual_action), _ptr(a_c), _ptr(f_next), _ptr(ref_qpos),
+            rc = engine._raw_lib.g1_launch_ctrl_of_indexed_vjp(
+                ctypes.c_void_p(ctx.d_bm_ptr),
+                W, ctx.residual_action, _ptr(a_c), _ptr(f_next), _ptr(ref_qpos),
                 _ptr(gc_c), _ptr(ga), st,
             )
         if rc != 0:
@@ -1480,11 +1892,13 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
         engine: "G1TaskEngine",
         slot: int,
         with_term_penalty: bool,
+        prev2_action: torch.Tensor | None,
     ):
         ctx.set_materialize_grads(False)
         need_grad = (
             ctx.needs_input_grad[0] or ctx.needs_input_grad[1]
-            or ctx.needs_input_grad[3] or ctx.needs_input_grad[4] or ctx.needs_input_grad[5]
+            or ctx.needs_input_grad[3] or ctx.needs_input_grad[4]
+            or ctx.needs_input_grad[5] or ctx.needs_input_grad[21]
         )
         q_c = q.contiguous()
         v_c = v.contiguous()
@@ -1492,6 +1906,7 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
         u_c = ctrl.contiguous()
         a_c = action.contiguous()
         pa_c = prev_action.contiguous()
+        pa2_c = None if prev2_action is None else prev2_action.contiguous()
         fr_c = None if friction is None else friction.contiguous()
         cm_c = None if com is None else com.contiguous()
         eb_c = None if enc_bias is None else enc_bias.contiguous()
@@ -1512,7 +1927,7 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
 
         tape = engine._get_tape_buf(W, slot, dev) if need_grad else None
         scfg = engine._make_sim_cfg(W, record_tape=need_grad)
-        tcfg = engine._make_task_cfg()
+        tcfg = engine._make_task_cfg(prev2_action=pa2_c)
         clear_ws = 1 if ws_c is None else 0
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         rc = engine._lib.g1_launch_step_kin_bm_indexed_fwd(
@@ -1534,18 +1949,20 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
         if need_grad:
             assert tape is not None
             ctx.save_for_backward(
-                tape, q_out, v_out, u_c, a_c, pa_c, fr_c, cm_c,
+                tape, q_out, v_out, u_c, a_c, pa_c, pa2_c, fr_c, cm_c,
                 ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
                 ref_body_lin_table, ref_body_ang_table, ic_c, ip_c, f_u8,
             )
             ctx.engine = engine
             ctx.with_term_penalty = int(with_term_penalty)
+            ctx.adj_snap = engine._snapshot_adj_params()
+            ctx.task_snap = engine._snapshot_task_params()
         return q_out, v_out, ws_out, out_rew, out_term, out_prop, out_anc, out_rerr
 
     @staticmethod
     def backward(ctx, g_q, g_v, _g_ws, g_r, _g_term, g_prop, g_anc, g_rerr):
         (
-            tape, q_out, v_out, u_c, a_c, pa_c, fr_c, cm_c,
+            tape, q_out, v_out, u_c, a_c, pa_c, pa2_c, fr_c, cm_c,
             rqt, rbpt, rbqt, rblt, rbat, ic_c, ip_c, f_u8,
         ) = ctx.saved_tensors
         engine: G1TaskEngine = ctx.engine
@@ -1558,11 +1975,13 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
         gctrl = torch.empty((W, G1_NU), dtype=torch.float32, device=dev)
         ga = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[4] else None
         gpa = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[5] else None
+        gpa2 = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if (pa2_c is not None and ctx.needs_input_grad[21]) else None
 
-        acfg = engine._make_adj_cfg(W)
-        tcfg = engine._make_task_cfg()
+        adj_failed_ptr = engine._get_adj_failed_ptr(W)
+        acfg = engine._make_adj_cfg_from_snap(W, ctx.adj_snap, adj_failed_ptr=adj_failed_ptr)
+        tcfg = engine._make_task_cfg_from_snap(ctx.task_snap, prev2_action=pa2_c, gprev2_action=gpa2)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_step_kin_bm_indexed_bwd(
+        rc = engine._raw_lib.g1_launch_step_kin_bm_indexed_bwd(
             ctypes.byref(acfg), ctypes.byref(tcfg), int(ctx.with_term_penalty),
             _ptr(tape), _ptr(q_out), _ptr(v_out), _ptr(u_c), _ptr(a_c), _ptr(pa_c),
             _ptr(fr_c), _ptr(cm_c),
@@ -1576,7 +1995,7 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
             _ptr(None if g_rerr is None else g_rerr.contiguous()),
             _ptr(gq_tot), _ptr(gv_tot),
             _ptr(gq_in), _ptr(gv_in), _ptr(gctrl), _ptr(ga), _ptr(gpa),
-            int(engine.adj_wpb), st,
+            int(ctx.adj_snap["adj_wpb"]), st,
         )
         if rc != 0:
             raise RuntimeError(f"g1_launch_step_kin_bm_indexed_bwd failed (CUDA error {rc})")
@@ -1587,7 +2006,7 @@ class _StepKinBMIndexedDiffFn(torch.autograd.Function):
             gctrl if ctx.needs_input_grad[3] else None,
             ga,
             gpa,
-        ) + (None,) * 15
+        ) + (None,) * 15 + (gpa2,)
 
 
 class _RolloutStepSelectFn(torch.autograd.Function):
@@ -1950,17 +2369,21 @@ class _ActionToCtrlFn(torch.autograd.Function):
         out_a_exec = torch.empty((W, G1_NU), dtype=torch.float32, device=dev)
         out_ctrl = torch.empty((W, G1_NU), dtype=torch.float32, device=dev)
         out_f_next = torch.empty((W,), dtype=torch.int32, device=dev)
+        d_bm_ptr = int(engine._d_bm_ptr)
+        res_act = int(engine.residual_action)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         if ref_qpos.shape[-1] == 71:
             is_fp16 = 1 if ref_qpos.dtype == torch.float16 else 0
-            rc = engine._lib.g1_launch_bones_action_to_ctrl_fwd(
-                W, int(engine.residual_action), is_fp16, _ptr(api_c), _ptr(an_c), _ptr(dt_c),
+            rc = engine._raw_lib.g1_launch_bones_action_to_ctrl_fwd(
+                ctypes.c_void_p(d_bm_ptr),
+                W, res_act, is_fp16, _ptr(api_c), _ptr(an_c), _ptr(dt_c),
                 _ptr(fc_c), _ptr(ref_last_i32), _ptr(ref_qpos),
                 _ptr(out_api_buf), _ptr(out_a_exec), _ptr(out_ctrl), _ptr(out_f_next), st,
             )
         else:
-            rc = engine._lib.g1_launch_action_to_ctrl_fwd(
-                W, int(engine.residual_action), _ptr(api_c), _ptr(an_c), _ptr(dt_c),
+            rc = engine._raw_lib.g1_launch_action_to_ctrl_fwd(
+                ctypes.c_void_p(d_bm_ptr),
+                W, res_act, _ptr(api_c), _ptr(an_c), _ptr(dt_c),
                 _ptr(fc_c), _ptr(ref_last_i32), _ptr(ref_qpos),
                 _ptr(out_api_buf), _ptr(out_a_exec), _ptr(out_ctrl), _ptr(out_f_next), st,
             )
@@ -1974,6 +2397,8 @@ class _ActionToCtrlFn(torch.autograd.Function):
         ctx.probe_acc = probe_acc
         ctx.kappa = float(kappa)
         ctx.engine = engine
+        ctx.d_bm_ptr = d_bm_ptr
+        ctx.residual_action = res_act
         return out_a_exec, out_ctrl, out_f_next
 
     @staticmethod
@@ -1992,8 +2417,9 @@ class _ActionToCtrlFn(torch.autograd.Function):
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         if ref_qpos.shape[-1] == 71:
             is_fp16 = 1 if ref_qpos.dtype == torch.float16 else 0
-            rc = engine._lib.g1_launch_bones_action_to_ctrl_vjp(
-                W, int(engine.residual_action), is_fp16, ctx.kappa,
+            rc = engine._raw_lib.g1_launch_bones_action_to_ctrl_vjp(
+                ctypes.c_void_p(ctx.d_bm_ptr),
+                W, ctx.residual_action, is_fp16, ctx.kappa,
                 _ptr(a_exec), _ptr(f_next), _ptr(ref_qpos),
                 _ptr(None if g_ctrl is None else g_ctrl.contiguous()),
                 _ptr(None if g_a_exec is None else g_a_exec.contiguous()),
@@ -2001,8 +2427,9 @@ class _ActionToCtrlFn(torch.autograd.Function):
                 _ptr(ctx.probe_acc), _ptr(g_api_bf16), st,
             )
         else:
-            rc = engine._lib.g1_launch_action_to_ctrl_vjp(
-                W, int(engine.residual_action), ctx.kappa,
+            rc = engine._raw_lib.g1_launch_action_to_ctrl_vjp(
+                ctypes.c_void_p(ctx.d_bm_ptr),
+                W, ctx.residual_action, ctx.kappa,
                 _ptr(a_exec), _ptr(f_next), _ptr(ref_qpos),
                 _ptr(None if g_ctrl is None else g_ctrl.contiguous()),
                 _ptr(None if g_a_exec is None else g_a_exec.contiguous()),
@@ -2089,143 +2516,6 @@ class _PackCobsNormCompact112Fn(torch.autograd.Function):
         return gp, ga, gr, None, None, None, None, None, None, None, None
 
 
-class _StepKinBMIndexedDiffFn(torch.autograd.Function):
-    """V3 Fused Step + Kinematics + BeyondMimic Obs/Rew (ZERO xpos/xquat/cvel/scom HBM traffic!)."""
-
-    @staticmethod
-    def forward(
-        ctx,
-        q: torch.Tensor,
-        v: torch.Tensor,
-        ws_in: torch.Tensor | None,
-        ctrl: torch.Tensor,
-        action: torch.Tensor,
-        prev_action: torch.Tensor,
-        friction: torch.Tensor | None,
-        com: torch.Tensor | None,
-        enc_bias: torch.Tensor | None,
-        ref_qpos_table: torch.Tensor,
-        ref_body_pos_table: torch.Tensor,
-        ref_body_quat_table: torch.Tensor,
-        ref_body_lin_table: torch.Tensor,
-        ref_body_ang_table: torch.Tensor,
-        ref_idx_cur: torch.Tensor,
-        ref_idx_prev: torch.Tensor,
-        is_fresh: torch.Tensor | None,
-        terms_sum_out: torch.Tensor | None,
-        engine: "G1TaskEngine",
-        slot: int,
-        with_term_penalty: bool,
-    ):
-        ctx.set_materialize_grads(False)
-        need_grad = (
-            ctx.needs_input_grad[0] or ctx.needs_input_grad[1]
-            or ctx.needs_input_grad[3] or ctx.needs_input_grad[4] or ctx.needs_input_grad[5]
-        )
-        q_c = q.contiguous()
-        v_c = v.contiguous()
-        ws_c = None if ws_in is None else ws_in.contiguous()
-        u_c = ctrl.contiguous()
-        a_c = action.contiguous()
-        pa_c = prev_action.contiguous()
-        fr_c = None if friction is None else friction.contiguous()
-        cm_c = None if com is None else com.contiguous()
-        eb_c = None if enc_bias is None else enc_bias.contiguous()
-        ic_c = ref_idx_cur.contiguous()
-        ip_c = ref_idx_prev.contiguous()
-        f_u8 = _as_u8_mask(is_fresh)
-
-        W = q_c.shape[0]
-        dev = q_c.device
-        q_out = torch.empty((W, G1_NQ), dtype=torch.float32, device=dev)
-        v_out = torch.empty((W, G1_NV), dtype=torch.float32, device=dev)
-        ws_out = torch.empty((W, G1_NV), dtype=torch.float32, device=dev)
-        out_rew = torch.empty((W,), dtype=torch.float32, device=dev)
-        out_term = torch.empty((W,), dtype=torch.float32, device=dev)
-        out_prop = torch.empty((W, BM_PROPRIO_DIM), dtype=torch.float32, device=dev)
-        out_anc = torch.empty((W, BM_ANCHOR_DIM), dtype=torch.float32, device=dev)
-        out_rerr = torch.empty((W, BM_ROOT_ERR_DIM), dtype=torch.float32, device=dev)
-
-        tape = engine._get_tape_buf(W, slot, dev) if need_grad else None
-        scfg = engine._make_sim_cfg(W, record_tape=need_grad)
-        tcfg = engine._make_task_cfg()
-        clear_ws = 1 if ws_c is None else 0
-        st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_step_kin_bm_indexed_fwd(
-            ctypes.byref(scfg), ctypes.byref(tcfg), int(with_term_penalty),
-            _ptr(q_c), _ptr(v_c), _ptr(ws_c), _ptr(u_c), _ptr(a_c), _ptr(pa_c),
-            _ptr(fr_c), _ptr(cm_c), _ptr(eb_c),
-            _ptr(ref_qpos_table), _ptr(ref_body_pos_table), _ptr(ref_body_quat_table),
-            _ptr(ref_body_lin_table), _ptr(ref_body_ang_table),
-            _ptr(ic_c), _ptr(ip_c), _ptr(f_u8),
-            clear_ws, _ptr(tape), int(engine.fwd_wpb),
-            _ptr(q_out), _ptr(v_out), _ptr(ws_out),
-            _ptr(out_rew), _ptr(out_term), _ptr(out_prop), _ptr(out_anc), _ptr(out_rerr),
-            _ptr(terms_sum_out), st,
-        )
-        if rc != 0:
-            raise RuntimeError(f"g1_launch_step_kin_bm_indexed_fwd failed (CUDA error {rc})")
-
-        ctx.mark_non_differentiable(ws_out, out_term)
-        if need_grad:
-            assert tape is not None
-            ctx.save_for_backward(
-                tape, q_out, v_out, u_c, a_c, pa_c, fr_c, cm_c,
-                ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
-                ref_body_lin_table, ref_body_ang_table, ic_c, ip_c, f_u8,
-            )
-            ctx.engine = engine
-            ctx.with_term_penalty = int(with_term_penalty)
-        return q_out, v_out, ws_out, out_rew, out_term, out_prop, out_anc, out_rerr
-
-    @staticmethod
-    def backward(ctx, g_q, g_v, _g_ws, g_r, _g_term, g_prop, g_anc, g_rerr):
-        (
-            tape, q_out, v_out, u_c, a_c, pa_c, fr_c, cm_c,
-            rqt, rbpt, rbqt, rblt, rbat, ic_c, ip_c, f_u8,
-        ) = ctx.saved_tensors
-        engine: G1TaskEngine = ctx.engine
-        W = q_out.shape[0]
-        dev = q_out.device
-
-        gq_tot, gv_tot = engine._get_adj_tot_scratch(W, dev)
-        gq_in = torch.empty((W, G1_NQ), dtype=torch.float32, device=dev)
-        gv_in = torch.empty((W, G1_NV), dtype=torch.float32, device=dev)
-        gctrl = torch.empty((W, G1_NU), dtype=torch.float32, device=dev)
-        ga = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[4] else None
-        gpa = torch.empty((W, G1_NU), dtype=torch.float32, device=dev) if ctx.needs_input_grad[5] else None
-
-        acfg = engine._make_adj_cfg(W)
-        tcfg = engine._make_task_cfg()
-        st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
-        rc = engine._lib.g1_launch_step_kin_bm_indexed_bwd(
-            ctypes.byref(acfg), ctypes.byref(tcfg), int(ctx.with_term_penalty),
-            _ptr(tape), _ptr(q_out), _ptr(v_out), _ptr(u_c), _ptr(a_c), _ptr(pa_c),
-            _ptr(fr_c), _ptr(cm_c),
-            _ptr(rqt), _ptr(rbpt), _ptr(rbqt), _ptr(rblt), _ptr(rbat),
-            _ptr(ic_c), _ptr(ip_c), _ptr(f_u8),
-            _ptr(None if g_q is None else g_q.contiguous()),
-            _ptr(None if g_v is None else g_v.contiguous()),
-            _ptr(None if g_r is None else g_r.contiguous()),
-            _ptr(None if g_prop is None else g_prop.contiguous()),
-            _ptr(None if g_anc is None else g_anc.contiguous()),
-            _ptr(None if g_rerr is None else g_rerr.contiguous()),
-            _ptr(gq_tot), _ptr(gv_tot),
-            _ptr(gq_in), _ptr(gv_in), _ptr(gctrl), _ptr(ga), _ptr(gpa),
-            int(engine.adj_wpb), st,
-        )
-        if rc != 0:
-            raise RuntimeError(f"g1_launch_step_kin_bm_indexed_bwd failed (CUDA error {rc})")
-        return (
-            gq_in if ctx.needs_input_grad[0] else None,
-            gv_in if ctx.needs_input_grad[1] else None,
-            None,
-            gctrl if ctx.needs_input_grad[3] else None,
-            ga,
-            gpa,
-        ) + (None,) * 15
-
-
 # ============================================================================
 # MAIN ENGINE CLASS
 # ============================================================================
@@ -2250,6 +2540,7 @@ class G1TaskEngine:
         clamp_soft: float = 0.2,
         grad_decay: float = 1.0,
         impulse_clip: float = 0.0,
+        allow_nonconv: bool = False,
         fwd_wpb: int = 1,
         adj_wpb: int = 1,
         # Task hyperparameters (matching NablaMimic defaults)
@@ -2261,9 +2552,13 @@ class G1TaskEngine:
         tp_dtilt0: float = 0.10,
         residual_action: bool = True,
         action_rate_setpoint: bool = True,
+        w_action_rate: float = -0.1,
+        w_action_acc: float = 0.0,
+        anchor_pelvis: bool = False,
         max_mclip_rows: int | None = None,
         device: str | torch.device = "cuda:0",
         model_path: str | Path | None = None,
+        model_bytes: bytes | None = None,
         so_path: str | Path | None = None,
         q0: np.ndarray | torch.Tensor | None = None,
         action_scale: np.ndarray | torch.Tensor | None = None,
@@ -2286,6 +2581,7 @@ class G1TaskEngine:
         self.clamp_soft = float(clamp_soft)
         self.grad_decay = float(grad_decay)
         self.impulse_clip = float(impulse_clip)
+        self.allow_nonconv = bool(allow_nonconv)
         self.fwd_wpb = int(fwd_wpb)
         self.adj_wpb = int(adj_wpb)
 
@@ -2297,16 +2593,28 @@ class G1TaskEngine:
         self.tp_dtilt0 = float(tp_dtilt0)
         self.residual_action = bool(residual_action)
         self.action_rate_setpoint = bool(action_rate_setpoint)
+        self.w_action_rate = float(w_action_rate)
+        self.w_action_acc = float(w_action_acc)
+        self.anchor_pelvis = bool(anchor_pelvis)
+
+        self._handle: int = 0
+        self._d_model_ptr: int = 0
+        self._d_bm_ptr: int = 0
+        self._stats_counters: torch.Tensor | None = None
 
         self.device = torch.device(device)
         dev_idx = self.device.index if self.device.index is not None else torch.cuda.current_device()
         self.device = torch.device("cuda", dev_idx)
 
         self.so_path = _resolve_task_so(self.device, so_path=so_path)
-        self._lib = _load_task_lib(self.so_path)
+        self._raw_lib = _load_task_lib(self.so_path)
+        self._lib = _EngineBoundLib(self._raw_lib, self)
 
-        m_path = Path(model_path or DEFAULT_NABLA_BAKED).resolve()
-        raw_bytes = m_path.read_bytes()
+        if model_bytes is not None:
+            raw_bytes = bytes(model_bytes)
+        else:
+            m_path = Path(model_path or DEFAULT_NABLA_BAKED).resolve()
+            raw_bytes = m_path.read_bytes()
         vecs = _extract_robot_vectors_from_baked(raw_bytes)
 
         def _override(name: str, val: np.ndarray | torch.Tensor | None) -> np.ndarray:
@@ -2325,32 +2633,27 @@ class G1TaskEngine:
         clo_np = _override("ctrl_lo", ctrl_lo)
         chi_np = _override("ctrl_hi", ctrl_hi)
 
-        # Upload static physics model once per (device, so_path, model_path)
-        upload_key = (dev_idx, str(self.so_path), str(m_path))
+        # Create isolated per-instance GPU engine handle (stably sorts pts[] by body_idx; ZERO globals!)
+        c_struct = _BMTaskConsts()
+        for i in range(G1_NU):
+            c_struct.q0[i] = float(q0_np[i])
+            c_struct.action_scale[i] = float(scale_np[i])
+            c_struct.soft_lo[i] = float(slo_np[i])
+            c_struct.soft_hi[i] = float(shi_np[i])
+            c_struct.ctrl_lo[i] = float(clo_np[i])
+            c_struct.ctrl_hi[i] = float(chi_np[i])
+
         with torch.cuda.device(dev_idx):
-            st = ctypes.c_void_p(torch.cuda.current_stream(dev_idx).cuda_stream)
-            if upload_key not in _UPLOADED_MODELS:
-                buf = (ctypes.c_char * len(raw_bytes)).from_buffer_copy(raw_bytes)
-                rc = self._lib.g1_upload_model(ctypes.byref(buf), st)
-                if rc != 0:
-                    raise RuntimeError(f"g1_upload_model failed (CUDA error {rc})")
-                _UPLOADED_MODELS.add(upload_key)
+            buf = (ctypes.c_char * len(raw_bytes)).from_buffer_copy(raw_bytes)
+            h = self._raw_lib.g1_engine_create(ctypes.byref(buf), ctypes.byref(c_struct), int(dev_idx))
+            if not h:
+                raise RuntimeError(f"g1_engine_create failed on cuda:{dev_idx}")
+            self._handle = int(h)
+            self._d_model_ptr = int(self._raw_lib.g1_engine_model_ptr(ctypes.c_void_p(self._handle)))
+            self._d_bm_ptr = int(self._raw_lib.g1_engine_bm_ptr(ctypes.c_void_p(self._handle)))
+            self.model_hash = int(self._raw_lib.g1_engine_model_hash(ctypes.c_void_p(self._handle)))
 
-            # Always upload BM task constants (tiny 768 B copy) so overrides take effect
-            c_struct = _BMTaskConsts()
-            for i in range(G1_NU):
-                c_struct.q0[i] = float(q0_np[i])
-                c_struct.action_scale[i] = float(scale_np[i])
-                c_struct.soft_lo[i] = float(slo_np[i])
-                c_struct.soft_hi[i] = float(shi_np[i])
-                c_struct.ctrl_lo[i] = float(clo_np[i])
-                c_struct.ctrl_hi[i] = float(chi_np[i])
-            rc = self._lib.g1_upload_bm_consts(ctypes.byref(c_struct), st)
-            if rc != 0:
-                raise RuntimeError(f"g1_upload_bm_consts failed (CUDA error {rc})")
-            torch.cuda.current_stream(dev_idx).synchronize()
-
-        self.tape_bytes_per_substep = int(self._lib.g1_tape_bytes_per_substep())
+        self.tape_bytes_per_substep = int(self._raw_lib.g1_tape_bytes_per_substep())
         assert self.tape_bytes_per_substep == G1_TAPE_BYTES
         self.model_sha256 = hashlib.sha256(raw_bytes).hexdigest()[:16]
 
@@ -2372,6 +2675,7 @@ class G1TaskEngine:
             if self.max_horizon > 0
             else None
         )
+        self._adj_failed_buf = torch.zeros((max(self.num_envs, 1),), dtype=torch.uint8, device=self.device)
         self._scom_scratch = torch.empty((self.num_envs, G1_NUM_LINKS, 3), dtype=torch.float32, device=self.device)
         self._gq_tot_scratch = torch.empty((self.num_envs, G1_NQ), dtype=torch.float32, device=self.device)
         self._gv_tot_scratch = torch.empty((self.num_envs, G1_NV), dtype=torch.float32, device=self.device)
@@ -2381,11 +2685,141 @@ class G1TaskEngine:
         self._g_scom_zero = torch.zeros((self.num_envs, G1_NUM_LINKS, 3), dtype=torch.float32, device=self.device)
 
         self._mclip_max_rows = int(max_mclip_rows) if max_mclip_rows is not None else max(self.num_envs, 64 * self.num_envs)
-        mclip_bytes = int(self._lib.g1_median_clip_scratch_bytes(self._mclip_max_rows))
+        mclip_bytes = int(self._raw_lib.g1_median_clip_scratch_bytes(self._mclip_max_rows))
         self._mclip_scratch = torch.empty((mclip_bytes,), dtype=torch.uint8, device=self.device)
         self._step_counter_dev = torch.zeros((1,), dtype=torch.int32, device=self.device)
 
+    def close(self) -> None:
+        h = getattr(self, "_handle", 0)
+        if h:
+            self._handle = 0
+            self._d_model_ptr = 0
+            self._d_bm_ptr = 0
+            try:
+                self._raw_lib.g1_engine_destroy(ctypes.c_void_p(h))
+            except Exception:
+                pass
+
+    def __del__(self) -> None:
+        self.close()
+
+    @property
+    def last_adj_failed(self) -> torch.Tensor:
+        """Per-world uint8 flag written by the most recent adjoint launch (1 = bit-8/bit-9 fail-closed)."""
+        return self._adj_failed_buf
+
+    def enable_stats(self) -> torch.Tensor:
+        """Enable optional GPU atomic audit counters [nonconv, failed, con_overflow, substeps]."""
+        if self._stats_counters is None:
+            self._stats_counters = torch.zeros((4,), dtype=torch.int32, device=self.device)
+        else:
+            self._stats_counters.zero_()
+        return self._stats_counters
+
+    def disable_stats(self) -> None:
+        self._stats_counters = None
+
+    def reset_stats(self) -> None:
+        if self._stats_counters is not None:
+            self._stats_counters.zero_()
+
+    def read_stats(self) -> dict[str, int]:
+        if self._stats_counters is None:
+            return {"nonconv": 0, "failed": 0, "con_overflow": 0, "substeps": 0}
+        v = self._stats_counters.detach().cpu().to(torch.int64).tolist()
+        return {
+            "nonconv": int(v[0] & 0xFFFFFFFF),
+            "failed": int(v[1] & 0xFFFFFFFF),
+            "con_overflow": int(v[2] & 0xFFFFFFFF),
+            "substeps": int(v[3] & 0xFFFFFFFF),
+        }
+
     # ------------------------------------------------------------------ internal config / scratch helpers
+    def _get_adj_failed_ptr(self, W: int) -> int:
+        if W > self._adj_failed_buf.shape[0]:
+            self._adj_failed_buf = torch.zeros((int(W),), dtype=torch.uint8, device=self.device)
+        return int(self._adj_failed_buf.data_ptr())
+
+    def _snapshot_adj_params(self) -> dict[str, Any]:
+        return dict(
+            substeps=int(self.substeps),
+            clamp_mode=int(self.clamp_mode),
+            use_implicit_stiffness=int(self.use_implicit_stiffness),
+            clamp_soft=float(self.clamp_soft),
+            grad_decay=float(self.grad_decay),
+            impulse_clip=float(self.impulse_clip),
+            dt=float(self.dt),
+            floor_friction=float(self.floor_friction),
+            enable_gravity=int(self.enable_gravity),
+            allow_nonconv=int(self.allow_nonconv),
+            adj_wpb=int(self.adj_wpb),
+            model=int(self._d_model_ptr),
+        )
+
+    def _make_adj_cfg_from_snap(
+        self, W: int, snap: dict[str, Any], *, adj_failed_ptr: int | None = None
+    ) -> _G1AdjConfig:
+        af_ptr = self._get_adj_failed_ptr(W) if adj_failed_ptr is None else int(adj_failed_ptr)
+        return _G1AdjConfig(
+            num_worlds=int(W),
+            substeps=snap["substeps"],
+            clamp_mode=snap["clamp_mode"],
+            use_implicit_stiffness=snap["use_implicit_stiffness"],
+            clamp_soft=snap["clamp_soft"],
+            grad_decay=snap["grad_decay"],
+            impulse_clip=snap["impulse_clip"],
+            dt=snap["dt"],
+            floor_friction=snap["floor_friction"],
+            enable_gravity=snap["enable_gravity"],
+            _pad0=0,
+            allow_nonconv=snap["allow_nonconv"],
+            model=ctypes.c_void_p(snap["model"]),
+            adj_failed_out=ctypes.c_void_p(af_ptr),
+        )
+
+    def _snapshot_task_params(self) -> dict[str, Any]:
+        return dict(
+            dt=float(self.control_dt),
+            term_height=float(self.term_height),
+            term_tilt=float(self.term_tilt),
+            tp_w=float(self.tp_w),
+            tp_dz0=float(self.tp_dz0),
+            tp_dtilt0=float(self.tp_dtilt0),
+            residual_action=int(self.residual_action),
+            action_rate_setpoint=int(self.action_rate_setpoint),
+            w_action_rate=float(self.w_action_rate),
+            w_action_acc=float(self.w_action_acc),
+            anchor_pelvis=int(self.anchor_pelvis),
+            model=int(self._d_model_ptr),
+            bm=int(self._d_bm_ptr),
+        )
+
+    def _make_task_cfg_from_snap(
+        self,
+        snap: dict[str, Any],
+        *,
+        prev2_action: torch.Tensor | None = None,
+        gprev2_action: torch.Tensor | None = None,
+    ) -> _BMTaskCfg:
+        return _BMTaskCfg(
+            dt=snap["dt"],
+            term_height=snap["term_height"],
+            term_tilt=snap["term_tilt"],
+            tp_w=snap["tp_w"],
+            tp_dz0=snap["tp_dz0"],
+            tp_dtilt0=snap["tp_dtilt0"],
+            residual_action=snap["residual_action"],
+            action_rate_setpoint=snap["action_rate_setpoint"],
+            w_action_rate=snap["w_action_rate"],
+            w_action_acc=snap["w_action_acc"],
+            anchor_pelvis=snap["anchor_pelvis"],
+            _pad1=0,
+            prev2_action=_ptr(prev2_action),
+            gprev2_action=_ptr(gprev2_action),
+            model=ctypes.c_void_p(snap["model"]),
+            bm=ctypes.c_void_p(snap["bm"]),
+        )
+
     def _make_sim_cfg(self, W: int, *, record_tape: bool) -> _G1SimConfig:
         return _G1SimConfig(
             num_worlds=int(W),
@@ -2400,6 +2834,8 @@ class G1TaskEngine:
             solver_tol=self.solver_tol,
             floor_friction=self.floor_friction,
             _pad1=0.0,
+            model=ctypes.c_void_p(self._d_model_ptr),
+            stats_counters=_ptr(self._stats_counters),
         )
 
     def _make_adj_cfg(self, W: int) -> _G1AdjConfig:
@@ -2415,10 +2851,17 @@ class G1TaskEngine:
             floor_friction=self.floor_friction,
             enable_gravity=int(self.enable_gravity),
             _pad0=0,
-            _pad1=0,
+            allow_nonconv=int(self.allow_nonconv),
+            model=ctypes.c_void_p(self._d_model_ptr),
+            adj_failed_out=ctypes.c_void_p(self._get_adj_failed_ptr(W)),
         )
 
-    def _make_task_cfg(self) -> _BMTaskCfg:
+    def _make_task_cfg(
+        self,
+        *,
+        prev2_action: torch.Tensor | None = None,
+        gprev2_action: torch.Tensor | None = None,
+    ) -> _BMTaskCfg:
         return _BMTaskCfg(
             dt=self.control_dt,
             term_height=self.term_height,
@@ -2428,6 +2871,14 @@ class G1TaskEngine:
             tp_dtilt0=self.tp_dtilt0,
             residual_action=int(self.residual_action),
             action_rate_setpoint=int(self.action_rate_setpoint),
+            w_action_rate=self.w_action_rate,
+            w_action_acc=self.w_action_acc,
+            anchor_pelvis=int(self.anchor_pelvis),
+            _pad1=0,
+            prev2_action=_ptr(prev2_action),
+            gprev2_action=_ptr(gprev2_action),
+            model=ctypes.c_void_p(self._d_model_ptr),
+            bm=ctypes.c_void_p(self._d_bm_ptr),
         )
 
     def _get_tape_buf(self, W: int, slot: int, dev: torch.device) -> torch.Tensor:
@@ -2622,13 +3073,15 @@ class G1TaskEngine:
         ref_body_ang: torch.Tensor,
         is_fresh: torch.Tensor | None,
         return_terms: bool = False,
+        *,
+        prev2_action: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, ...]:
         """Differentiable fused BeyondMimic reward, term_pen, terminated, proprio, anchor_rel, root_err."""
         return _BMObsRewDiffFn.apply(
             q_next, v_next, xpos, xquat_wxyz, cvel, action, prev_action, enc_bias,
             ref_qpos_cur, ref_qpos_prev, ref_qpos_next_base,
             ref_body_pos, ref_body_quat_wxyz, ref_body_lin, ref_body_ang, is_fresh,
-            self, bool(return_terms),
+            self, bool(return_terms), prev2_action,
         )
 
     def bm_obs_rew_notape(
@@ -2650,6 +3103,8 @@ class G1TaskEngine:
         ref_body_ang: torch.Tensor,
         is_fresh: torch.Tensor | None,
         return_terms: bool = False,
+        *,
+        prev2_action: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, ...]:
         """Non-differentiable fused BeyondMimic reward & observations (collector / eval)."""
         with torch.no_grad():
@@ -2657,7 +3112,7 @@ class G1TaskEngine:
                 q_next, v_next, xpos, xquat_wxyz, cvel, action, prev_action, enc_bias,
                 ref_qpos_cur, ref_qpos_prev, ref_qpos_next_base,
                 ref_body_pos, ref_body_quat_wxyz, ref_body_lin, ref_body_ang, is_fresh,
-                return_terms=return_terms,
+                return_terms=return_terms, prev2_action=prev2_action,
             )
 
     def clip_rows_to_median(
@@ -2823,13 +3278,14 @@ class G1TaskEngine:
         terms_sum_out: torch.Tensor | None = None,
         *,
         with_term_penalty: bool = True,
+        prev2_action: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Zero-gather indexed BeyondMimic reward + obs + direct terms_sum accumulation."""
         return _BMObsRewIndexedDiffFn.apply(
             q_next, v_next, xpos, xquat_wxyz, cvel, action, prev_action, enc_bias,
             ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
             ref_body_lin_table, ref_body_ang_table, ref_idx_cur, ref_idx_prev,
-            is_fresh, terms_sum_out, self, bool(with_term_penalty),
+            is_fresh, terms_sum_out, self, bool(with_term_penalty), prev2_action,
         )
 
     def ctrl_of_indexed_diff(
@@ -3222,13 +3678,14 @@ class G1TaskEngine:
         *,
         slot: int = -1,
         with_term_penalty: bool = True,
+        prev2_action: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, ...]:
         """V3 Fused Step + Kinematics + BeyondMimic Obs/Rew (ZERO xpos/xquat/cvel HBM traffic!)."""
         return _StepKinBMIndexedDiffFn.apply(
             q, v, ws_in, ctrl, action, prev_action, friction, com, enc_bias,
             ref_qpos_table, ref_body_pos_table, ref_body_quat_table,
             ref_body_lin_table, ref_body_ang_table, ref_idx_cur, ref_idx_prev,
-            is_fresh, terms_sum_out, self, int(slot), bool(with_term_penalty),
+            is_fresh, terms_sum_out, self, int(slot), bool(with_term_penalty), prev2_action,
         )
 
     @torch.no_grad()
@@ -3374,6 +3831,7 @@ class G1TaskEngine:
         prev_frames_i32: torch.Tensor | None = None,
         goal_steps: int = 10,
         goal_out_dim: int = 0,
+        use_link_origin_vel: bool | None = None,
         out_qpos_xyzw: torch.Tensor | None = None,
         out_qvel: torch.Tensor | None = None,
         out_body_pos: torch.Tensor | None = None,
@@ -3387,9 +3845,12 @@ class G1TaskEngine:
         """Zero-alloc, CUDA-Graph-safe batched materializer from compact [F, 71] fp16/fp32 ref."""
         W = int(frames_i32.shape[0])
         is_fp16 = 1 if ref_table.dtype == torch.float16 else 0
+        use_lov = int(self.anchor_pelvis if use_link_origin_vel is None else use_link_origin_vel)
         st = ctypes.c_void_p(torch.cuda.current_stream(frames_i32.device).cuda_stream)
-        rc = self._lib.g1_launch_bones_materialize_ref(
-            W, is_fp16, int(goal_steps), int(goal_out_dim),
+        rc = self._raw_lib.g1_launch_bones_materialize_ref(
+            ctypes.c_void_p(self._d_model_ptr),
+            ctypes.c_void_p(self._d_bm_ptr),
+            W, is_fp16, int(goal_steps), int(goal_out_dim), use_lov,
             _ptr(ref_table), _ptr(ref_last_i32),
             _ptr(frames_i32.contiguous()),
             _ptr(None if prev_frames_i32 is None else prev_frames_i32.contiguous()),
@@ -3483,5 +3944,9 @@ __all__ = [
     "G1_NQ",
     "G1_NV",
     "G1_NU",
+    "G1_MAX_CONTACTS",
     "G1_TAPE_BYTES",
+    "G1_FLAG_NONCONV",
+    "G1_FLAG_FAILED",
+    "G1_FLAG_CON_OVERFLOW",
 ]

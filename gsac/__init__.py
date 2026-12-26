@@ -1,13 +1,5 @@
-"""FlashSAC & GSAC (Gradient-Supervised Actor-Critic) package for G1Cuda."""
+"""MimicDuo-Pelvis (G1CUDA Differentiable First-Order Max-Entropy Actor-Critic) package."""
 
-from .algo import (
-    GSACConfig,
-    GSACLearner,
-    build_lr_lambda,
-    compute_categorical_td_target,
-    resolve_target_entropy,
-    select_min_q_log_probs,
-)
 from .layers import (
     EnsembleBlock,
     EnsembleCategoricalValue,
@@ -35,18 +27,8 @@ from .networks import (
     FlashSACTemperature,
     G1TrackingTask,
 )
-from .replay import DirectPhysicalReplay
-from .sobolev import (
-    clip_grad_rows_to_median,
-    clip_rows_to_median,
-    compute_sobolev_critic_loss,
-    compute_sobolev_loss_sa,
-    compute_sobolev_target_grad,
-    evaluate_sobolev_target_value,
-)
 
 __all__ = [
-    "DirectPhysicalReplay",
     "EnsembleBlock",
     "EnsembleCategoricalValue",
     "EnsembleEmbedder",
@@ -61,8 +43,6 @@ __all__ = [
     "FlashSACEmbedder",
     "FlashSACTemperature",
     "G1TrackingTask",
-    "GSACConfig",
-    "GSACLearner",
     "NormalTanhPolicy",
     "PolyakUpdater",
     "RewardNormalizer",
@@ -71,15 +51,5 @@ __all__ = [
     "UnitLayerNorm",
     "UnitLinear",
     "UnitRMSNorm",
-    "build_lr_lambda",
-    "clip_grad_rows_to_median",
-    "clip_rows_to_median",
-    "compute_categorical_td_target",
-    "compute_sobolev_critic_loss",
-    "compute_sobolev_loss_sa",
-    "compute_sobolev_target_grad",
-    "evaluate_sobolev_target_value",
-    "resolve_target_entropy",
     "safe_tanh_log_det_jacobian",
-    "select_min_q_log_probs",
 ]

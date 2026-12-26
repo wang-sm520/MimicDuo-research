@@ -25,6 +25,11 @@ G1_NUM_LINKS = 32
 G1_NQ = 36
 G1_NV = 35
 G1_NU = 29
+G1_MAX_CONTACTS = 64
+G1_TAPE_BYTES = 576
+G1_FLAG_NONCONV = 1 << 8
+G1_FLAG_FAILED = 1 << 9
+G1_FLAG_CON_OVERFLOW = 1 << 10
 
 
 class _G1SimConfig(ctypes.Structure):
@@ -41,6 +46,8 @@ class _G1SimConfig(ctypes.Structure):
         ("solver_tol", ctypes.c_float),
         ("floor_friction", ctypes.c_float),
         ("_pad1", ctypes.c_float),
+        ("model", ctypes.c_void_p),
+        ("stats_counters", ctypes.c_void_p),
     ]
 
 
@@ -56,9 +63,15 @@ class _G1AdjConfig(ctypes.Structure):
         ("dt", ctypes.c_float),
         ("floor_friction", ctypes.c_float),
         ("enable_gravity", ctypes.c_int32),
-        ("_pad0", ctypes.c_int32),
-        ("_pad1", ctypes.c_int32),
+        ("adj_vel_damp", ctypes.c_float),
+        ("allow_nonconv", ctypes.c_int32),
+        ("model", ctypes.c_void_p),
+        ("adj_failed_out", ctypes.c_void_p),
     ]
+
+
+assert ctypes.sizeof(_G1SimConfig) == 64
+assert ctypes.sizeof(_G1AdjConfig) == 64
 
 
 class G1Kinematics(NamedTuple):
@@ -69,7 +82,6 @@ class G1Kinematics(NamedTuple):
 
 
 _LIB_CACHE: dict[str, ctypes.CDLL] = {}
-_UPLOADED_DEVICES: set[tuple[int, str]] = set()
 
 
 def _load_lib(so_path: Path | None = None) -> ctypes.CDLL:
@@ -78,10 +90,16 @@ def _load_lib(so_path: Path | None = None) -> ctypes.CDLL:
     if key in _LIB_CACHE:
         return _LIB_CACHE[key]
     lib = ctypes.CDLL(key)
-    vp, i32, sz = ctypes.c_void_p, ctypes.c_int32, ctypes.c_size_t
+    vp, i32, u64, sz = ctypes.c_void_p, ctypes.c_int32, ctypes.c_uint64, ctypes.c_size_t
 
-    lib.g1_upload_model.argtypes = [vp, vp]
-    lib.g1_upload_model.restype = i32
+    lib.g1_engine_create.argtypes = [vp, vp, i32]
+    lib.g1_engine_create.restype = vp
+    lib.g1_engine_destroy.argtypes = [vp]
+    lib.g1_engine_destroy.restype = None
+    lib.g1_engine_model_ptr.argtypes = [vp]
+    lib.g1_engine_model_ptr.restype = vp
+    lib.g1_engine_model_hash.argtypes = [vp]
+    lib.g1_engine_model_hash.restype = u64
 
     lib.g1_launch_forward.argtypes = [
         ctypes.POINTER(_G1SimConfig),
@@ -100,10 +118,10 @@ def _load_lib(so_path: Path | None = None) -> ctypes.CDLL:
     ]
     lib.g1_launch_adjoint.restype = i32
 
-    lib.g1_launch_kin_fwd.argtypes = [i32, vp, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_kin_fwd.argtypes = [vp, i32, vp, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_kin_fwd.restype = i32
 
-    lib.g1_launch_kin_vjp.argtypes = [i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp]
+    lib.g1_launch_kin_vjp.argtypes = [vp, i32, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp]
     lib.g1_launch_kin_vjp.restype = i32
 
     lib.g1_fwd_smem_bytes.argtypes = []
@@ -135,6 +153,7 @@ class _G1CudaStepFn(torch.autograd.Function):
         clamp_soft: float,
         grad_decay: float,
         impulse_clip: float,
+        adj_vel_damp: float,
     ):
         need_grad = ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[2]
         q_c = q_in.contiguous()
@@ -157,19 +176,28 @@ class _G1CudaStepFn(torch.autograd.Function):
         )
 
         if need_grad:
-            ctx.save_for_backward(tape_u8, u_c)
+            ctx.save_for_backward(tape_u8, u_c, sim._mu_robot, sim._com_off)
             ctx.sim = sim
-            ctx.substeps = substeps
-            ctx.clamp_mode = clamp_mode
-            ctx.clamp_soft = clamp_soft
-            ctx.grad_decay = grad_decay
-            ctx.impulse_clip = impulse_clip
+            ctx.substeps = int(substeps)
+            ctx.clamp_mode = int(clamp_mode)
+            ctx.clamp_soft = float(clamp_soft)
+            ctx.grad_decay = float(grad_decay)
+            ctx.impulse_clip = float(impulse_clip)
+            ctx.adj_vel_damp = float(adj_vel_damp)
+            # Snapshot mutable physics config at forward time so post-fwd mutation cannot corrupt bwd!
+            ctx.snap_dt = float(sim.dt)
+            ctx.snap_floor_friction = float(sim.floor_friction)
+            ctx.snap_use_implicit_stiffness = bool(sim.use_implicit_stiffness)
+            ctx.snap_enable_gravity = bool(sim.enable_gravity)
+            ctx.snap_allow_nonconv = bool(sim.allow_nonconv)
+            ctx.snap_adj_wpb = int(sim.adj_wpb)
+            ctx.snap_d_model_ptr = int(sim._d_model_ptr)
 
         return q_out, v_out
 
     @staticmethod
     def backward(ctx, gq_out: torch.Tensor | None, gv_out: torch.Tensor | None):
-        tape_u8, u_c = ctx.saved_tensors
+        tape_u8, u_c, snap_mu_robot, snap_com_off = ctx.saved_tensors
         sim: G1CudaSim = ctx.sim
         W = u_c.shape[0]
         device = u_c.device
@@ -187,13 +215,23 @@ class _G1CudaStepFn(torch.autograd.Function):
             clamp_soft=ctx.clamp_soft,
             grad_decay=ctx.grad_decay,
             impulse_clip=ctx.impulse_clip,
+            adj_vel_damp=ctx.adj_vel_damp,
+            dt=ctx.snap_dt,
+            floor_friction=ctx.snap_floor_friction,
+            use_implicit_stiffness=ctx.snap_use_implicit_stiffness,
+            enable_gravity=ctx.snap_enable_gravity,
+            allow_nonconv=ctx.snap_allow_nonconv,
+            adj_wpb=ctx.snap_adj_wpb,
+            d_model_ptr=ctx.snap_d_model_ptr,
+            mu_robot=snap_mu_robot,
+            com_off=snap_com_off,
         )
 
         return (
             gq_in if ctx.needs_input_grad[0] else None,
             gv_in if ctx.needs_input_grad[1] else None,
             gctrl if ctx.needs_input_grad[2] else None,
-            None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None,
         )
 
 
@@ -208,20 +246,24 @@ class _G1CudaKinFn(torch.autograd.Function):
         cvel = torch.empty((W, G1_NUM_LINKS, 6), dtype=torch.float32, device=dev)
         scom = torch.empty((W, G1_NUM_LINKS, 3), dtype=torch.float32, device=dev)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
+        d_model_ptr = int(sim._d_model_ptr)
+        com_off = sim._com_off
         rc = sim._lib.g1_launch_kin_fwd(
-            W, _ptr(q_c), _ptr(v_c), _ptr(sim._com_off),
+            ctypes.c_void_p(d_model_ptr),
+            W, _ptr(q_c), _ptr(v_c), _ptr(com_off),
             _ptr(xpos), _ptr(xquat), _ptr(cvel), _ptr(scom), st,
         )
         if rc != 0:
             raise RuntimeError(f"g1_launch_kin_fwd failed (CUDA error {rc})")
         if ctx.needs_input_grad[0] or ctx.needs_input_grad[1]:
-            ctx.save_for_backward(q_c, v_c)
+            ctx.save_for_backward(q_c, v_c, com_off)
             ctx.sim = sim
+            ctx.snap_d_model_ptr = d_model_ptr
         return xpos, xquat, cvel, scom
 
     @staticmethod
     def backward(ctx, g_xpos, g_xquat, g_cvel, g_scom):
-        q_c, v_c = ctx.saved_tensors
+        q_c, v_c, snap_com_off = ctx.saved_tensors
         sim: G1CudaSim = ctx.sim
         W = q_c.shape[0]
         dev = q_c.device
@@ -233,7 +275,8 @@ class _G1CudaKinFn(torch.autograd.Function):
         gv_out = torch.zeros((W, G1_NV), dtype=torch.float32, device=dev)
         st = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
         rc = sim._lib.g1_launch_kin_vjp(
-            W, _ptr(q_c), _ptr(v_c), _ptr(sim._com_off),
+            ctypes.c_void_p(ctx.snap_d_model_ptr),
+            W, _ptr(q_c), _ptr(v_c), _ptr(snap_com_off),
             _ptr(gx), _ptr(gq), _ptr(gv), _ptr(gc), _ptr(gq_out), _ptr(gv_out), st,
         )
         if rc != 0:
@@ -264,10 +307,13 @@ class G1CudaSim:
         clamp_soft: float = 0.2,
         grad_decay: float = 1.0,
         impulse_clip: float = 0.0,
+        adj_vel_damp: float = 0.0,
+        allow_nonconv: bool = False,
         fwd_wpb: int = 1,
         adj_wpb: int = 1,
         device: str | torch.device = "cuda:0",
         model_path: str | Path | None = None,
+        model_bytes: bytes | None = None,
         so_path: str | Path | None = None,
     ):
         self.num_worlds = int(num_worlds)
@@ -283,24 +329,30 @@ class G1CudaSim:
         self.clamp_soft = float(clamp_soft)
         self.grad_decay = float(grad_decay)
         self.impulse_clip = float(impulse_clip)
+        self.adj_vel_damp = float(adj_vel_damp)
+        self.allow_nonconv = bool(allow_nonconv)
         self.fwd_wpb = int(fwd_wpb)
         self.adj_wpb = int(adj_wpb)
         self.device = torch.device(device)
+        self._handle: int = 0
+        self._d_model_ptr: int = 0
 
         self._lib = _load_lib(Path(so_path) if so_path else None)
-        m_path = Path(model_path or DEFAULT_BAKED)
-        raw_bytes = m_path.read_bytes()
+        if model_bytes is not None:
+            raw_bytes = bytes(model_bytes)
+        else:
+            m_path = Path(model_path or DEFAULT_BAKED)
+            raw_bytes = m_path.read_bytes()
         dev_idx = self.device.index if self.device.index is not None else torch.cuda.current_device()
-        upload_key = (dev_idx, str(m_path.resolve()))
-        if upload_key not in _UPLOADED_DEVICES:
-            with torch.cuda.device(dev_idx):
-                buf = (ctypes.c_char * len(raw_bytes)).from_buffer_copy(raw_bytes)
-                st = ctypes.c_void_p(torch.cuda.current_stream(dev_idx).cuda_stream)
-                rc = self._lib.g1_upload_model(ctypes.byref(buf), st)
-                if rc != 0:
-                    raise RuntimeError(f"g1_upload_model failed (CUDA error {rc})")
-                torch.cuda.current_stream(dev_idx).synchronize()
-            _UPLOADED_DEVICES.add(upload_key)
+        self.device = torch.device("cuda", dev_idx)
+        with torch.cuda.device(dev_idx):
+            buf = (ctypes.c_char * len(raw_bytes)).from_buffer_copy(raw_bytes)
+            h = self._lib.g1_engine_create(ctypes.byref(buf), ctypes.c_void_p(0), int(dev_idx))
+            if not h:
+                raise RuntimeError(f"g1_engine_create failed on cuda:{dev_idx}")
+            self._handle = int(h)
+            self._d_model_ptr = int(self._lib.g1_engine_model_ptr(ctypes.c_void_p(self._handle)))
+            self.model_hash = int(self._lib.g1_engine_model_hash(ctypes.c_void_p(self._handle)))
 
         self.tape_bytes_per_substep = int(self._lib.g1_tape_bytes_per_substep())
         self.fwd_smem_bytes = int(self._lib.g1_fwd_smem_bytes())
@@ -311,8 +363,47 @@ class G1CudaSim:
         self._failed = torch.zeros((self.num_worlds,), dtype=torch.uint8, device=self.device)
         self._adj_failed = torch.zeros((self.num_worlds,), dtype=torch.uint8, device=self.device)
         self._iters = torch.zeros((self.num_worlds,), dtype=torch.int32, device=self.device)
+        self._stats_counters: torch.Tensor | None = None
         self._mu_robot: torch.Tensor | None = None
         self._com_off: torch.Tensor | None = None
+
+    def close(self) -> None:
+        h = getattr(self, "_handle", 0)
+        if h:
+            self._handle = 0
+            self._d_model_ptr = 0
+            try:
+                self._lib.g1_engine_destroy(ctypes.c_void_p(h))
+            except Exception:
+                pass
+
+    def __del__(self) -> None:
+        self.close()
+
+    def enable_stats(self) -> torch.Tensor:
+        if self._stats_counters is None:
+            self._stats_counters = torch.zeros((4,), dtype=torch.int32, device=self.device)
+        else:
+            self._stats_counters.zero_()
+        return self._stats_counters
+
+    def disable_stats(self) -> None:
+        self._stats_counters = None
+
+    def reset_stats(self) -> None:
+        if self._stats_counters is not None:
+            self._stats_counters.zero_()
+
+    def read_stats(self) -> dict[str, int]:
+        if self._stats_counters is None:
+            return {"nonconv": 0, "failed": 0, "con_overflow": 0, "substeps": 0}
+        v = self._stats_counters.detach().cpu().to(torch.int64).tolist()
+        return {
+            "nonconv": int(v[0] & 0xFFFFFFFF),
+            "failed": int(v[1] & 0xFFFFFFFF),
+            "con_overflow": int(v[2] & 0xFFFFFFFF),
+            "substeps": int(v[3] & 0xFFFFFFFF),
+        }
 
     def clear_warm_start(self) -> None:
         self._ws_v.zero_()
@@ -367,6 +458,8 @@ class G1CudaSim:
             solver_tol=self.solver_tol,
             floor_friction=self.floor_friction,
             _pad1=0.0,
+            model=ctypes.c_void_p(self._d_model_ptr),
+            stats_counters=_ptr(self._stats_counters),
         )
         st = ctypes.c_void_p(torch.cuda.current_stream(self.device).cuda_stream)
         rc = self._lib.g1_launch_forward(
@@ -401,28 +494,46 @@ class G1CudaSim:
         clamp_soft: float,
         grad_decay: float,
         impulse_clip: float,
+        adj_vel_damp: float = 0.0,
+        dt: float | None = None,
+        floor_friction: float | None = None,
+        use_implicit_stiffness: bool | None = None,
+        enable_gravity: bool | None = None,
+        allow_nonconv: bool | None = None,
+        adj_wpb: int | None = None,
+        d_model_ptr: int | None = None,
+        mu_robot: torch.Tensor | None = ...,
+        com_off: torch.Tensor | None = ...,
     ) -> None:
+        W = int(ctrl.shape[0])
+        if W > self._adj_failed.shape[0]:
+            self._adj_failed = torch.zeros((W,), dtype=torch.uint8, device=self.device)
+        m_ptr = self._d_model_ptr if d_model_ptr is None else int(d_model_ptr)
+        mu_t = self._mu_robot if mu_robot is ... else mu_robot
+        com_t = self._com_off if com_off is ... else com_off
         acfg = _G1AdjConfig(
-            num_worlds=ctrl.shape[0],
+            num_worlds=W,
             substeps=int(substeps),
             clamp_mode=int(clamp_mode),
-            use_implicit_stiffness=int(self.use_implicit_stiffness),
+            use_implicit_stiffness=int(self.use_implicit_stiffness if use_implicit_stiffness is None else use_implicit_stiffness),
             clamp_soft=float(clamp_soft),
             grad_decay=float(grad_decay),
             impulse_clip=float(impulse_clip),
-            dt=self.dt,
-            floor_friction=self.floor_friction,
-            enable_gravity=int(self.enable_gravity),
-            _pad0=0,
-            _pad1=0,
+            dt=float(self.dt if dt is None else dt),
+            floor_friction=float(self.floor_friction if floor_friction is None else floor_friction),
+            enable_gravity=int(self.enable_gravity if enable_gravity is None else enable_gravity),
+            adj_vel_damp=float(adj_vel_damp),
+            allow_nonconv=int(self.allow_nonconv if allow_nonconv is None else allow_nonconv),
+            model=ctypes.c_void_p(m_ptr),
+            adj_failed_out=_ptr(self._adj_failed),
         )
         st = ctypes.c_void_p(torch.cuda.current_stream(self.device).cuda_stream)
         rc = self._lib.g1_launch_adjoint(
             ctypes.byref(acfg),
-            _ptr(tape_u8), _ptr(ctrl), _ptr(self._mu_robot), _ptr(self._com_off),
+            _ptr(tape_u8), _ptr(ctrl), _ptr(mu_t), _ptr(com_t),
             _ptr(gq_out), _ptr(gv_out),
             _ptr(gq_in), _ptr(gv_in), _ptr(gctrl), _ptr(self._adj_failed),
-            int(self.adj_wpb),
+            int(self.adj_wpb if adj_wpb is None else adj_wpb),
             st,
         )
         if rc != 0:
@@ -440,6 +551,7 @@ class G1CudaSim:
         clamp_soft: float | None = None,
         grad_decay: float | None = None,
         impulse_clip: float | None = None,
+        adj_vel_damp: float | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Differentiable step (q[W,36], v[W,35], ctrl[W,29]) -> (q_next, v_next)."""
         return _G1CudaStepFn.apply(
@@ -450,6 +562,7 @@ class G1CudaSim:
             self.clamp_soft if clamp_soft is None else float(clamp_soft),
             self.grad_decay if grad_decay is None else float(grad_decay),
             self.impulse_clip if impulse_clip is None else float(impulse_clip),
+            self.adj_vel_damp if adj_vel_damp is None else float(adj_vel_damp),
         )
 
     def step_into(
@@ -489,6 +602,7 @@ class G1CudaSim:
         clamp_soft: float | None = None,
         grad_decay: float | None = None,
         impulse_clip: float | None = None,
+        adj_vel_damp: float | None = None,
     ) -> None:
         """Zero-allocation backward pass directly into preallocated buffers (ideal for CUDA graphs)."""
         self._launch_adjoint_raw(
@@ -498,6 +612,7 @@ class G1CudaSim:
             clamp_soft=self.clamp_soft if clamp_soft is None else float(clamp_soft),
             grad_decay=self.grad_decay if grad_decay is None else float(grad_decay),
             impulse_clip=self.impulse_clip if impulse_clip is None else float(impulse_clip),
+            adj_vel_damp=self.adj_vel_damp if adj_vel_damp is None else float(adj_vel_damp),
         )
 
     def debug_dynamics(

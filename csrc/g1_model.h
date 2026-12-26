@@ -15,7 +15,7 @@ static constexpr int G1_NV_PAD       = 36;
 static constexpr int G1_NU           = 29;
 static constexpr int G1_NLIM         = 29;
 static constexpr int G1_NPTS         = 72;  // 10 spheres + 31*2 capsule endpoints
-static constexpr int G1_MAX_CONTACTS = 48;  // 36 foot points + 12 extra limbs (zero global spill!)
+static constexpr int G1_MAX_CONTACTS = 64;  // full 2x32 contact chunks (zero truncation / zero global spill!)
 static constexpr int G1_MAX_LAYERS   = 12;  // pelvis(0) + 10 hinge depths (1..10) = 11 layers
 static constexpr int G1_NNZ          = 341; // exact lower-triangle non-zeros of G1 kinematic tree
 static constexpr int G1_NNZ_PAD      = 344; // 16-byte padded
@@ -23,6 +23,11 @@ static constexpr int G1_DESC_LEN     = 308; // 341 - 35 = 306 strict descendants
 
 static constexpr uint32_t G1_BAKED_MAGIC   = 0x47314355u; // "G1CU"
 static constexpr uint32_t G1_BAKED_VERSION = 2u;
+
+// Bitmask flags stored in G1SubstepTape::n_contacts_flags (bits 0..7 = n_contacts)
+static constexpr uint32_t G1_FLAG_NONCONV      = (1u << 8);
+static constexpr uint32_t G1_FLAG_FAILED       = (1u << 9);
+static constexpr uint32_t G1_FLAG_CON_OVERFLOW = (1u << 10);
 
 struct alignas(16) G1Float4 {
     float x, y, z, w;
@@ -125,39 +130,78 @@ struct alignas(16) G1CudaModel {
     G1ContactPoint pts[G1_NPTS];
 };
 
-// Runtime forward simulation configuration
+// Resident G1 robot task vectors (per-engine L1/RO-cached device allocation via G1EngineHandle)
+struct alignas(16) BMTaskConsts {
+    float q0[32];
+    float action_scale[32];
+    float soft_lo[32];
+    float soft_hi[32];
+    float ctrl_lo[32];
+    float ctrl_hi[32];
+};
+static_assert(sizeof(BMTaskConsts) == 768, "BMTaskConsts must be 768 bytes");
+
+// Per-instance engine handle owning immutable device copies of G1CudaModel (+ optional BMTaskConsts).
+// Zero mutable process-wide globals; 100% multi-instance & multi-GPU safe!
+struct G1EngineHandle {
+    int           device_id;
+    G1CudaModel*  d_model;
+    BMTaskConsts* d_bm;
+    uint64_t      model_hash;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void*       g1_engine_create(const G1CudaModel* h_model, const BMTaskConsts* h_bm, int device_id);
+void        g1_engine_destroy(void* handle);
+const void* g1_engine_model_ptr(const void* handle);
+const void* g1_engine_bm_ptr(const void* handle);
+uint64_t    g1_engine_model_hash(const void* handle);
+#ifdef __cplusplus
+}
+#endif
+
+// Runtime forward simulation configuration (64 B, 16-byte aligned)
 struct alignas(16) G1SimConfig {
-    int32_t num_worlds;
-    int32_t substeps;
-    int32_t max_iterations;         // Newton max iterations (default 12; converges in 2-5!)
-    int32_t use_implicit_stiffness; // 1 = kv + dt*kp (default), 0 = kv
-    int32_t warm_start;             // 1 = warm-start v_cur from previous substep v_star
-    int32_t enable_gravity;         // 1 = normal, 0 = zero-g
-    int32_t record_tape;            // 0 = pure forward, 1 = record 544B G1SubstepTape
-    int32_t _pad0;
-    float   dt;
-    float   solver_tol;             // Newton gradient infinity-norm tolerance (default 1e-4)
-    float   floor_friction;
-    float   _pad1;
+    int32_t            num_worlds;
+    int32_t            substeps;
+    int32_t            max_iterations;         // Newton max iterations (default 12; converges in 2-5!)
+    int32_t            use_implicit_stiffness; // 1 = kv + dt*kp (default), 0 = kv
+    int32_t            warm_start;             // 1 = warm-start v_cur from previous substep v_star
+    int32_t            enable_gravity;         // 1 = normal, 0 = zero-g
+    int32_t            record_tape;            // 0 = pure forward, 1 = record 576B G1SubstepTape
+    int32_t            _pad0;
+    float              dt;
+    float              solver_tol;             // Newton gradient infinity-norm tolerance (default 1e-4)
+    float              floor_friction;
+    float              _pad1;
+    const G1CudaModel* model;                  // per-engine device G1CudaModel* (L1/RO-cached)
+    uint32_t*          stats_counters;         // optional [4] device uint32: [nonconv, failed, con_overflow, substeps]
 };
+static_assert(sizeof(G1SimConfig) == 64, "G1SimConfig must be 64 bytes");
 
-// Runtime adjoint configuration
+// Runtime adjoint configuration (64 B, 16-byte aligned)
 struct alignas(16) G1AdjConfig {
-    int32_t num_worlds;
-    int32_t substeps;
-    int32_t clamp_mode;             // 0 = keep -kv on clamped, 1 = exact drop, 2 = soft clamp exp(-o/delta)
-    int32_t use_implicit_stiffness;
-    float   clamp_soft;             // soft clamp width delta (e.g. 0.2f)
-    float   grad_decay;             // per-control-step state cotangent decay (1.0f = exact)
-    float   impulse_clip;           // <= 0 off; > 0 caps per-contact explicit geometric partials
-    float   dt;
-    float   floor_friction;
-    int32_t enable_gravity;
-    int32_t _pad0, _pad1;
+    int32_t            num_worlds;
+    int32_t            substeps;
+    int32_t            clamp_mode;             // 0 = keep -kv on clamped, 1 = exact drop, 2 = soft clamp exp(-o/delta)
+    int32_t            use_implicit_stiffness;
+    float              clamp_soft;             // soft clamp width delta (e.g. 0.2f)
+    float              grad_decay;             // per-control-step state cotangent decay (1.0f = exact)
+    float              impulse_clip;           // <= 0 off; > 0 caps per-contact explicit geometric partials
+    float              dt;
+    float              floor_friction;
+    int32_t            enable_gravity;
+    int32_t            _pad0;                  // IEEE-754 float bits for opt-in adj_vel_damp (0 == 0.0f)
+    int32_t            allow_nonconv;          // 0 = fail-closed on G1_FLAG_NONCONV (default!), 1 = legacy opt-out
+    const G1CudaModel* model;                  // per-engine device G1CudaModel* (L1/RO-cached)
+    uint8_t*           adj_failed_out;         // optional default [W] adj_failed buffer when launch arg is nullptr
 };
+static_assert(sizeof(G1AdjConfig) == 64, "G1AdjConfig must be 64 bytes");
 
-// Ultra-compact per-substep tape record for exact analytical SPD IFT adjoint (544 B / world / substep!)
-// 4 substeps x 4096 worlds x 544 B = 8.9 MB -> fits 100% inside RTX 4090 72 MB L2 cache!
+// Ultra-compact per-substep tape record for exact analytical SPD IFT adjoint (576 B / world / substep!)
+// 4 substeps x 4096 worlds x 576 B = 9.4 MB -> fits 100% inside RTX 4090 72 MB L2 cache!
 struct alignas(16) G1SubstepTape {
     float    q_in[G1_NQ];                 // 144 B (offset 0)
     float    v_in[G1_NV];                 // 140 B (offset 144)
@@ -165,8 +209,8 @@ struct alignas(16) G1SubstepTape {
     uint32_t act_clamp_mask;              //   4 B (offset 424): bit i = actuator i saturated
     uint32_t lim_active_mask;             //   4 B (offset 428): bit i = limit i active
     uint32_t lim_sign_mask;               //   4 B (offset 432): bit i = 1 (lower) / 0 (upper)
-    uint32_t n_contacts_flags;            //   4 B (offset 436): n_contacts(0..7) | nonconv(8) | failed(9)
-    uint16_t con_meta[G1_MAX_CONTACTS];   //  96 B (offset 440): pt_idx(0..6) | facet_mask a0..a3 (bits 7..10)
-    uint32_t _pad[2];                     //   8 B (offset 536) -> total 544 B
+    uint32_t n_contacts_flags;            //   4 B (offset 436): n_contacts(0..7) | nonconv(8) | failed(9) | overflow(10)
+    uint16_t con_meta[G1_MAX_CONTACTS];   // 128 B (offset 440): pt_idx(0..6) | facet_mask a0..a3 (bits 7..10)
+    uint32_t _pad[2];                     //   8 B (offset 568) -> total 576 B
 };
-static_assert(sizeof(G1SubstepTape) == 544, "G1SubstepTape must be exactly 544 bytes");
+static_assert(sizeof(G1SubstepTape) == 576, "G1SubstepTape must be exactly 576 bytes");

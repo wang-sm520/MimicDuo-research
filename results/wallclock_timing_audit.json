@@ -1,0 +1,657 @@
+{
+  "policy": "Strict wall-clock accounting: every method is audited for BOTH pure-training loop time (internal trainer clock) AND process-start-to-checkpoint-delivery E2E time (including Python/data loading, CUDA graph capture, and JAX/XLA/Triton AOT/JIT compile). No checkpoint that exceeded a nominal cutoff is plotted at that nominal timestamp on E2E curves.",
+  "methods": {
+    "mimicduo_pelvis_s2r_8m_sprint": {
+      "display_name": "MimicDuo-Pelvis Fast-8m Sprint (Ours)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 15.78,
+      "torch_alloc_vram_gb": 14.76,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "8m schedule (lr_decay=14500, ema_ramp=2800, exam_s2=35s); 6-way concurrent launch overhead=35.5s vs 13.6s standalone",
+      "checkpoints_e2e_measured": {
+        "wall_6m.pt": {
+          "pure_train_min": 6.0,
+          "e2e_6way_min": 6.6,
+          "e2e_single_est_min": 6.23
+        },
+        "wall_7m.pt": {
+          "pure_train_min": 7.0,
+          "e2e_6way_min": 7.58,
+          "e2e_single_est_min": 7.23
+        },
+        "wall_7.7m.pt": {
+          "pure_train_min": 7.7,
+          "e2e_6way_min": 8.28,
+          "e2e_single_est_min": 7.93
+        },
+        "wall_8m.pt": {
+          "pure_train_min": 8.0,
+          "e2e_6way_min": 8.59,
+          "e2e_single_est_min": 8.23
+        }
+      }
+    },
+    "mimicduo_pelvis_s2r_10m_sprint": {
+      "display_name": "MimicDuo-Pelvis Fast-10m Sprint (Ours)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 15.77,
+      "torch_alloc_vram_gb": 14.76,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "10m schedule (lr_decay=18000, ema_ramp=3500, exam_s2=45s); 6-way concurrent launch overhead=34.4s vs 13.6s standalone",
+      "checkpoints_e2e_measured": {
+        "wall_6m.pt": {
+          "pure_train_min": 6.0,
+          "e2e_6way_min": 6.55,
+          "e2e_single_est_min": 6.23
+        },
+        "wall_8m.pt": {
+          "pure_train_min": 8.0,
+          "e2e_6way_min": 8.55,
+          "e2e_single_est_min": 8.23
+        },
+        "wall_9.7m.pt": {
+          "pure_train_min": 9.7,
+          "e2e_6way_min": 10.25,
+          "e2e_single_est_min": 9.93
+        },
+        "wall_10m.pt": {
+          "pure_train_min": 10.0,
+          "e2e_6way_min": 10.56,
+          "e2e_single_est_min": 10.23
+        }
+      }
+    },
+    "mimicduo_pelvis_s2r_15m": {
+      "display_name": "MimicDuo-Pelvis (Sim2Real, Ours)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 15.81,
+      "torch_alloc_vram_gb": 14.76,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "15m budget (strict E2E checkpoint at t=14.3m pure / 14.52m E2E)",
+      "setup_compile_warm_s": 13.58,
+      "setup_compile_cold_s": 39.3,
+      "checkpoints_15m_table": {
+        "strict_lt15m_e2e": {
+          "ckpt": "wall_14.3m.pt",
+          "pure_train_s": 858.2,
+          "pure_train_min": 14.3,
+          "process_to_ckpt_s": 871.78,
+          "process_to_ckpt_min": 14.53,
+          "iters_mean": 25707
+        },
+        "pure_15m": {
+          "ckpt": "wall_15m.pt",
+          "pure_train_s": 900.3,
+          "pure_train_min": 15.0,
+          "process_to_ckpt_s": 913.85,
+          "process_to_ckpt_min": 15.23,
+          "iters_mean": 26960
+        }
+      },
+      "anytime_e2e_offset_s": 13.58,
+      "per_seed": {
+        "s0": {
+          "total_e2e_s": 914.09,
+          "setup_and_capture_s": 13.49,
+          "capture_only_s": 0.93,
+          "torch_alloc_vram_gb": 14.76,
+          "ckpts": {
+            "wall_2m.pt": {
+              "pure_train_s": 120.2,
+              "iter": 3700,
+              "e2e_s": 133.69,
+              "e2e_min": 2.228
+            },
+            "wall_3m.pt": {
+              "pure_train_s": 180.2,
+              "iter": 5320,
+              "e2e_s": 193.69,
+              "e2e_min": 3.228
+            },
+            "wall_5m.pt": {
+              "pure_train_s": 300.1,
+              "iter": 9000,
+              "e2e_s": 313.59,
+              "e2e_min": 5.226
+            },
+            "wall_6m.pt": {
+              "pure_train_s": 360.1,
+              "iter": 10780,
+              "e2e_s": 373.59,
+              "e2e_min": 6.226
+            },
+            "wall_10m.pt": {
+              "pure_train_s": 600.0,
+              "iter": 18000,
+              "e2e_s": 613.49,
+              "e2e_min": 10.225
+            },
+            "wall_12.4m.pt": {
+              "pure_train_s": 744.2,
+              "iter": 22260,
+              "e2e_s": 757.69,
+              "e2e_min": 12.628
+            },
+            "wall_14.3m.pt": {
+              "pure_train_s": 858.2,
+              "iter": 25710,
+              "e2e_s": 871.69,
+              "e2e_min": 14.528
+            },
+            "wall_15m.pt": {
+              "pure_train_s": 900.3,
+              "iter": 27010,
+              "e2e_s": 913.79,
+              "e2e_min": 15.23
+            }
+          }
+        },
+        "s1": {
+          "total_e2e_s": 914.38,
+          "setup_and_capture_s": 13.78,
+          "capture_only_s": 0.93,
+          "torch_alloc_vram_gb": 14.76,
+          "ckpts": {
+            "wall_2m.pt": {
+              "pure_train_s": 120.1,
+              "iter": 3750,
+              "e2e_s": 133.88,
+              "e2e_min": 2.231
+            },
+            "wall_3m.pt": {
+              "pure_train_s": 180.2,
+              "iter": 5400,
+              "e2e_s": 193.98,
+              "e2e_min": 3.233
+            },
+            "wall_5m.pt": {
+              "pure_train_s": 300.1,
+              "iter": 9130,
+              "e2e_s": 313.88,
+              "e2e_min": 5.231
+            },
+            "wall_6m.pt": {
+              "pure_train_s": 360.1,
+              "iter": 10930,
+              "e2e_s": 373.88,
+              "e2e_min": 6.231
+            },
+            "wall_10m.pt": {
+              "pure_train_s": 600.0,
+              "iter": 18270,
+              "e2e_s": 613.78,
+              "e2e_min": 10.23
+            },
+            "wall_12.4m.pt": {
+              "pure_train_s": 744.1,
+              "iter": 22600,
+              "e2e_s": 757.88,
+              "e2e_min": 12.631
+            },
+            "wall_14.3m.pt": {
+              "pure_train_s": 858.2,
+              "iter": 26030,
+              "e2e_s": 871.98,
+              "e2e_min": 14.533
+            },
+            "wall_15m.pt": {
+              "pure_train_s": 900.3,
+              "iter": 27270,
+              "e2e_s": 914.08,
+              "e2e_min": 15.235
+            }
+          }
+        },
+        "s2": {
+          "total_e2e_s": 913.97,
+          "setup_and_capture_s": 13.47,
+          "capture_only_s": 0.94,
+          "torch_alloc_vram_gb": 14.76,
+          "ckpts": {
+            "wall_2m.pt": {
+              "pure_train_s": 120.3,
+              "iter": 3670,
+              "e2e_s": 133.77,
+              "e2e_min": 2.23
+            },
+            "wall_3m.pt": {
+              "pure_train_s": 180.3,
+              "iter": 5270,
+              "e2e_s": 193.77,
+              "e2e_min": 3.23
+            },
+            "wall_5m.pt": {
+              "pure_train_s": 300.1,
+              "iter": 8910,
+              "e2e_s": 313.57,
+              "e2e_min": 5.226
+            },
+            "wall_6m.pt": {
+              "pure_train_s": 360.1,
+              "iter": 10670,
+              "e2e_s": 373.57,
+              "e2e_min": 6.226
+            },
+            "wall_10m.pt": {
+              "pure_train_s": 600.2,
+              "iter": 17860,
+              "e2e_s": 613.67,
+              "e2e_min": 10.228
+            },
+            "wall_12.4m.pt": {
+              "pure_train_s": 744.1,
+              "iter": 22010,
+              "e2e_s": 757.57,
+              "e2e_min": 12.626
+            },
+            "wall_14.3m.pt": {
+              "pure_train_s": 858.2,
+              "iter": 25380,
+              "e2e_s": 871.67,
+              "e2e_min": 14.528
+            },
+            "wall_15m.pt": {
+              "pure_train_s": 900.2,
+              "iter": 26600,
+              "e2e_s": 913.67,
+              "e2e_min": 15.228
+            }
+          }
+        }
+      }
+    },
+    "mimicduo_pelvis_bare_15m": {
+      "display_name": "MimicDuo-Pelvis (Bare-Sim, Ours)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 15.78,
+      "torch_alloc_vram_gb": 14.74,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "native_stop_rule": "15m budget (strict E2E checkpoint at t=14.3m pure / 14.52m warm, 14.95m cold)",
+      "setup_compile_warm_s": 13.58,
+      "setup_compile_cold_s": 39.29,
+      "note": "Ran with fresh per-GPU /dev/shm Triton cache (cold JIT capture=20.2s vs 0.93s warm); still < 15.00m E2E even cold!",
+      "checkpoints_15m_table": {
+        "strict_lt15m_e2e": {
+          "ckpt": "wall_14.3m.pt",
+          "pure_train_s": 858.1,
+          "pure_train_min": 14.3,
+          "process_to_ckpt_warm_s": 871.68,
+          "process_to_ckpt_warm_min": 14.53,
+          "process_to_ckpt_cold_s": 897.39,
+          "process_to_ckpt_cold_min": 14.96,
+          "iters_mean": 25797
+        },
+        "pure_15m": {
+          "ckpt": "wall_15m.pt",
+          "pure_train_s": 900.2,
+          "pure_train_min": 15.0,
+          "process_to_ckpt_cold_s": 939.52,
+          "process_to_ckpt_cold_min": 15.66,
+          "iters_mean": 27117
+        }
+      },
+      "anytime_e2e_offset_s": 13.58,
+      "per_seed": {
+        "s0": {
+          "total_e2e_s": 940.18,
+          "setup_and_capture_s": 39.58,
+          "capture_only_s": 20.37,
+          "torch_alloc_vram_gb": 14.74,
+          "ckpts": {
+            "wall_2m.pt": {
+              "pure_train_s": 120.1,
+              "iter": 3720,
+              "e2e_s": 159.68,
+              "e2e_min": 2.661
+            },
+            "wall_3m.pt": {
+              "pure_train_s": 180.3,
+              "iter": 5140,
+              "e2e_s": 219.88,
+              "e2e_min": 3.665
+            },
+            "wall_5m.pt": {
+              "pure_train_s": 300.0,
+              "iter": 8870,
+              "e2e_s": 339.58,
+              "e2e_min": 5.66
+            },
+            "wall_6m.pt": {
+              "pure_train_s": 360.1,
+              "iter": 10670,
+              "e2e_s": 399.68,
+              "e2e_min": 6.661
+            },
+            "wall_10m.pt": {
+              "pure_train_s": 600.3,
+              "iter": 18030,
+              "e2e_s": 639.88,
+              "e2e_min": 10.665
+            },
+            "wall_12.4m.pt": {
+              "pure_train_s": 744.1,
+              "iter": 22350,
+              "e2e_s": 783.68,
+              "e2e_min": 13.061
+            },
+            "wall_14.3m.pt": {
+              "pure_train_s": 858.1,
+              "iter": 25890,
+              "e2e_s": 897.68,
+              "e2e_min": 14.961
+            },
+            "wall_15m.pt": {
+              "pure_train_s": 900.3,
+              "iter": 27220,
+              "e2e_s": 939.88,
+              "e2e_min": 15.665
+            }
+          }
+        },
+        "s1": {
+          "total_e2e_s": 939.74,
+          "setup_and_capture_s": 39.14,
+          "capture_only_s": 20.01,
+          "torch_alloc_vram_gb": 14.74,
+          "ckpts": {
+            "wall_2m.pt": {
+              "pure_train_s": 120.3,
+              "iter": 3710,
+              "e2e_s": 159.44,
+              "e2e_min": 2.657
+            },
+            "wall_3m.pt": {
+              "pure_train_s": 180.2,
+              "iter": 5110,
+              "e2e_s": 219.34,
+              "e2e_min": 3.656
+            },
+            "wall_5m.pt": {
+              "pure_train_s": 300.2,
+              "iter": 8830,
+              "e2e_s": 339.34,
+              "e2e_min": 5.656
+            },
+            "wall_6m.pt": {
+              "pure_train_s": 360.2,
+              "iter": 10620,
+              "e2e_s": 399.34,
+              "e2e_min": 6.656
+            },
+            "wall_10m.pt": {
+              "pure_train_s": 600.3,
+              "iter": 17940,
+              "e2e_s": 639.44,
+              "e2e_min": 10.657
+            },
+            "wall_12.4m.pt": {
+              "pure_train_s": 744.2,
+              "iter": 22290,
+              "e2e_s": 783.34,
+              "e2e_min": 13.056
+            },
+            "wall_14.3m.pt": {
+              "pure_train_s": 858.1,
+              "iter": 25800,
+              "e2e_s": 897.24,
+              "e2e_min": 14.954
+            },
+            "wall_15m.pt": {
+              "pure_train_s": 900.3,
+              "iter": 27120,
+              "e2e_s": 939.44,
+              "e2e_min": 15.657
+            }
+          }
+        },
+        "s2": {
+          "total_e2e_s": 939.54,
+          "setup_and_capture_s": 39.14,
+          "capture_only_s": 20.2,
+          "torch_alloc_vram_gb": 14.74,
+          "ckpts": {
+            "wall_2m.pt": {
+              "pure_train_s": 120.1,
+              "iter": 3690,
+              "e2e_s": 159.24,
+              "e2e_min": 2.654
+            },
+            "wall_3m.pt": {
+              "pure_train_s": 180.3,
+              "iter": 5100,
+              "e2e_s": 219.44,
+              "e2e_min": 3.657
+            },
+            "wall_5m.pt": {
+              "pure_train_s": 300.2,
+              "iter": 8800,
+              "e2e_s": 339.34,
+              "e2e_min": 5.656
+            },
+            "wall_6m.pt": {
+              "pure_train_s": 360.1,
+              "iter": 10580,
+              "e2e_s": 399.24,
+              "e2e_min": 6.654
+            },
+            "wall_10m.pt": {
+              "pure_train_s": 600.1,
+              "iter": 17860,
+              "e2e_s": 639.24,
+              "e2e_min": 10.654
+            },
+            "wall_12.4m.pt": {
+              "pure_train_s": 744.3,
+              "iter": 22200,
+              "e2e_s": 783.44,
+              "e2e_min": 13.057
+            },
+            "wall_14.3m.pt": {
+              "pure_train_s": 858.1,
+              "iter": 25700,
+              "e2e_s": 897.24,
+              "e2e_min": 14.954
+            },
+            "wall_15m.pt": {
+              "pure_train_s": 900.1,
+              "iter": 27010,
+              "e2e_s": 939.24,
+              "e2e_min": 15.654
+            }
+          }
+        }
+      }
+    },
+    "mimicnow_15m": {
+      "display_name": "MimicNow (Official 15m)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 24.1,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "Official 900s process-to-checkpoint wall-clock budget (deadline_met=true)",
+      "setup_compile_warm_s": 280.0,
+      "note": "Official repo counts Newton/Warp init + compile inside 900s budget -> ~8.5-10.3m pure train, 14.87m E2E.",
+      "process_to_ckpt_s_seeds": [
+        892.45,
+        892.34,
+        892.31
+      ],
+      "process_to_ckpt_s": 892.37,
+      "process_to_ckpt_min": 14.87,
+      "pure_train_min_est": 9.72
+    },
+    "blinkmimic2_native": {
+      "display_name": "BlinkMimic v2 (Native 6.5k)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 21.8,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "native_stop_rule": "Official 6,500 PPO iterations (natural stop at 13.88m E2E)",
+      "setup_compile_warm_s": 39.5,
+      "pure_train_s": 793.2,
+      "pure_train_min": 13.22,
+      "process_to_ckpt_s": 832.7,
+      "process_to_ckpt_min": 13.88,
+      "anytime_e2e_offset_s": 39.5,
+      "note": "ckpt_006500 mtime delta from args.json: 817.1/815.6/814.4s + ~17s process startup -> 832.7s (13.88m) E2E."
+    },
+    "xmimic_v4_best1": {
+      "display_name": "XMimic v4 (best1, Bare-Sim)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 27.9,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "native_stop_rule": "60m run with t5m/10m/15m/30m/60m ckpts; s0 NaN @ 8.76m (14,000 iters) disclosed",
+      "setup_compile_warm_s": 70.0,
+      "setup_compile_cold_s": 454.0,
+      "pure_15m_e2e_warm_s": 969.7,
+      "pure_15m_e2e_warm_min": 16.16,
+      "pure_15m_e2e_cold_min": 22.57,
+      "anytime_e2e_offset_s": 70.0,
+      "note": "Internal clock explicitly excludes ~58s setup + 12s warm (or 396s cold) XLA AOT compile -> nominal t15m delivered at 16.16m warm E2E (22.57m cold E2E). Plotted at true E2E (6.16/11.16/16.16/31.16/61.16m)."
+    },
+    "xmimic_v4_sim2real1_tilt": {
+      "display_name": "XMimic v4 (sim2real1, tilt)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 27.9,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "60m run; official --form sim2real1 defaults to obs_mode=tilt (no yaw) & w_self_col=-2.0 in WM only",
+      "setup_compile_warm_s": 74.8,
+      "setup_compile_cold_s": 457.2,
+      "pure_15m_e2e_warm_s": 974.8,
+      "pure_15m_e2e_warm_min": 16.25,
+      "pure_15m_e2e_cold_s": 1357.2,
+      "pure_15m_e2e_cold_min": 22.62,
+      "anytime_e2e_offset_s": 74.8
+    },
+    "xmimic_v4_sim2real1_default": {
+      "display_name": "XMimic v4 (sim2real1, default obs)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 27.9,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "60m run; sensing-matched --obs_mode default control",
+      "setup_compile_warm_s": 74.8,
+      "setup_compile_cold_s": 450.0,
+      "pure_15m_e2e_warm_min": 16.25,
+      "pure_15m_e2e_cold_s": 1350.0,
+      "pure_15m_e2e_cold_min": 22.5,
+      "anytime_e2e_offset_s": 74.8
+    },
+    "nablapo_v011": {
+      "display_name": "NablaPO v0.1.1 (RTX 6000D*)",
+      "gpu": "1x RTX 6000D (86 GB, OOM on 5090)",
+      "peak_vram_gb_nvml": 77.1,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "native_stop_rule": "Official repo targets 35m on 80GB GPU; we evaluate 5/10/15/30/60m ckpts",
+      "setup_compile_warm_s": 33.0,
+      "pure_15m_e2e_s": 933.0,
+      "pure_15m_e2e_min": 15.55,
+      "anytime_e2e_offset_s": 33.0,
+      "note": "Requires 64.5-77.1 GB VRAM (33.6 GiB replay buffer + 8192 envs) -> OOM on 32GB RTX 5090; trains on 129,418 clips (69 shorter/filtered clips excluded)."
+    },
+    "instanttrack": {
+      "display_name": "InstantTrack (15m / 60m)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 22.4,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "native_stop_rule": "60m PPO run with t5m/10m/15m/30m/60m ckpts",
+      "setup_compile_warm_s": 31.7,
+      "setup_compile_cold_s": 57.0,
+      "pure_15m_e2e_s": 940.1,
+      "pure_15m_e2e_min": 15.67,
+      "anytime_e2e_offset_s": 40.1
+    },
+    "mimicduo_pre_kda_60m": {
+      "display_name": "MimicDuo Pre-KDA (Torso, 60m)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 17.88,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "native_stop_rule": "Pre-KDA independent 60m long-horizon contrast (s0)",
+      "setup_compile_warm_s": 175.0,
+      "pure_15m_e2e_min": 17.92,
+      "pure_60m_e2e_min": 62.92,
+      "anytime_e2e_offset_s": 175.0
+    },
+    "mimicnow_60m": {
+      "display_name": "MimicNow (60m Supplement)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 31.9,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": true,
+      "process_to_ckpt_s": 3592.3,
+      "process_to_ckpt_min": 59.87,
+      "pure_train_min_est": 38.4,
+      "anytime_e2e_offset_s": 0.0
+    },
+    "partymimic_60m": {
+      "display_name": "PartyMimic (60m Supplement)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 32.0,
+      "world_model": true,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "process_to_ckpt_min": 61.17,
+      "pure_train_min_est": 53.63
+    },
+    "supermimic_orig_60m": {
+      "display_name": "SuperMimic (Orig MLP, 60m)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 15.09,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "setup_compile_warm_s": 25.0
+    },
+    "nablamimic_v02_60m": {
+      "display_name": "NablaMimic v0.2 (NablaEngine, 6000D*)",
+      "gpu": "1x RTX 6000D (86 GB, OOM on 5090)",
+      "peak_vram_gb_nvml": 54.26,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "setup_compile_warm_s": 60.0
+    },
+    "nablamimic_g1cuda_60m": {
+      "display_name": "NablaMimic v0.2 (G1CUDA, 60m)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 23.48,
+      "world_model": false,
+      "deployable_actor": true,
+      "sim2real_dr_sc": false,
+      "setup_compile_warm_s": 25.0
+    },
+    "p4_kda_decoupling_4090": {
+      "display_name": "KDA Equal-Iter / Equal-Wall Decoupling (RTX 4090)",
+      "gpu": "1x RTX 4090 (48 GB)",
+      "pre_kda_13560_iters_pure_s": 900.5,
+      "post_kda_13560_iters_pure_s": 602.0,
+      "real_e2e_wall_speedup": 1.496,
+      "post_kda_15m_iters": 20590,
+      "post_kda_pelvis_15m_iters": 21100,
+      "peak_vram_pre_gb": 17.48,
+      "peak_vram_post_gb": 15.6
+    }
+  }
+}

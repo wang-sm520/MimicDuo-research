@@ -76,54 +76,6 @@ def build_library(force: bool = False, verbose: bool = True, extra_flags: list[s
     return out_so
 
 
-def build_jax_ffi_library(
-    jax_include_dir: str | Path,
-    force: bool = False,
-    verbose: bool = True,
-) -> Path:
-    """Compile libg1cuda_jax_ffi_<arch>.so (static CUDA runtime) with XLA GPU FFI handlers."""
-    BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    arch = detect_arch()
-    out_so = BUILD_DIR / f"libg1cuda_jax_ffi_{arch}.so"
-    src_files = [
-        CSRC_DIR / "g1_jax_ffi.cu",
-        CSRC_DIR / "g1_cuda.cu",
-        CSRC_DIR / "g1_forward.cu",
-        CSRC_DIR / "g1_adjoint.cu",
-        CSRC_DIR / "g1_math.cuh",
-        CSRC_DIR / "g1_model.h",
-    ]
-    if not force and out_so.exists():
-        out_mtime = out_so.stat().st_mtime
-        if all(f.stat().st_mtime <= out_mtime for f in src_files):
-            return out_so
-
-    nvcc = find_nvcc()
-    cmd = [
-        nvcc,
-        "-O3",
-        "-std=c++17",
-        f"-arch={arch}",
-        "--shared",
-        "--cudart", "static",
-        "-Xcompiler", "-fPIC",
-        "-I", str(CSRC_DIR),
-        "-I", str(jax_include_dir),
-        str(CSRC_DIR / "g1_jax_ffi.cu"),
-        "-o", str(out_so),
-    ]
-    if verbose:
-        print(f"[g1cuda.build] Compiling {out_so.name}: {' '.join(cmd)}", flush=True)
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if verbose and res.stderr:
-        print(res.stderr, file=sys.stderr, flush=True)
-    if res.returncode != 0:
-        if res.stdout:
-            print(res.stdout, file=sys.stderr)
-        raise RuntimeError(f"nvcc jax_ffi build failed with exit code {res.returncode}")
-    return out_so
-
-
 def build_task_library(
     arch: str | None = None,
     force: bool = False,
@@ -190,14 +142,11 @@ def build_task_libraries(
 
 if __name__ == "__main__":
     if "--task-lib" in sys.argv:
-        arches: tuple[str, ...] = ("sm_89", "sm_120")
+        arches: tuple[str, ...] = (detect_arch(),)
         if "--arch" in sys.argv:
             idx = sys.argv.index("--arch")
             if idx + 1 < len(sys.argv):
-                arches = tuple(sys.argv[idx + 1].split(","))
+                arches = tuple(a.strip() for a in sys.argv[idx + 1].split(",") if a.strip())
         build_task_libraries(arches=arches, force=True, verbose=True)
-    elif "--jax-ffi" in sys.argv:
-        import jax.ffi
-        build_jax_ffi_library(jax.ffi.include_dir(), force=True, verbose=True)
     else:
         build_library(force=True, verbose=True)

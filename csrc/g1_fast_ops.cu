@@ -1639,6 +1639,7 @@ k_hist_update_bf16_vjp(
 // Fused a_pi_bf16 -> save api_buf -> +act_noise -> +delta_t -> ctrl_of_indexed (ZERO glue kernels!)
 __global__ void __launch_bounds__(256)
 k_action_to_ctrl_fwd(
+    const BMTaskConsts* __restrict__ bm,
     int32_t              W,
     int32_t              residual_action,
     const __nv_bfloat16* __restrict__ a_pi_bf16, // [W, 29]
@@ -1669,13 +1670,14 @@ k_action_to_ctrl_fwd(
     if (delta_t   != nullptr) ae += delta_t[idx];
     out_a_exec[idx] = ae;
 
-    const float b = residual_action ? ref_qpos[(size_t)fn * G1_NQ + 7 + j] : d_bm_consts.q0[j];
-    const float raw = fmaf(d_bm_consts.action_scale[j], ae, b);
-    out_ctrl[idx] = fminf(fmaxf(raw, d_bm_consts.ctrl_lo[j]), d_bm_consts.ctrl_hi[j]);
+    const float b = residual_action ? ref_qpos[(size_t)fn * G1_NQ + 7 + j] : __ldg(&bm->q0[j]);
+    const float raw = fmaf(__ldg(&bm->action_scale[j]), ae, b);
+    out_ctrl[idx] = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[j])), __ldg(&bm->ctrl_hi[j]));
 }
 
 __global__ void __launch_bounds__(256)
 k_action_to_ctrl_bwd_combine(
+    const BMTaskConsts* __restrict__ bm,
     int32_t        W,
     int32_t        residual_action,
     const float*   __restrict__ a_exec,    // [W, 29]
@@ -1694,10 +1696,11 @@ k_action_to_ctrl_bwd_combine(
 
     float gt = (g_a_exec != nullptr) ? g_a_exec[idx] : 0.0f;
     if (g_ctrl != nullptr) {
-        const float b = residual_action ? ref_qpos[(size_t)f_next[w] * G1_NQ + 7 + j] : d_bm_consts.q0[j];
-        const float raw = fmaf(d_bm_consts.action_scale[j], a_exec[idx], b);
-        if (raw >= d_bm_consts.ctrl_lo[j] && raw <= d_bm_consts.ctrl_hi[j]) {
-            gt += g_ctrl[idx] * d_bm_consts.action_scale[j];
+        const float b = residual_action ? ref_qpos[(size_t)f_next[w] * G1_NQ + 7 + j] : __ldg(&bm->q0[j]);
+        const float sc = __ldg(&bm->action_scale[j]);
+        const float raw = fmaf(sc, a_exec[idx], b);
+        if (raw >= __ldg(&bm->ctrl_lo[j]) && raw <= __ldg(&bm->ctrl_hi[j])) {
+            gt += g_ctrl[idx] * sc;
         }
     }
     out_delta_grad_t[idx] = gt;
@@ -2515,6 +2518,7 @@ extern "C" int g1_launch_hist_update_bf16_vjp(
 }
 
 extern "C" int g1_launch_action_to_ctrl_fwd(
+    const BMTaskConsts* bm,
     int32_t        W,
     int32_t        residual_action,
     const void*    a_pi_bf16,
@@ -2529,10 +2533,11 @@ extern "C" int g1_launch_action_to_ctrl_fwd(
     int32_t*       out_f_next,
     cudaStream_t   stream
 ) {
+    if (bm == nullptr) return (int)cudaErrorInvalidValue;
     if (W <= 0) return 0;
     int grid = (W * G1_NU + 255) / 256;
     fast_ops::k_action_to_ctrl_fwd<<<grid, 256, 0, stream>>>(
-        W, residual_action,
+        bm, W, residual_action,
         reinterpret_cast<const __nv_bfloat16*>(a_pi_bf16),
         act_noise, delta_t, frame_cur, ref_last, ref_qpos,
         out_api_buf, out_a_exec, out_ctrl, out_f_next
@@ -2541,6 +2546,7 @@ extern "C" int g1_launch_action_to_ctrl_fwd(
 }
 
 extern "C" int g1_launch_action_to_ctrl_vjp(
+    const BMTaskConsts* bm,
     int32_t        W,
     int32_t        residual_action,
     float          kappa,
@@ -2556,11 +2562,12 @@ extern "C" int g1_launch_action_to_ctrl_vjp(
     void*          out_g_a_pi_bf16,
     cudaStream_t   stream
 ) {
+    if (bm == nullptr) return (int)cudaErrorInvalidValue;
     if (W <= 0) return 0;
     int total = W * G1_NU;
     int grid = (total + 255) / 256;
     fast_ops::k_action_to_ctrl_bwd_combine<<<grid, 256, 0, stream>>>(
-        W, residual_action, a_exec, f_next, ref_qpos, g_ctrl, g_a_exec,
+        bm, W, residual_action, a_exec, f_next, ref_qpos, g_ctrl, g_a_exec,
         out_delta_grad_t, g_work_tmp
     );
     if (kappa > 0.0f) {

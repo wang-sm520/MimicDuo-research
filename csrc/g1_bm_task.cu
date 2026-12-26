@@ -14,6 +14,7 @@
 #pragma once
 
 #include "g1_math.cuh"
+#include <cuda_bf16.h>
 #include <cmath>
 #include <cstdint>
 
@@ -28,40 +29,30 @@ static constexpr int BM_MBERR_DIM     = 239;
 static constexpr int BM_HIST_LEN      = 10;
 static constexpr int BM_NUM_TERMS     = 8;
 
-// Resident G1 robot task vectors (L1-cached __device__ memory, uploaded once)
-struct alignas(16) BMTaskConsts {
-    float q0[32];
-    float action_scale[32];
-    float soft_lo[32];
-    float soft_hi[32];
-    float ctrl_lo[32];
-    float ctrl_hi[32];
-};
-
 // Runtime task hyperparameters
 struct alignas(16) BMTaskCfg {
-    float   dt;                   // 0.02f
-    float   term_height;          // 0.25f
-    float   term_tilt;            // 0.80f
-    float   tp_w;                 // 2.0f
-    float   tp_dz0;               // 0.08f
-    float   tp_dtilt0;            // 0.10f
-    int32_t residual_action;      // 1 = residual around next ref frame, 0 = absolute around q0
-    int32_t action_rate_setpoint; // 1 = setpoint space (NablaMimic default), 0 = raw action space
+    float        dt;                   // 0.02f
+    float        term_height;          // 0.25f
+    float        term_tilt;            // 0.80f
+    float        tp_w;                 // 2.0f
+    float        tp_dz0;               // 0.08f
+    float        tp_dtilt0;            // 0.10f
+    int32_t      residual_action;      // 1 = residual around next ref frame, 0 = absolute around q0
+    int32_t      action_rate_setpoint; // 1 = setpoint space (NablaMimic default), 0 = raw action space
+    float        w_action_rate;        // default -0.1f (1st-order action smoothness weight)
+    float        w_action_acc;         // default  0.0f (2nd-order action acceleration weight on ||a_t - 2*a_{t-1} + a_{t-2}||^2)
+    int32_t      anchor_pelvis;        // 0 = legacy torso_link (b=15, lid=17, k=7), 1 = pelvis (b=0, lid=2, k=0)
+    int32_t      _pad1;
+    const float* prev2_action;         // [W, 29] optional a_{t-2} device pointer (nullptr disables acc penalty)
+    float*       gprev2_action;        // [W, 29] optional dL/d(a_{t-2}) output pointer for VJP (may be nullptr)
+    const G1CudaModel*  model;         // per-instance immutable G1CudaModel device pointer
+    const BMTaskConsts* bm;            // per-instance immutable BMTaskConsts device pointer
 };
-
-__device__ __align__(16) BMTaskConsts d_bm_consts;
+static_assert(sizeof(BMTaskCfg) == 80, "BMTaskCfg must be 80 bytes");
 
 __device__ __constant__ int32_t k_bm_link_ids[BM_NUM_BODIES] = {
     2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 24, 26, 28, 31
 };
-
-extern "C" int g1_upload_bm_consts(const BMTaskConsts* host_consts, cudaStream_t stream) {
-    cudaError_t err = cudaMemcpyToSymbolAsync(
-        d_bm_consts, host_consts, sizeof(BMTaskConsts), 0, cudaMemcpyHostToDevice, stream
-    );
-    return (int)err;
-}
 
 namespace bm_task {
 
@@ -141,7 +132,7 @@ __device__ __forceinline__ QuatW qw_yaw(QuatW q) {
     float b = 1.0f - 2.0f * (q.y * q.y + q.z * q.z);
     float h = 0.5f * atan2f(a, b);
     float sh, ch;
-    sincosf(h, &sh, &ch);
+    g1_sincos_exact(h, sh, ch);
     return QuatW{ch, 0.0f, 0.0f, sh};
 }
 
@@ -150,7 +141,7 @@ __device__ __forceinline__ QuatW qw_yaw_vjp(QuatW q, QuatW g_out) {
     float b = 1.0f - 2.0f * (q.y * q.y + q.z * q.z);
     float h = 0.5f * atan2f(a, b);
     float sh, ch;
-    sincosf(h, &sh, &ch);
+    g1_sincos_exact(h, sh, ch);
     float gh   = -sh * g_out.w + ch * g_out.z;
     float gyaw = 0.5f * gh;
     float r2   = fmaxf(a * a + b * b, 1e-12f);
@@ -333,10 +324,10 @@ k_bm_obs_rew_fwd(
         return;
     }
 
-    const float* q0_p      = q0_override      ? q0_override      : d_bm_consts.q0;
-    const float* scale_p   = scale_override   ? scale_override   : d_bm_consts.action_scale;
-    const float* soft_lo_p = soft_lo_override ? soft_lo_override : d_bm_consts.soft_lo;
-    const float* soft_hi_p = soft_hi_override ? soft_hi_override : d_bm_consts.soft_hi;
+    const float* q0_p      = q0_override      ? q0_override      : cfg.bm->q0;
+    const float* scale_p   = scale_override   ? scale_override   : cfg.bm->action_scale;
+    const float* soft_lo_p = soft_lo_override ? soft_lo_override : cfg.bm->soft_lo;
+    const float* soft_hi_p = soft_hi_override ? soft_hi_override : cfg.bm->soft_hi;
 
     const size_t rc_idx   = (ref_idx_cur  != nullptr) ? (size_t)ref_idx_cur[w]  : (size_t)w;
     const size_t rp_idx   = (ref_idx_prev != nullptr) ? (size_t)ref_idx_prev[w] : (size_t)w;
@@ -364,18 +355,20 @@ k_bm_obs_rew_fwd(
     );
 
     // 2. Anchor pose & re-anchor frame (uniform across warp -> L1 broadcast)
+    const int anc_lid = (cfg.anchor_pelvis != 0) ? BM_PELVIS_LID : BM_TORSO_LID;
+    const int anc_k   = (cfg.anchor_pelvis != 0) ? 0 : BM_ANCHOR_K;
     float3 ra_p = v3_make(
-        xpos[xp_base + BM_TORSO_LID * 3 + 0],
-        xpos[xp_base + BM_TORSO_LID * 3 + 1],
-        xpos[xp_base + BM_TORSO_LID * 3 + 2]
+        xpos[xp_base + anc_lid * 3 + 0],
+        xpos[xp_base + anc_lid * 3 + 1],
+        xpos[xp_base + anc_lid * 3 + 2]
     );
-    QuatW  ra_q = qw_from_wxyz(xquat_wxyz + xq_base + BM_TORSO_LID * 4);
+    QuatW  ra_q = qw_from_wxyz(xquat_wxyz + xq_base + anc_lid * 4);
     float3 ma_p = v3_make(
-        ref_body_pos[rbp_base + BM_ANCHOR_K * 3 + 0],
-        ref_body_pos[rbp_base + BM_ANCHOR_K * 3 + 1],
-        ref_body_pos[rbp_base + BM_ANCHOR_K * 3 + 2]
+        ref_body_pos[rbp_base + anc_k * 3 + 0],
+        ref_body_pos[rbp_base + anc_k * 3 + 1],
+        ref_body_pos[rbp_base + anc_k * 3 + 2]
     );
-    QuatW  ma_q = qw_from_wxyz(ref_body_quat_wxyz + rbq_base + BM_ANCHOR_K * 4);
+    QuatW  ma_q = qw_from_wxyz(ref_body_quat_wxyz + rbq_base + anc_k * 4);
 
     float3 d_pos = v3_make(ra_p.x, ra_p.y, ma_p.z);
     QuatW  d_ori = qw_yaw(qw_mul(ra_q, qw_inv(ma_q)));
@@ -409,10 +402,12 @@ k_bm_obs_rew_fwd(
     float sum_blin = g1_warp_sum16(my_blin);
     float sum_bang = g1_warp_sum16(my_bang);
 
-    // 4. 29-joint action_rate + joint_limit + proprio in parallel (lanes 0..28)
+    // 4. 29-joint action_rate (+ optional 2nd-order action_acc) + joint_limit + proprio in parallel (lanes 0..28)
     const bool fresh = (is_fresh != nullptr) ? (is_fresh[w] != 0u) : false;
     const bool use_sp_rate = (cfg.residual_action != 0) && (cfg.action_rate_setpoint != 0);
+    const bool use_acc = (cfg.w_action_acc != 0.0f) && (cfg.prev2_action != nullptr);
     float my_act_sq = 0.0f;
+    float my_acc_sq = 0.0f;
     float my_jlim   = 0.0f;
     if (lane < G1_NU) {
         float a_j  = action[ab + lane];
@@ -434,6 +429,11 @@ k_bm_obs_rew_fwd(
             }
         }
         my_act_sq = chg * chg;
+        if (use_acc && !fresh) {
+            float pa2_j = cfg.prev2_action[ab + lane];
+            float acc_j = a_j - 2.0f * pa_j + pa2_j;
+            my_acc_sq = acc_j * acc_j;
+        }
 
         float qj  = q_next[qb + 7 + lane];
         float slo = soft_lo_p[lane];
@@ -447,6 +447,7 @@ k_bm_obs_rew_fwd(
         out_proprio[pb + 64 + lane] = a_j;
     }
     float act_sq   = g1_warp_sum(my_act_sq);
+    float acc_sq   = use_acc ? g1_warp_sum(my_acc_sq) : 0.0f;
     float jlim_pen = g1_warp_sum(my_jlim);
 
     // 5. Final scalar reward, term_pen, terminated, root proprio, anchor_rel, root_err
@@ -463,7 +464,10 @@ k_bm_obs_rew_fwd(
         float t_bori = dt * 1.0f * expf(-(sum_bori * inv14) / (0.4f * 0.4f));
         float t_blin = dt * 1.0f * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
         float t_bang = dt * 1.0f * expf(-(sum_bang * inv14) / (3.14f * 3.14f));
-        float t_arat = dt * (-0.1f) * act_sq;
+        float t_arat = dt * cfg.w_action_rate * act_sq;
+        if (use_acc) {
+            t_arat += dt * cfg.w_action_acc * acc_sq;
+        }
         float t_jlim = dt * (-2.0f) * jlim_pen;
 
         float rew = t_rpos + t_rori + t_bpos + t_bori + t_blin + t_bang + t_arat + t_jlim;
@@ -522,14 +526,16 @@ k_bm_obs_rew_fwd(
         // Anchor relative [9]
         float3 anc_pos = qw_rot_inv(ra_q, drp);
         QuatW  anc_q   = qw_mul(qw_inv(ra_q), ma_q);
-        float  anc_r6[6];
-        qw_rot6d(anc_q, anc_r6);
         size_t anb = (size_t)w * BM_ANCHOR_DIM;
         out_anchor_rel[anb + 0] = anc_pos.x;
         out_anchor_rel[anb + 1] = anc_pos.y;
         out_anchor_rel[anb + 2] = anc_pos.z;
-        #pragma unroll
-        for (int k = 0; k < 6; ++k) out_anchor_rel[anb + 3 + k] = anc_r6[k];
+        out_anchor_rel[anb + 3] = 1.0f - 2.0f * (anc_q.y * anc_q.y + anc_q.z * anc_q.z);
+        out_anchor_rel[anb + 4] = 2.0f * (anc_q.x * anc_q.y + anc_q.w * anc_q.z);
+        out_anchor_rel[anb + 5] = 2.0f * (anc_q.x * anc_q.z - anc_q.w * anc_q.y);
+        out_anchor_rel[anb + 6] = 2.0f * (anc_q.x * anc_q.y - anc_q.w * anc_q.z);
+        out_anchor_rel[anb + 7] = 1.0f - 2.0f * (anc_q.x * anc_q.x + anc_q.z * anc_q.z);
+        out_anchor_rel[anb + 8] = 2.0f * (anc_q.y * anc_q.z + anc_q.w * anc_q.x);
 
         // Root error [4]
         QuatW  qy_inv = qw_inv(qw_yaw(q_root));
@@ -598,10 +604,10 @@ k_bm_obs_rew_vjp(
     const int w = blockIdx.x * WPB + (threadIdx.x >> 5);
     if (w >= num_worlds) return;
 
-    const float* q0_p      = q0_override      ? q0_override      : d_bm_consts.q0;
-    const float* scale_p   = scale_override   ? scale_override   : d_bm_consts.action_scale;
-    const float* soft_lo_p = soft_lo_override ? soft_lo_override : d_bm_consts.soft_lo;
-    const float* soft_hi_p = soft_hi_override ? soft_hi_override : d_bm_consts.soft_hi;
+    const float* q0_p      = q0_override      ? q0_override      : cfg.bm->q0;
+    const float* scale_p   = scale_override   ? scale_override   : cfg.bm->action_scale;
+    const float* soft_lo_p = soft_lo_override ? soft_lo_override : cfg.bm->soft_lo;
+    const float* soft_hi_p = soft_hi_override ? soft_hi_override : cfg.bm->soft_hi;
 
     const size_t rc_idx   = (ref_idx_cur  != nullptr) ? (size_t)ref_idx_cur[w]  : (size_t)w;
     const size_t rp_idx   = (ref_idx_prev != nullptr) ? (size_t)ref_idx_prev[w] : (size_t)w;
@@ -635,11 +641,15 @@ k_bm_obs_rew_vjp(
         #pragma unroll
         for (int c = 0; c < 6; ++c) gcvel[cv_base + lane * 6 + c] = 0.0f;
     }
+    const bool fresh = (is_fresh != nullptr) ? (is_fresh[w] != 0u) : false;
+    const bool use_acc = (cfg.w_action_acc != 0.0f) && (cfg.prev2_action != nullptr);
     bool bad_in = g1_is_nonfinite(q_next[qb + lane])
                || (lane < 4 && g1_is_nonfinite(q_next[qb + 32 + lane]))
                || g1_is_nonfinite(v_next[vb + lane])
                || (lane < 3 && g1_is_nonfinite(v_next[vb + 32 + lane]))
-               || (lane < G1_NU && (g1_is_nonfinite(action[ab + lane]) || g1_is_nonfinite(prev_action[ab + lane])));
+               || (lane < G1_NU && (g1_is_nonfinite(action[ab + lane])
+                                 || g1_is_nonfinite(prev_action[ab + lane])
+                                 || (use_acc && !fresh && g1_is_nonfinite(cfg.prev2_action[ab + lane]))));
     if (__any_sync(G1_FULL_MASK, bad_in)) {
         if (gq_next != nullptr) {
             gq_next[qb + lane] = 0.0f;
@@ -650,26 +660,29 @@ k_bm_obs_rew_vjp(
             if (lane < 3) gv_next[vb + 32 + lane] = 0.0f;
         }
         if (lane < G1_NU) {
-            if (gaction != nullptr)      gaction[ab + lane]      = 0.0f;
-            if (gprev_action != nullptr) gprev_action[ab + lane] = 0.0f;
+            if (gaction != nullptr)           gaction[ab + lane]           = 0.0f;
+            if (gprev_action != nullptr)      gprev_action[ab + lane]      = 0.0f;
+            if (cfg.gprev2_action != nullptr) cfg.gprev2_action[ab + lane] = 0.0f;
         }
         return;
     }
     __syncwarp();
 
     // 2. Anchor pose & re-anchor frame
+    const int anc_lid = (cfg.anchor_pelvis != 0) ? BM_PELVIS_LID : BM_TORSO_LID;
+    const int anc_k   = (cfg.anchor_pelvis != 0) ? 0 : BM_ANCHOR_K;
     float3 ra_p = v3_make(
-        xpos[xp_base + BM_TORSO_LID * 3 + 0],
-        xpos[xp_base + BM_TORSO_LID * 3 + 1],
-        xpos[xp_base + BM_TORSO_LID * 3 + 2]
+        xpos[xp_base + anc_lid * 3 + 0],
+        xpos[xp_base + anc_lid * 3 + 1],
+        xpos[xp_base + anc_lid * 3 + 2]
     );
-    QuatW  ra_q = qw_from_wxyz(xquat_wxyz + xq_base + BM_TORSO_LID * 4);
+    QuatW  ra_q = qw_from_wxyz(xquat_wxyz + xq_base + anc_lid * 4);
     float3 ma_p = v3_make(
-        ref_body_pos[rbp_base + BM_ANCHOR_K * 3 + 0],
-        ref_body_pos[rbp_base + BM_ANCHOR_K * 3 + 1],
-        ref_body_pos[rbp_base + BM_ANCHOR_K * 3 + 2]
+        ref_body_pos[rbp_base + anc_k * 3 + 0],
+        ref_body_pos[rbp_base + anc_k * 3 + 1],
+        ref_body_pos[rbp_base + anc_k * 3 + 2]
     );
-    QuatW  ma_q = qw_from_wxyz(ref_body_quat_wxyz + rbq_base + BM_ANCHOR_K * 4);
+    QuatW  ma_q = qw_from_wxyz(ref_body_quat_wxyz + rbq_base + anc_k * 4);
 
     QuatW  q_rel_anc = qw_mul(ra_q, qw_inv(ma_q));
     float3 d_pos     = v3_make(ra_p.x, ra_p.y, ma_p.z);
@@ -805,20 +818,19 @@ k_bm_obs_rew_vjp(
         }
 
         if (gxpos != nullptr) {
-            gxpos[xp_base + BM_TORSO_LID * 3 + 0] += g_rap.x;
-            gxpos[xp_base + BM_TORSO_LID * 3 + 1] += g_rap.y;
-            gxpos[xp_base + BM_TORSO_LID * 3 + 2] += g_rap.z;
+            gxpos[xp_base + anc_lid * 3 + 0] += g_rap.x;
+            gxpos[xp_base + anc_lid * 3 + 1] += g_rap.y;
+            gxpos[xp_base + anc_lid * 3 + 2] += g_rap.z;
         }
         if (gxquat_wxyz != nullptr) {
-            gxquat_wxyz[xq_base + BM_TORSO_LID * 4 + 0] += g_raq.w;
-            gxquat_wxyz[xq_base + BM_TORSO_LID * 4 + 1] += g_raq.x;
-            gxquat_wxyz[xq_base + BM_TORSO_LID * 4 + 2] += g_raq.y;
-            gxquat_wxyz[xq_base + BM_TORSO_LID * 4 + 3] += g_raq.z;
+            gxquat_wxyz[xq_base + anc_lid * 4 + 0] += g_raq.w;
+            gxquat_wxyz[xq_base + anc_lid * 4 + 1] += g_raq.x;
+            gxquat_wxyz[xq_base + anc_lid * 4 + 2] += g_raq.y;
+            gxquat_wxyz[xq_base + anc_lid * 4 + 3] += g_raq.z;
         }
     }
 
     // 6. 29-joint gradients in parallel (lanes 0..28)
-    const bool fresh = (is_fresh != nullptr) ? (is_fresh[w] != 0u) : false;
     const bool use_sp_rate = (cfg.residual_action != 0) && (cfg.action_rate_setpoint != 0);
     if (lane < G1_NU) {
         float a_j  = action[ab + lane];
@@ -841,7 +853,18 @@ k_bm_obs_rew_vjp(
                 chg = (a_j - pa_j) + (b_next - b_prev) / sc_j;
             }
         }
-        float g_act_rew = gr * dt * (-0.2f) * chg;
+        float g_act_rew = gr * dt * (2.0f * cfg.w_action_rate) * chg;
+        float g_a_tot   = g_act_rew;
+        float g_pa_tot  = has_pa ? (-g_act_rew) : 0.0f;
+        float g_pa2_tot = 0.0f;
+        if (use_acc && !fresh) {
+            float pa2_j = cfg.prev2_action[ab + lane];
+            float acc_j = a_j - 2.0f * pa_j + pa2_j;
+            float g_acc = gr * dt * (2.0f * cfg.w_action_acc) * acc_j;
+            g_a_tot   += g_acc;
+            g_pa_tot  -= 2.0f * g_acc;
+            g_pa2_tot  = g_acc;
+        }
 
         float gp_q = (g_proprio != nullptr) ? g_proprio[pb + lane]      : 0.0f;
         float gp_v = (g_proprio != nullptr) ? g_proprio[pb + 29 + lane] : 0.0f;
@@ -852,10 +875,11 @@ k_bm_obs_rew_vjp(
         if (qj > soft_hi_p[lane]) g_qj += gr * dt * (-2.0f);
         if (qj < soft_lo_p[lane]) g_qj -= gr * dt * (-2.0f);
 
-        if (gq_next != nullptr)      gq_next[qb + 7 + lane]  = g_qj;
-        if (gv_next != nullptr)      gv_next[vb + 6 + lane]  = gp_v * 0.2f;
-        if (gaction != nullptr)      gaction[ab + lane]      = g_act_rew + gp_a;
-        if (gprev_action != nullptr) gprev_action[ab + lane] = has_pa ? (-g_act_rew) : 0.0f;
+        if (gq_next != nullptr)           gq_next[qb + 7 + lane]       = g_qj;
+        if (gv_next != nullptr)           gv_next[vb + 6 + lane]       = gp_v * 0.2f;
+        if (gaction != nullptr)           gaction[ab + lane]           = g_a_tot + gp_a;
+        if (gprev_action != nullptr)      gprev_action[ab + lane]      = g_pa_tot;
+        if (cfg.gprev2_action != nullptr) cfg.gprev2_action[ab + lane] = g_pa2_tot;
     }
 
     // 7. Root z, root quat (grav_b + term_pen + root_err yaw), and root lin/ang vel
@@ -1526,6 +1550,7 @@ k_mclip_finalize_probe(
 // ============================================================================
 __global__ void __launch_bounds__(256)
 k_ctrl_of_fwd(
+    const BMTaskConsts* __restrict__ bm,
     int32_t      num_worlds,
     int32_t      base_is_batched,
     const float* __restrict__ action,        // [W, 29]
@@ -1539,16 +1564,17 @@ k_ctrl_of_fwd(
     const int total = num_worlds * G1_NU;
     if (idx >= total) return;
     const int j = idx % G1_NU;
-    const float* sc = action_scale ? action_scale : d_bm_consts.action_scale;
-    const float* lo = ctrl_lo      ? ctrl_lo      : d_bm_consts.ctrl_lo;
-    const float* hi = ctrl_hi      ? ctrl_hi      : d_bm_consts.ctrl_hi;
+    const float* sc = action_scale ? action_scale : bm->action_scale;
+    const float* lo = ctrl_lo      ? ctrl_lo      : bm->ctrl_lo;
+    const float* hi = ctrl_hi      ? ctrl_hi      : bm->ctrl_hi;
     const float  b  = base_is_batched ? base[idx] : base[j];
-    const float raw = fmaf(sc[j], action[idx], b);
-    out_ctrl[idx] = fminf(fmaxf(raw, lo[j]), hi[j]);
+    const float raw = fmaf(__ldg(&sc[j]), action[idx], b);
+    out_ctrl[idx] = fminf(fmaxf(raw, __ldg(&lo[j])), __ldg(&hi[j]));
 }
 
 __global__ void __launch_bounds__(256)
 k_ctrl_of_vjp(
+    const BMTaskConsts* __restrict__ bm,
     int32_t      num_worlds,
     int32_t      base_is_batched,
     const float* __restrict__ action,        // [W, 29]
@@ -1564,19 +1590,21 @@ k_ctrl_of_vjp(
     const int total = num_worlds * G1_NU;
     if (idx >= total) return;
     const int j = idx % G1_NU;
-    const float* sc = action_scale ? action_scale : d_bm_consts.action_scale;
-    const float* lo = ctrl_lo      ? ctrl_lo      : d_bm_consts.ctrl_lo;
-    const float* hi = ctrl_hi      ? ctrl_hi      : d_bm_consts.ctrl_hi;
+    const float* sc = action_scale ? action_scale : bm->action_scale;
+    const float* lo = ctrl_lo      ? ctrl_lo      : bm->ctrl_lo;
+    const float* hi = ctrl_hi      ? ctrl_hi      : bm->ctrl_hi;
     const float  b  = base_is_batched ? base[idx] : base[j];
-    const float raw = fmaf(sc[j], action[idx], b);
-    const bool  in_range = (raw >= lo[j]) && (raw <= hi[j]);
+    const float  scj = __ldg(&sc[j]);
+    const float raw = fmaf(scj, action[idx], b);
+    const bool  in_range = (raw >= __ldg(&lo[j])) && (raw <= __ldg(&hi[j]));
     const float gc = g_ctrl[idx];
-    if (g_action != nullptr) g_action[idx] = in_range ? (gc * sc[j]) : 0.0f;
+    if (g_action != nullptr) g_action[idx] = in_range ? (gc * scj) : 0.0f;
     if (g_base != nullptr && base_is_batched) g_base[idx] = in_range ? gc : 0.0f;
 }
 
 __global__ void __launch_bounds__(256)
 k_ctrl_of_indexed_fwd(
+    const BMTaskConsts* __restrict__ bm,
     int32_t        num_worlds,
     int32_t        residual_action,
     const float*   __restrict__ action,        // [W, 29]
@@ -1595,13 +1623,14 @@ k_ctrl_of_indexed_fwd(
     const int32_t fl = ref_last[fc];
     const int32_t fn = (fc + 1 < fl) ? (fc + 1) : fl;
     if (j == 0 && out_f_next != nullptr) out_f_next[w] = fn;
-    const float b = residual_action ? ref_qpos[(size_t)fn * G1_NQ + 7 + j] : d_bm_consts.q0[j];
-    const float raw = fmaf(d_bm_consts.action_scale[j], action[idx], b);
-    out_ctrl[idx] = fminf(fmaxf(raw, d_bm_consts.ctrl_lo[j]), d_bm_consts.ctrl_hi[j]);
+    const float b = residual_action ? ref_qpos[(size_t)fn * G1_NQ + 7 + j] : __ldg(&bm->q0[j]);
+    const float raw = fmaf(__ldg(&bm->action_scale[j]), action[idx], b);
+    out_ctrl[idx] = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[j])), __ldg(&bm->ctrl_hi[j]));
 }
 
 __global__ void __launch_bounds__(256)
 k_ctrl_of_indexed_vjp(
+    const BMTaskConsts* __restrict__ bm,
     int32_t        num_worlds,
     int32_t        residual_action,
     const float*   __restrict__ action,        // [W, 29]
@@ -1615,10 +1644,11 @@ k_ctrl_of_indexed_vjp(
     if (idx >= total) return;
     const int w = idx / G1_NU;
     const int j = idx - w * G1_NU;
-    const float b = residual_action ? ref_qpos[(size_t)f_next[w] * G1_NQ + 7 + j] : d_bm_consts.q0[j];
-    const float raw = fmaf(d_bm_consts.action_scale[j], action[idx], b);
-    const bool in_range = (raw >= d_bm_consts.ctrl_lo[j]) && (raw <= d_bm_consts.ctrl_hi[j]);
-    g_action[idx] = in_range ? (g_ctrl[idx] * d_bm_consts.action_scale[j]) : 0.0f;
+    const float b = residual_action ? ref_qpos[(size_t)f_next[w] * G1_NQ + 7 + j] : __ldg(&bm->q0[j]);
+    const float sc = __ldg(&bm->action_scale[j]);
+    const float raw = fmaf(sc, action[idx], b);
+    const bool in_range = (raw >= __ldg(&bm->ctrl_lo[j])) && (raw <= __ldg(&bm->ctrl_hi[j]));
+    g_action[idx] = in_range ? (g_ctrl[idx] * sc) : 0.0f;
 }
 
 // ============================================================================
@@ -2022,6 +2052,7 @@ extern "C" int g1_launch_median_clip_rows(
 }
 
 extern "C" int g1_launch_ctrl_of_fwd(
+    const BMTaskConsts* bm,
     int32_t      num_worlds,
     int32_t      base_is_batched,
     const float* action,
@@ -2032,16 +2063,20 @@ extern "C" int g1_launch_ctrl_of_fwd(
     float*       out_ctrl,
     cudaStream_t stream
 ) {
+    if (bm == nullptr && (action_scale == nullptr || ctrl_lo == nullptr || ctrl_hi == nullptr)) {
+        return (int)cudaErrorInvalidValue;
+    }
     if (num_worlds <= 0) return 0;
     int total = num_worlds * G1_NU;
     int grid  = (total + 255) / 256;
     bm_task::k_ctrl_of_fwd<<<grid, 256, 0, stream>>>(
-        num_worlds, base_is_batched, action, base, action_scale, ctrl_lo, ctrl_hi, out_ctrl
+        bm, num_worlds, base_is_batched, action, base, action_scale, ctrl_lo, ctrl_hi, out_ctrl
     );
     return (int)cudaGetLastError();
 }
 
 extern "C" int g1_launch_ctrl_of_vjp(
+    const BMTaskConsts* bm,
     int32_t      num_worlds,
     int32_t      base_is_batched,
     const float* action,
@@ -2054,11 +2089,14 @@ extern "C" int g1_launch_ctrl_of_vjp(
     float*       g_base,
     cudaStream_t stream
 ) {
+    if (bm == nullptr && (action_scale == nullptr || ctrl_lo == nullptr || ctrl_hi == nullptr)) {
+        return (int)cudaErrorInvalidValue;
+    }
     if (num_worlds <= 0) return 0;
     int total = num_worlds * G1_NU;
     int grid  = (total + 255) / 256;
     bm_task::k_ctrl_of_vjp<<<grid, 256, 0, stream>>>(
-        num_worlds, base_is_batched, action, base, action_scale, ctrl_lo, ctrl_hi, g_ctrl, g_action, g_base
+        bm, num_worlds, base_is_batched, action, base, action_scale, ctrl_lo, ctrl_hi, g_ctrl, g_action, g_base
     );
     return (int)cudaGetLastError();
 }
@@ -2245,6 +2283,7 @@ extern "C" int g1_launch_bm_obs_rew_indexed_vjp(
 }
 
 extern "C" int g1_launch_ctrl_of_indexed_fwd(
+    const BMTaskConsts* bm,
     int32_t        num_worlds,
     int32_t        residual_action,
     const float*   action,
@@ -2255,16 +2294,18 @@ extern "C" int g1_launch_ctrl_of_indexed_fwd(
     int32_t*       out_f_next,
     cudaStream_t   stream
 ) {
+    if (bm == nullptr) return (int)cudaErrorInvalidValue;
     if (num_worlds <= 0) return 0;
     int total = num_worlds * G1_NU;
     int grid  = (total + 255) / 256;
     bm_task::k_ctrl_of_indexed_fwd<<<grid, 256, 0, stream>>>(
-        num_worlds, residual_action, action, frame_cur, ref_last, ref_qpos, out_ctrl, out_f_next
+        bm, num_worlds, residual_action, action, frame_cur, ref_last, ref_qpos, out_ctrl, out_f_next
     );
     return (int)cudaGetLastError();
 }
 
 extern "C" int g1_launch_ctrl_of_indexed_vjp(
+    const BMTaskConsts* bm,
     int32_t        num_worlds,
     int32_t        residual_action,
     const float*   action,
@@ -2274,11 +2315,12 @@ extern "C" int g1_launch_ctrl_of_indexed_vjp(
     float*         g_action,
     cudaStream_t   stream
 ) {
+    if (bm == nullptr) return (int)cudaErrorInvalidValue;
     if (num_worlds <= 0) return 0;
     int total = num_worlds * G1_NU;
     int grid  = (total + 255) / 256;
     bm_task::k_ctrl_of_indexed_vjp<<<grid, 256, 0, stream>>>(
-        num_worlds, residual_action, action, f_next, ref_qpos, g_ctrl, g_action
+        bm, num_worlds, residual_action, action, f_next, ref_qpos, g_ctrl, g_action
     );
     return (int)cudaGetLastError();
 }
@@ -2342,6 +2384,7 @@ k_kin_bm_obs_rew_indexed_fwd(
     __shared__ float s_X[WPB][G1_NB][3];
     __shared__ float s_W[WPB][G1_NB][3];
     __shared__ float s_V[WPB][G1_NB][3];
+    __shared__ float s_sc[WPB][G1_NB][2];
     __shared__ float s_tsum[WPB][9];
 
     if (out_terms_sum != nullptr && lane < 9) {
@@ -2376,10 +2419,12 @@ k_kin_bm_obs_rew_indexed_fwd(
         g1_is_nonfinite(v_l) || (lane < 3 && g1_is_nonfinite(v_h))
     );
 
-    // 1. Forward kinematics in shared memory (NO subtree_com, NO xpos/xquat/cvel HBM!)
-    float s_ang = 0.0f, c_ang = 1.0f;
+    // 1. 4-Chain Lockstep Register-Resident Forward Kinematics (1 __syncwarp(), ZERO parent SMEM loads!)
     if (lane >= 1 && lane < G1_NB) {
-        sincosf(0.5f * s_q[warp][6 + lane], &s_ang, &c_ang);
+        float s_ang, c_ang;
+        g1_sincos_exact(0.5f * s_q[warp][6 + lane], s_ang, c_ang);
+        s_sc[warp][lane][0] = s_ang;
+        s_sc[warp][lane][1] = c_ang;
     }
     if (lane == 0) {
         float4 Q0 = q4_norm(make_float4(s_q[warp][3], s_q[warp][4], s_q[warp][5], s_q[warp][6]));
@@ -2396,37 +2441,44 @@ k_kin_bm_obs_rew_indexed_fwd(
     }
     __syncwarp();
 
-    const int num_layers = d_g1_model.num_layers;
-    for (int layer = 1; layer < num_layers; ++layer) {
-        int start = d_g1_model.layer_offsets[layer];
-        int end   = d_g1_model.layer_offsets[layer + 1];
-        int idx   = start + lane;
-        int b = (idx < end) ? d_g1_model.layer_bodies[idx] : 0;
-        float sb = __shfl_sync(G1_FULL_MASK, s_ang, b);
-        float cb = __shfl_sync(G1_FULL_MASK, c_ang, b);
-        if (idx < end) {
-            int P = d_g1_model.parent[b];
-            float4 Qp = make_float4(s_Q[warp][P][0], s_Q[warp][P][1], s_Q[warp][P][2], s_Q[warp][P][3]);
-            float3 Xp = v3_make(s_X[warp][P][0], s_X[warp][P][1], s_X[warp][P][2]);
-            float3 Wp = v3_make(s_W[warp][P][0], s_W[warp][P][1], s_W[warp][P][2]);
-            float3 Vp = v3_make(s_V[warp][P][0], s_V[warp][P][1], s_V[warp][P][2]);
-            G1Float4 p2jq = d_g1_model.p2j_quat[b];
-            G1Float4 p2jp = d_g1_model.p2j_pos[b];
-            int ax = d_g1_model.axis_id[b];
-            float4 Qb = q4_mul_cardinal(q4_mul(Qp, make_float4(p2jq.x, p2jq.y, p2jq.z, p2jq.w)), ax, sb, cb);
+    const G1CudaModel*  __restrict__ model = cfg.model;
+    const BMTaskConsts* __restrict__ bm    = cfg.bm;
+    if (lane < 4) {
+        float4 Qp = make_float4(s_Q[warp][0][0], s_Q[warp][0][1], s_Q[warp][0][2], s_Q[warp][0][3]);
+        float3 Xp = v3_make(s_X[warp][0][0], s_X[warp][0][1], s_X[warp][0][2]);
+        float3 Wp = v3_make(s_W[warp][0][0], s_W[warp][0][1], s_W[warp][0][2]);
+        float3 Vp = v3_make(s_V[warp][0][0], s_V[warp][0][1], s_V[warp][0][2]);
+        const int chain_len = (lane < 2) ? 6 : 10;
+        for (int k = 0; k < chain_len; ++k) {
+            int b = (lane == 0) ? (1 + k)
+                  : ((lane == 1) ? (7 + k)
+                  : ((lane == 2) ? (13 + k)
+                  : ((k < 3) ? (13 + k) : (20 + k))));
+            bool do_write = !(lane == 3 && k < 3);
+
+            float4 p2jq = g1_ldg_f4(&model->p2j_quat[b]);
+            float4 p2jp = g1_ldg_f4(&model->p2j_pos[b]);
+            int ax = __ldg(&model->axis_id[b]);
+            float sb = s_sc[warp][b][0];
+            float cb = s_sc[warp][b][1];
+            float4 Qj = (p2jq.w == 1.0f) ? Qp : q4_mul(Qp, p2jq);
+            float4 Qb = q4_mul_cardinal(Qj, ax, sb, cb);
             float3 r  = q4_rot(Qp, v3_make(p2jp.x, p2jp.y, p2jp.z));
             float3 Xb = v3_add(Xp, r);
             float3 zw = q4_col(Qb, ax);
             float3 Wb = v3_fma(zw, s_v[warp][5 + b], Wp);
             float3 Vb = v3_add(Vp, v3_cross(Wp, r));
-            s_Q[warp][b][0] = Qb.x; s_Q[warp][b][1] = Qb.y;
-            s_Q[warp][b][2] = Qb.z; s_Q[warp][b][3] = Qb.w;
-            s_X[warp][b][0] = Xb.x; s_X[warp][b][1] = Xb.y; s_X[warp][b][2] = Xb.z;
-            s_W[warp][b][0] = Wb.x; s_W[warp][b][1] = Wb.y; s_W[warp][b][2] = Wb.z;
-            s_V[warp][b][0] = Vb.x; s_V[warp][b][1] = Vb.y; s_V[warp][b][2] = Vb.z;
+            if (do_write) {
+                s_Q[warp][b][0] = Qb.x; s_Q[warp][b][1] = Qb.y;
+                s_Q[warp][b][2] = Qb.z; s_Q[warp][b][3] = Qb.w;
+                s_X[warp][b][0] = Xb.x; s_X[warp][b][1] = Xb.y; s_X[warp][b][2] = Xb.z;
+                s_W[warp][b][0] = Wb.x; s_W[warp][b][1] = Wb.y; s_W[warp][b][2] = Wb.z;
+                s_V[warp][b][0] = Vb.x; s_V[warp][b][1] = Vb.y; s_V[warp][b][2] = Vb.z;
+            }
+            Qp = Qb; Xp = Xb; Wp = Wb; Vp = Vb;
         }
-        __syncwarp();
     }
+    __syncwarp();
 
     // 2. BeyondMimic obs + reward directly from shared memory!
     const size_t rc_idx   = (size_t)ref_idx_cur[w];
@@ -2438,15 +2490,16 @@ k_kin_bm_obs_rew_indexed_fwd(
     const size_t rbq_base = rc_idx * BM_NUM_BODIES * 4;
     const size_t pb       = (size_t)w * BM_PROPRIO_DIM;
 
-    constexpr int B_TORSO = BM_TORSO_LID - 2;
-    float3 ra_p = v3_make(s_X[warp][B_TORSO][0], s_X[warp][B_TORSO][1], s_X[warp][B_TORSO][2]);
-    QuatW  ra_q = qw_make(s_Q[warp][B_TORSO][3], s_Q[warp][B_TORSO][0], s_Q[warp][B_TORSO][1], s_Q[warp][B_TORSO][2]);
+    const int b_anc = (cfg.anchor_pelvis != 0) ? 0 : (BM_TORSO_LID - 2);
+    const int anc_k = (cfg.anchor_pelvis != 0) ? 0 : BM_ANCHOR_K;
+    float3 ra_p = v3_make(s_X[warp][b_anc][0], s_X[warp][b_anc][1], s_X[warp][b_anc][2]);
+    QuatW  ra_q = qw_make(s_Q[warp][b_anc][3], s_Q[warp][b_anc][0], s_Q[warp][b_anc][1], s_Q[warp][b_anc][2]);
     float3 ma_p = v3_make(
-        ref_body_pos_table[rbp_base + BM_ANCHOR_K * 3 + 0],
-        ref_body_pos_table[rbp_base + BM_ANCHOR_K * 3 + 1],
-        ref_body_pos_table[rbp_base + BM_ANCHOR_K * 3 + 2]
+        ref_body_pos_table[rbp_base + anc_k * 3 + 0],
+        ref_body_pos_table[rbp_base + anc_k * 3 + 1],
+        ref_body_pos_table[rbp_base + anc_k * 3 + 2]
     );
-    QuatW  ma_q = qw_from_wxyz(ref_body_quat_table + rbq_base + BM_ANCHOR_K * 4);
+    QuatW  ma_q = qw_from_wxyz(ref_body_quat_table + rbq_base + anc_k * 4);
 
     float3 d_pos = v3_make(ra_p.x, ra_p.y, ma_p.z);
     QuatW  d_ori = qw_yaw(qw_mul(ra_q, qw_inv(ma_q)));
@@ -2483,10 +2536,12 @@ k_kin_bm_obs_rew_indexed_fwd(
             out_mberr[mbb + lane * 3 + 2] = eb_pos.z;
 
             QuatW q_eb = qw_mul(qw_inv(bq), rel_q);
-            float eb_r6[6];
-            qw_rot6d(q_eb, eb_r6);
-            #pragma unroll
-            for (int c = 0; c < 6; ++c) out_mberr[mbb + 42 + lane * 6 + c] = eb_r6[c];
+            out_mberr[mbb + 42 + lane * 6 + 0] = 1.0f - 2.0f * (q_eb.y * q_eb.y + q_eb.z * q_eb.z);
+            out_mberr[mbb + 42 + lane * 6 + 1] = 2.0f * (q_eb.x * q_eb.y + q_eb.w * q_eb.z);
+            out_mberr[mbb + 42 + lane * 6 + 2] = 2.0f * (q_eb.x * q_eb.z - q_eb.w * q_eb.y);
+            out_mberr[mbb + 42 + lane * 6 + 3] = 2.0f * (q_eb.x * q_eb.y - q_eb.w * q_eb.z);
+            out_mberr[mbb + 42 + lane * 6 + 4] = 1.0f - 2.0f * (q_eb.x * q_eb.x + q_eb.z * q_eb.z);
+            out_mberr[mbb + 42 + lane * 6 + 5] = 2.0f * (q_eb.y * q_eb.z + q_eb.w * q_eb.x);
 
             float3 eb_lin = qw_rot_inv(q_yaw_rob, dl);
             out_mberr[mbb + 126 + lane * 3 + 0] = eb_lin.x;
@@ -2506,13 +2561,15 @@ k_kin_bm_obs_rew_indexed_fwd(
 
     const bool fresh = (is_fresh != nullptr) ? (is_fresh[w] != 0u) : false;
     const bool use_sp_rate = (cfg.residual_action != 0) && (cfg.action_rate_setpoint != 0);
+    const bool use_acc = (cfg.w_action_acc != 0.0f) && (cfg.prev2_action != nullptr);
     float my_act_sq = 0.0f;
+    float my_acc_sq = 0.0f;
     float my_jlim   = 0.0f;
     if (lane < G1_NU) {
         float a_j  = action[ab + lane];
         float pa_j = prev_action[ab + lane];
-        float q0_j = d_bm_consts.q0[lane];
-        float sc_j = d_bm_consts.action_scale[lane];
+        float q0_j = __ldg(&bm->q0[lane]);
+        float sc_j = __ldg(&bm->action_scale[lane]);
         float chg;
         if (!use_sp_rate) {
             chg = a_j - pa_j;
@@ -2526,10 +2583,15 @@ k_kin_bm_obs_rew_indexed_fwd(
             }
         }
         my_act_sq = chg * chg;
+        if (use_acc && !fresh) {
+            float pa2_j = cfg.prev2_action[ab + lane];
+            float acc_j = a_j - 2.0f * pa_j + pa2_j;
+            my_acc_sq = acc_j * acc_j;
+        }
 
         float qj  = s_q[warp][7 + lane];
-        float slo = d_bm_consts.soft_lo[lane];
-        float shi = d_bm_consts.soft_hi[lane];
+        float slo = __ldg(&bm->soft_lo[lane]);
+        float shi = __ldg(&bm->soft_hi[lane]);
         if (qj > shi) my_jlim += (qj - shi);
         if (qj < slo) my_jlim += (slo - qj);
 
@@ -2542,6 +2604,7 @@ k_kin_bm_obs_rew_indexed_fwd(
         }
     }
     float act_sq   = g1_warp_sum(my_act_sq);
+    float acc_sq   = use_acc ? g1_warp_sum(my_acc_sq) : 0.0f;
     float jlim_pen = g1_warp_sum(my_jlim);
 
     if (lane == 0) {
@@ -2557,7 +2620,10 @@ k_kin_bm_obs_rew_indexed_fwd(
         float t_bori = dt * 1.0f * expf(-(sum_bori * inv14) / (0.4f * 0.4f));
         float t_blin = dt * 1.0f * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
         float t_bang = dt * 1.0f * expf(-(sum_bang * inv14) / (3.14f * 3.14f));
-        float t_arat = dt * (-0.1f) * act_sq;
+        float t_arat = dt * cfg.w_action_rate * act_sq;
+        if (use_acc) {
+            t_arat += dt * cfg.w_action_acc * acc_sq;
+        }
         float t_jlim = dt * (-2.0f) * jlim_pen;
 
         float rew = t_rpos + t_rori + t_bpos + t_bori + t_blin + t_bang + t_arat + t_jlim;
@@ -2603,14 +2669,16 @@ k_kin_bm_obs_rew_indexed_fwd(
 
         float3 anc_pos = qw_rot_inv(ra_q, drp);
         QuatW  anc_q   = qw_mul(qw_inv(ra_q), ma_q);
-        float  anc_r6[6];
-        qw_rot6d(anc_q, anc_r6);
         size_t anb = (size_t)w * BM_ANCHOR_DIM;
         out_anchor_rel[anb + 0] = anc_pos.x;
         out_anchor_rel[anb + 1] = anc_pos.y;
         out_anchor_rel[anb + 2] = anc_pos.z;
-        #pragma unroll
-        for (int k = 0; k < 6; ++k) out_anchor_rel[anb + 3 + k] = anc_r6[k];
+        out_anchor_rel[anb + 3] = 1.0f - 2.0f * (anc_q.y * anc_q.y + anc_q.z * anc_q.z);
+        out_anchor_rel[anb + 4] = 2.0f * (anc_q.x * anc_q.y + anc_q.w * anc_q.z);
+        out_anchor_rel[anb + 5] = 2.0f * (anc_q.x * anc_q.z - anc_q.w * anc_q.y);
+        out_anchor_rel[anb + 6] = 2.0f * (anc_q.x * anc_q.y - anc_q.w * anc_q.z);
+        out_anchor_rel[anb + 7] = 1.0f - 2.0f * (anc_q.x * anc_q.x + anc_q.z * anc_q.z);
+        out_anchor_rel[anb + 8] = 2.0f * (anc_q.y * anc_q.z + anc_q.w * anc_q.x);
 
         QuatW  qy_inv = qw_inv(qw_yaw(q_root));
         float3 v_lin  = v3_make(s_v[warp][0], s_v[warp][1], s_v[warp][2]);
@@ -2630,7 +2698,7 @@ k_kin_bm_obs_rew_indexed_fwd(
     }
 }
 
-__global__ void __launch_bounds__(64)
+__global__ void __launch_bounds__(64, 8)
 k_kin_bm_obs_rew_indexed_vjp(
     BMTaskCfg cfg,
     int32_t   num_worlds,
@@ -2689,17 +2757,22 @@ k_kin_bm_obs_rew_indexed_vjp(
     float v_l = v_next[vb + lane];
     float v_h = (lane < 3) ? v_next[vb + 32 + lane] : 0.0f;
 
+    const bool fresh = (is_fresh != nullptr) ? (is_fresh[w] != 0u) : false;
+    const bool use_acc = (cfg.w_action_acc != 0.0f) && (cfg.prev2_action != nullptr);
     bool bad_in = g1_is_nonfinite(q_l) || (lane < 4 && g1_is_nonfinite(q_h))
                || g1_is_nonfinite(v_l) || (lane < 3 && g1_is_nonfinite(v_h))
-               || (lane < G1_NU && (g1_is_nonfinite(action[ab + lane]) || g1_is_nonfinite(prev_action[ab + lane])));
+               || (lane < G1_NU && (g1_is_nonfinite(action[ab + lane])
+                                 || g1_is_nonfinite(prev_action[ab + lane])
+                                 || (use_acc && !fresh && g1_is_nonfinite(cfg.prev2_action[ab + lane]))));
     if (__any_sync(G1_FULL_MASK, bad_in)) {
         gq_tot[qb + lane] = (g_q_in != nullptr) ? g_q_in[qb + lane] : 0.0f;
         if (lane < 4) gq_tot[qb + 32 + lane] = (g_q_in != nullptr) ? g_q_in[qb + 32 + lane] : 0.0f;
         gv_tot[vb + lane] = (g_v_in != nullptr) ? g_v_in[vb + lane] : 0.0f;
         if (lane < 3) gv_tot[vb + 32 + lane] = (g_v_in != nullptr) ? g_v_in[vb + 32 + lane] : 0.0f;
         if (lane < G1_NU) {
-            if (gaction != nullptr)      gaction[ab + lane]      = 0.0f;
-            if (gprev_action != nullptr) gprev_action[ab + lane] = 0.0f;
+            if (gaction != nullptr)           gaction[ab + lane]           = 0.0f;
+            if (gprev_action != nullptr)      gprev_action[ab + lane]      = 0.0f;
+            if (cfg.gprev2_action != nullptr) cfg.gprev2_action[ab + lane] = 0.0f;
         }
         return;
     }
@@ -2714,9 +2787,13 @@ k_kin_bm_obs_rew_indexed_vjp(
     if (lane < 3) s_gv[warp][32 + lane] = 0.0f;
     __syncwarp();
 
-    // 1. Recompute forward kinematics (s_Q, s_X, s_W, s_bV=s_V, s_z) in shared memory
-    float s_ang = 0.0f, c_ang = 1.0f;
-    if (lane >= 1 && lane < G1_NB) sincosf(0.5f * s_q[warp][6 + lane], &s_ang, &c_ang);
+    // 1. 4-Chain Lockstep Register-Resident Forward Kinematics (reuses s_F[0..1] for sin/cos, 1 __syncwarp()!)
+    if (lane >= 1 && lane < G1_NB) {
+        float s_ang, c_ang;
+        g1_sincos_exact(0.5f * s_q[warp][6 + lane], s_ang, c_ang);
+        s_F[warp][lane][0] = s_ang;
+        s_F[warp][lane][1] = c_ang;
+    }
     if (lane == 0) {
         float4 Q0 = q4_norm(make_float4(s_q[warp][3], s_q[warp][4], s_q[warp][5], s_q[warp][6]));
         s_Q[warp][0][0] = Q0.x; s_Q[warp][0][1] = Q0.y;
@@ -2732,38 +2809,45 @@ k_kin_bm_obs_rew_indexed_vjp(
     }
     __syncwarp();
 
-    const int num_layers = d_g1_model.num_layers;
-    for (int layer = 1; layer < num_layers; ++layer) {
-        int start = d_g1_model.layer_offsets[layer];
-        int end   = d_g1_model.layer_offsets[layer + 1];
-        int idx   = start + lane;
-        int b = (idx < end) ? d_g1_model.layer_bodies[idx] : 0;
-        float sb = __shfl_sync(G1_FULL_MASK, s_ang, b);
-        float cb = __shfl_sync(G1_FULL_MASK, c_ang, b);
-        if (idx < end) {
-            int P = d_g1_model.parent[b];
-            float4 Qp = make_float4(s_Q[warp][P][0], s_Q[warp][P][1], s_Q[warp][P][2], s_Q[warp][P][3]);
-            float3 Xp = v3_make(s_X[warp][P][0], s_X[warp][P][1], s_X[warp][P][2]);
-            float3 Wp = v3_make(s_W[warp][P][0], s_W[warp][P][1], s_W[warp][P][2]);
-            float3 Vp = v3_make(s_bV[warp][P][0], s_bV[warp][P][1], s_bV[warp][P][2]);
-            G1Float4 p2jq = d_g1_model.p2j_quat[b];
-            G1Float4 p2jp = d_g1_model.p2j_pos[b];
-            int ax = d_g1_model.axis_id[b];
-            float4 Qb = q4_mul_cardinal(q4_mul(Qp, make_float4(p2jq.x, p2jq.y, p2jq.z, p2jq.w)), ax, sb, cb);
+    const G1CudaModel*  __restrict__ model = cfg.model;
+    const BMTaskConsts* __restrict__ bm    = cfg.bm;
+    if (lane < 4) {
+        float4 Qp = make_float4(s_Q[warp][0][0], s_Q[warp][0][1], s_Q[warp][0][2], s_Q[warp][0][3]);
+        float3 Xp = v3_make(s_X[warp][0][0], s_X[warp][0][1], s_X[warp][0][2]);
+        float3 Wp = v3_make(s_W[warp][0][0], s_W[warp][0][1], s_W[warp][0][2]);
+        float3 Vp = v3_make(s_bV[warp][0][0], s_bV[warp][0][1], s_bV[warp][0][2]);
+        const int chain_len = (lane < 2) ? 6 : 10;
+        for (int k = 0; k < chain_len; ++k) {
+            int b = (lane == 0) ? (1 + k)
+                  : ((lane == 1) ? (7 + k)
+                  : ((lane == 2) ? (13 + k)
+                  : ((k < 3) ? (13 + k) : (20 + k))));
+            bool do_write = !(lane == 3 && k < 3);
+
+            float4 p2jq = g1_ldg_f4(&model->p2j_quat[b]);
+            float4 p2jp = g1_ldg_f4(&model->p2j_pos[b]);
+            int ax = __ldg(&model->axis_id[b]);
+            float sb = s_F[warp][b][0];
+            float cb = s_F[warp][b][1];
+            float4 Qj = (p2jq.w == 1.0f) ? Qp : q4_mul(Qp, p2jq);
+            float4 Qb = q4_mul_cardinal(Qj, ax, sb, cb);
             float3 r  = q4_rot(Qp, v3_make(p2jp.x, p2jp.y, p2jp.z));
             float3 Xb = v3_add(Xp, r);
             float3 zw = q4_col(Qb, ax);
             float3 Wb = v3_fma(zw, s_v[warp][5 + b], Wp);
             float3 Vb = v3_add(Vp, v3_cross(Wp, r));
-            s_Q[warp][b][0] = Qb.x; s_Q[warp][b][1] = Qb.y;
-            s_Q[warp][b][2] = Qb.z; s_Q[warp][b][3] = Qb.w;
-            s_X[warp][b][0] = Xb.x; s_X[warp][b][1] = Xb.y; s_X[warp][b][2] = Xb.z;
-            s_W[warp][b][0] = Wb.x; s_W[warp][b][1] = Wb.y; s_W[warp][b][2] = Wb.z;
-            s_bV[warp][b][0] = Vb.x; s_bV[warp][b][1] = Vb.y; s_bV[warp][b][2] = Vb.z;
-            s_z[warp][b][0] = zw.x; s_z[warp][b][1] = zw.y; s_z[warp][b][2] = zw.z;
+            if (do_write) {
+                s_Q[warp][b][0] = Qb.x; s_Q[warp][b][1] = Qb.y;
+                s_Q[warp][b][2] = Qb.z; s_Q[warp][b][3] = Qb.w;
+                s_X[warp][b][0] = Xb.x; s_X[warp][b][1] = Xb.y; s_X[warp][b][2] = Xb.z;
+                s_W[warp][b][0] = Wb.x; s_W[warp][b][1] = Wb.y; s_W[warp][b][2] = Wb.z;
+                s_bV[warp][b][0] = Vb.x; s_bV[warp][b][1] = Vb.y; s_bV[warp][b][2] = Vb.z;
+                s_z[warp][b][0] = zw.x; s_z[warp][b][1] = zw.y; s_z[warp][b][2] = zw.z;
+            }
+            Qp = Qb; Xp = Xb; Wp = Wb; Vp = Vb;
         }
-        __syncwarp();
     }
+    __syncwarp();
 
     // 2. 14-body BM forward terms in registers (before repurposing s_bV!)
     const size_t rc_idx   = (size_t)ref_idx_cur[w];
@@ -2776,15 +2860,16 @@ k_kin_bm_obs_rew_indexed_vjp(
     const size_t anb      = (size_t)w * BM_ANCHOR_DIM;
     const size_t reb      = (size_t)w * BM_ROOT_ERR_DIM;
 
-    constexpr int B_TORSO = BM_TORSO_LID - 2;
-    float3 ra_p = v3_make(s_X[warp][B_TORSO][0], s_X[warp][B_TORSO][1], s_X[warp][B_TORSO][2]);
-    QuatW  ra_q = qw_make(s_Q[warp][B_TORSO][3], s_Q[warp][B_TORSO][0], s_Q[warp][B_TORSO][1], s_Q[warp][B_TORSO][2]);
+    const int b_anc = (cfg.anchor_pelvis != 0) ? 0 : (BM_TORSO_LID - 2);
+    const int anc_k = (cfg.anchor_pelvis != 0) ? 0 : BM_ANCHOR_K;
+    float3 ra_p = v3_make(s_X[warp][b_anc][0], s_X[warp][b_anc][1], s_X[warp][b_anc][2]);
+    QuatW  ra_q = qw_make(s_Q[warp][b_anc][3], s_Q[warp][b_anc][0], s_Q[warp][b_anc][1], s_Q[warp][b_anc][2]);
     float3 ma_p = v3_make(
-        ref_body_pos_table[rbp_base + BM_ANCHOR_K * 3 + 0],
-        ref_body_pos_table[rbp_base + BM_ANCHOR_K * 3 + 1],
-        ref_body_pos_table[rbp_base + BM_ANCHOR_K * 3 + 2]
+        ref_body_pos_table[rbp_base + anc_k * 3 + 0],
+        ref_body_pos_table[rbp_base + anc_k * 3 + 1],
+        ref_body_pos_table[rbp_base + anc_k * 3 + 2]
     );
-    QuatW  ma_q = qw_from_wxyz(ref_body_quat_table + rbq_base + BM_ANCHOR_K * 4);
+    QuatW  ma_q = qw_from_wxyz(ref_body_quat_table + rbq_base + anc_k * 4);
 
     QuatW  q_rel_anc = qw_mul(ra_q, qw_inv(ma_q));
     float3 d_pos     = v3_make(ra_p.x, ra_p.y, ma_p.z);
@@ -2967,88 +3052,150 @@ k_kin_bm_obs_rew_indexed_vjp(
             g_raq = qw_add(g_raq, qw_inv(g_raqi));
         }
 
-        s_F[warp][B_TORSO][0] += g_rap.x;
-        s_F[warp][B_TORSO][1] += g_rap.y;
-        s_F[warp][B_TORSO][2] += g_rap.z;
+        s_F[warp][b_anc][0] += g_rap.x;
+        s_F[warp][b_anc][1] += g_rap.y;
+        s_F[warp][b_anc][2] += g_rap.z;
 
-        float4 Qt_xyzw = make_float4(s_Q[warp][B_TORSO][0], s_Q[warp][B_TORSO][1], s_Q[warp][B_TORSO][2], s_Q[warp][B_TORSO][3]);
-        float4 gQt_xyzw = make_float4(g_raq.x, g_raq.y, g_raq.z, g_raq.w);
-        float4 gQtc = q4_mul(gQt_xyzw, q4_conj(Qt_xyzw));
-        s_N[warp][B_TORSO][0] += 0.5f * gQtc.x;
-        s_N[warp][B_TORSO][1] += 0.5f * gQtc.y;
-        s_N[warp][B_TORSO][2] += 0.5f * gQtc.z;
+        float4 Qa_xyzw = make_float4(s_Q[warp][b_anc][0], s_Q[warp][b_anc][1], s_Q[warp][b_anc][2], s_Q[warp][b_anc][3]);
+        float4 gQa_xyzw = make_float4(g_raq.x, g_raq.y, g_raq.z, g_raq.w);
+        float4 gQac = q4_mul(gQa_xyzw, q4_conj(Qa_xyzw));
+        s_N[warp][b_anc][0] += 0.5f * gQac.x;
+        s_N[warp][b_anc][1] += 0.5f * gQac.y;
+        s_N[warp][b_anc][2] += 0.5f * gQac.z;
     }
     __syncwarp();
 
-    // 4. Reverse kinematic tree pass -> populates s_gq, s_gv (NO subtree_com pass!)
-    for (int layer = num_layers - 1; layer >= 0; --layer) {
-        int start = d_g1_model.layer_offsets[layer];
-        int end   = d_g1_model.layer_offsets[layer + 1];
-        int idx   = start + lane;
-        if (idx < end) {
-            int b = d_g1_model.layer_bodies[idx];
-            float3 bW = v3_make(s_bW[warp][b][0], s_bW[warp][b][1], s_bW[warp][b][2]);
-            float3 bV = v3_make(s_bV[warp][b][0], s_bV[warp][b][1], s_bV[warp][b][2]);
-            float3 F  = v3_make(s_F[warp][b][0],  s_F[warp][b][1],  s_F[warp][b][2]);
-            float3 N  = v3_make(s_N[warp][b][0],  s_N[warp][b][1],  s_N[warp][b][2]);
-            float3 Xb = v3_make(s_X[warp][b][0],  s_X[warp][b][1],  s_X[warp][b][2]);
-            float3 Wb = v3_make(s_W[warp][b][0],  s_W[warp][b][1],  s_W[warp][b][2]);
-
-            int cs = d_g1_model.child_start[b], cc = d_g1_model.child_count[b];
-            for (int k = 0; k < cc; ++k) {
-                int ch = d_g1_model.children[cs + k];
-                float3 r   = v3_sub(v3_make(s_X[warp][ch][0], s_X[warp][ch][1], s_X[warp][ch][2]), Xb);
-                float3 cbV = v3_make(s_bV[warp][ch][0], s_bV[warp][ch][1], s_bV[warp][ch][2]);
-                float3 cbW = v3_make(s_bW[warp][ch][0], s_bW[warp][ch][1], s_bW[warp][ch][2]);
-                float3 cF  = v3_make(s_F[warp][ch][0],  s_F[warp][ch][1],  s_F[warp][ch][2]);
-                float3 cN  = v3_make(s_N[warp][ch][0],  s_N[warp][ch][1],  s_N[warp][ch][2]);
-                bW = v3_add(bW, v3_add(v3_cross(r, cbV), cbW));
-                bV = v3_add(bV, cbV);
-                float3 rb = v3_cross(cbV, Wb);
-                F  = v3_add(F, cF);
-                N  = v3_add(N, v3_add(cN, v3_cross(r, v3_add(cF, rb))));
-            }
-
-            if (b >= 1) {
-                float3 z = v3_make(s_z[warp][b][0], s_z[warp][b][1], s_z[warp][b][2]);
-                float qd = s_v[warp][5 + b];
-                s_gv[warp][5 + b] = v3_dot(z, bW);
-                N = v3_add(N, v3_cross(z, v3_scale(bW, qd)));
-                s_gq[warp][6 + b] = v3_dot(z, N);
-            } else {
-                float4 Q0 = make_float4(s_Q[warp][0][0], s_Q[warp][0][1], s_Q[warp][0][2], s_Q[warp][0][3]);
-                float3 gw_loc = q4_rot_inv(Q0, bW);
-                s_gv[warp][0] = bV.x; s_gv[warp][1] = bV.y; s_gv[warp][2] = bV.z;
-                s_gv[warp][3] = gw_loc.x; s_gv[warp][4] = gw_loc.y; s_gv[warp][5] = gw_loc.z;
-                N = v3_add(N, v3_cross(Wb, bW));
-                float3 tau_loc = q4_rot_inv(Q0, N);
-                float4 gQ0 = q4_mul(Q0, make_float4(tau_loc.x, tau_loc.y, tau_loc.z, 0.0f));
-                gQ0 = make_float4(2.0f * gQ0.x, 2.0f * gQ0.y, 2.0f * gQ0.z, 2.0f * gQ0.w);
-                float4 qraw = make_float4(s_q[warp][3], s_q[warp][4], s_q[warp][5], s_q[warp][6]);
-                float inv_n = g1_rsqrt_nr(fmaxf(qraw.x*qraw.x + qraw.y*qraw.y + qraw.z*qraw.z + qraw.w*qraw.w, 1e-24f));
-                float dqg = Q0.x*gQ0.x + Q0.y*gQ0.y + Q0.z*gQ0.z + Q0.w*gQ0.w;
-                s_gq[warp][0] = F.x; s_gq[warp][1] = F.y; s_gq[warp][2] = F.z;
-                s_gq[warp][3] = (gQ0.x - Q0.x * dqg) * inv_n;
-                s_gq[warp][4] = (gQ0.y - Q0.y * dqg) * inv_n;
-                s_gq[warp][5] = (gQ0.z - Q0.z * dqg) * inv_n;
-                s_gq[warp][6] = (gQ0.w - Q0.w * dqg) * inv_n;
-            }
-            s_bW[warp][b][0] = bW.x; s_bW[warp][b][1] = bW.y; s_bW[warp][b][2] = bW.z;
-            s_bV[warp][b][0] = bV.x; s_bV[warp][b][1] = bV.y; s_bV[warp][b][2] = bV.z;
-            s_F[warp][b][0]  = F.x;  s_F[warp][b][1]  = F.y;  s_F[warp][b][2]  = F.z;
-            s_N[warp][b][0]  = N.x;  s_N[warp][b][1]  = N.y;  s_N[warp][b][2]  = N.z;
+    // 4. 4-Chain Register-Resident Reverse Kinematic Tree Pass (2 __syncwarp()s instead of 11, ZERO topology LDGs!)
+    if (lane < 4) {
+        const int b_leaf = (lane == 0) ? 6 : ((lane == 1) ? 12 : ((lane == 2) ? 22 : 29));
+        const int len    = (lane < 2) ? 6 : 7;
+        float3 bW  = v3_make(s_bW[warp][b_leaf][0], s_bW[warp][b_leaf][1], s_bW[warp][b_leaf][2]);
+        float3 bV  = v3_make(s_bV[warp][b_leaf][0], s_bV[warp][b_leaf][1], s_bV[warp][b_leaf][2]);
+        float3 F   = v3_make(s_F[warp][b_leaf][0],  s_F[warp][b_leaf][1],  s_F[warp][b_leaf][2]);
+        float3 N   = v3_make(s_N[warp][b_leaf][0],  s_N[warp][b_leaf][1],  s_N[warp][b_leaf][2]);
+        float3 Xch = v3_make(s_X[warp][b_leaf][0],  s_X[warp][b_leaf][1],  s_X[warp][b_leaf][2]);
+        {
+            float3 z = v3_make(s_z[warp][b_leaf][0], s_z[warp][b_leaf][1], s_z[warp][b_leaf][2]);
+            float qd = s_v[warp][5 + b_leaf];
+            s_gv[warp][5 + b_leaf] = v3_dot(z, bW);
+            N = v3_add(N, v3_cross(z, v3_scale(bW, qd)));
+            s_gq[warp][6 + b_leaf] = v3_dot(z, N);
         }
-        __syncwarp();
+        for (int step = 1; step < len; ++step) {
+            int b = b_leaf - step;
+            float3 Xb = v3_make(s_X[warp][b][0], s_X[warp][b][1], s_X[warp][b][2]);
+            float3 Wb = v3_make(s_W[warp][b][0], s_W[warp][b][1], s_W[warp][b][2]);
+            float3 r  = v3_sub(Xch, Xb);
+            float3 rb = v3_cross(bV, Wb);
+            N  = v3_add(v3_make(s_N[warp][b][0],  s_N[warp][b][1],  s_N[warp][b][2]),  v3_add(N, v3_cross(r, v3_add(F, rb))));
+            F  = v3_add(v3_make(s_F[warp][b][0],  s_F[warp][b][1],  s_F[warp][b][2]),  F);
+            bW = v3_add(v3_make(s_bW[warp][b][0], s_bW[warp][b][1], s_bW[warp][b][2]), v3_add(v3_cross(r, bV), bW));
+            bV = v3_add(v3_make(s_bV[warp][b][0], s_bV[warp][b][1], s_bV[warp][b][2]), bV);
+
+            float3 z = v3_make(s_z[warp][b][0], s_z[warp][b][1], s_z[warp][b][2]);
+            float qd = s_v[warp][5 + b];
+            s_gv[warp][5 + b] = v3_dot(z, bW);
+            N = v3_add(N, v3_cross(z, v3_scale(bW, qd)));
+            s_gq[warp][6 + b] = v3_dot(z, N);
+            Xch = Xb;
+        }
+        const int b_root = b_leaf - (len - 1);
+        s_bW[warp][b_root][0] = bW.x; s_bW[warp][b_root][1] = bW.y; s_bW[warp][b_root][2] = bW.z;
+        s_bV[warp][b_root][0] = bV.x; s_bV[warp][b_root][1] = bV.y; s_bV[warp][b_root][2] = bV.z;
+        s_F[warp][b_root][0]  = F.x;  s_F[warp][b_root][1]  = F.y;  s_F[warp][b_root][2]  = F.z;
+        s_N[warp][b_root][0]  = N.x;  s_N[warp][b_root][1]  = N.y;  s_N[warp][b_root][2]  = N.z;
     }
+    __syncwarp();
+
+    if (lane == 0) {
+        // Torso b=15 (merge 16 & 23) -> Waist 14 -> 13 -> Pelvis 0 (merge 13, 1, 7)
+        float3 X15 = v3_make(s_X[warp][15][0], s_X[warp][15][1], s_X[warp][15][2]);
+        float3 W15 = v3_make(s_W[warp][15][0], s_W[warp][15][1], s_W[warp][15][2]);
+        float3 bW  = v3_make(s_bW[warp][15][0], s_bW[warp][15][1], s_bW[warp][15][2]);
+        float3 bV  = v3_make(s_bV[warp][15][0], s_bV[warp][15][1], s_bV[warp][15][2]);
+        float3 F   = v3_make(s_F[warp][15][0],  s_F[warp][15][1],  s_F[warp][15][2]);
+        float3 N   = v3_make(s_N[warp][15][0],  s_N[warp][15][1],  s_N[warp][15][2]);
+
+        auto merge_child = [&](int ch, float3 Xparent, float3 Wparent) {
+            float3 r   = v3_sub(v3_make(s_X[warp][ch][0], s_X[warp][ch][1], s_X[warp][ch][2]), Xparent);
+            float3 cbV = v3_make(s_bV[warp][ch][0], s_bV[warp][ch][1], s_bV[warp][ch][2]);
+            float3 cbW = v3_make(s_bW[warp][ch][0], s_bW[warp][ch][1], s_bW[warp][ch][2]);
+            float3 cF  = v3_make(s_F[warp][ch][0],  s_F[warp][ch][1],  s_F[warp][ch][2]);
+            float3 cN  = v3_make(s_N[warp][ch][0],  s_N[warp][ch][1],  s_N[warp][ch][2]);
+            bW = v3_add(bW, v3_add(v3_cross(r, cbV), cbW));
+            bV = v3_add(bV, cbV);
+            float3 rb = v3_cross(cbV, Wparent);
+            F  = v3_add(F, cF);
+            N  = v3_add(N, v3_add(cN, v3_cross(r, v3_add(cF, rb))));
+        };
+        merge_child(16, X15, W15);
+        merge_child(23, X15, W15);
+        {
+            float3 z = v3_make(s_z[warp][15][0], s_z[warp][15][1], s_z[warp][15][2]);
+            float qd = s_v[warp][20];
+            s_gv[warp][20] = v3_dot(z, bW);
+            N = v3_add(N, v3_cross(z, v3_scale(bW, qd)));
+            s_gq[warp][21] = v3_dot(z, N);
+        }
+
+        float3 Xch = X15;
+        #pragma unroll
+        for (int b = 14; b >= 13; --b) {
+            float3 Xb = v3_make(s_X[warp][b][0], s_X[warp][b][1], s_X[warp][b][2]);
+            float3 Wb = v3_make(s_W[warp][b][0], s_W[warp][b][1], s_W[warp][b][2]);
+            float3 r  = v3_sub(Xch, Xb);
+            float3 rb = v3_cross(bV, Wb);
+            N  = v3_add(v3_make(s_N[warp][b][0],  s_N[warp][b][1],  s_N[warp][b][2]),  v3_add(N, v3_cross(r, v3_add(F, rb))));
+            F  = v3_add(v3_make(s_F[warp][b][0],  s_F[warp][b][1],  s_F[warp][b][2]),  F);
+            bW = v3_add(v3_make(s_bW[warp][b][0], s_bW[warp][b][1], s_bW[warp][b][2]), v3_add(v3_cross(r, bV), bW));
+            bV = v3_add(v3_make(s_bV[warp][b][0], s_bV[warp][b][1], s_bV[warp][b][2]), bV);
+
+            float3 z = v3_make(s_z[warp][b][0], s_z[warp][b][1], s_z[warp][b][2]);
+            float qd = s_v[warp][5 + b];
+            s_gv[warp][5 + b] = v3_dot(z, bW);
+            N = v3_add(N, v3_cross(z, v3_scale(bW, qd)));
+            s_gq[warp][6 + b] = v3_dot(z, N);
+            Xch = Xb;
+        }
+
+        // Pelvis b=0: merge Waist (13, already in bW/bV/F/N/Xch) + LLeg (1) + RLeg (7)
+        float3 X0 = v3_make(s_X[warp][0][0], s_X[warp][0][1], s_X[warp][0][2]);
+        float3 W0 = v3_make(s_W[warp][0][0], s_W[warp][0][1], s_W[warp][0][2]);
+        float3 r13 = v3_sub(Xch, X0);
+        float3 rb13 = v3_cross(bV, W0);
+        N  = v3_add(v3_make(s_N[warp][0][0],  s_N[warp][0][1],  s_N[warp][0][2]),  v3_add(N, v3_cross(r13, v3_add(F, rb13))));
+        F  = v3_add(v3_make(s_F[warp][0][0],  s_F[warp][0][1],  s_F[warp][0][2]),  F);
+        bW = v3_add(v3_make(s_bW[warp][0][0], s_bW[warp][0][1], s_bW[warp][0][2]), v3_add(v3_cross(r13, bV), bW));
+        bV = v3_add(v3_make(s_bV[warp][0][0], s_bV[warp][0][1], s_bV[warp][0][2]), bV);
+        merge_child(1, X0, W0);
+        merge_child(7, X0, W0);
+
+        float4 Q0 = make_float4(s_Q[warp][0][0], s_Q[warp][0][1], s_Q[warp][0][2], s_Q[warp][0][3]);
+        float3 gw_loc = q4_rot_inv(Q0, bW);
+        s_gv[warp][0] = bV.x; s_gv[warp][1] = bV.y; s_gv[warp][2] = bV.z;
+        s_gv[warp][3] = gw_loc.x; s_gv[warp][4] = gw_loc.y; s_gv[warp][5] = gw_loc.z;
+        N = v3_add(N, v3_cross(W0, bW));
+        float3 tau_loc = q4_rot_inv(Q0, N);
+        float4 gQ0 = q4_mul(Q0, make_float4(tau_loc.x, tau_loc.y, tau_loc.z, 0.0f));
+        gQ0 = make_float4(2.0f * gQ0.x, 2.0f * gQ0.y, 2.0f * gQ0.z, 2.0f * gQ0.w);
+        float4 qraw = make_float4(s_q[warp][3], s_q[warp][4], s_q[warp][5], s_q[warp][6]);
+        float inv_n = g1_rsqrt_nr(fmaxf(qraw.x*qraw.x + qraw.y*qraw.y + qraw.z*qraw.z + qraw.w*qraw.w, 1e-24f));
+        float dqg = Q0.x*gQ0.x + Q0.y*gQ0.y + Q0.z*gQ0.z + Q0.w*gQ0.w;
+        s_gq[warp][0] = F.x; s_gq[warp][1] = F.y; s_gq[warp][2] = F.z;
+        s_gq[warp][3] = (gQ0.x - Q0.x * dqg) * inv_n;
+        s_gq[warp][4] = (gQ0.y - Q0.y * dqg) * inv_n;
+        s_gq[warp][5] = (gQ0.z - Q0.z * dqg) * inv_n;
+        s_gq[warp][6] = (gQ0.w - Q0.w * dqg) * inv_n;
+    }
+    __syncwarp();
 
     // 5. Direct joint & action gradients (+ accumulate into s_gq[7..35], s_gv[6..34])
-    const bool fresh = (is_fresh != nullptr) ? (is_fresh[w] != 0u) : false;
     const bool use_sp_rate = (cfg.residual_action != 0) && (cfg.action_rate_setpoint != 0);
     if (lane < G1_NU) {
         float a_j  = action[ab + lane];
         float pa_j = prev_action[ab + lane];
-        float q0_j = d_bm_consts.q0[lane];
-        float sc_j = d_bm_consts.action_scale[lane];
+        float q0_j = __ldg(&bm->q0[lane]);
+        float sc_j = __ldg(&bm->action_scale[lane]);
         float chg;
         bool has_pa = true;
         if (!use_sp_rate) {
@@ -3063,7 +3210,18 @@ k_kin_bm_obs_rew_indexed_vjp(
                 chg = (a_j - pa_j) + (b_next - b_prev) / sc_j;
             }
         }
-        float g_act_rew = gr * dt * (-0.2f) * chg;
+        float g_act_rew = gr * dt * (2.0f * cfg.w_action_rate) * chg;
+        float g_a_tot   = g_act_rew;
+        float g_pa_tot  = has_pa ? (-g_act_rew) : 0.0f;
+        float g_pa2_tot = 0.0f;
+        if (use_acc && !fresh) {
+            float pa2_j = cfg.prev2_action[ab + lane];
+            float acc_j = a_j - 2.0f * pa_j + pa2_j;
+            float g_acc = gr * dt * (2.0f * cfg.w_action_acc) * acc_j;
+            g_a_tot   += g_acc;
+            g_pa_tot  -= 2.0f * g_acc;
+            g_pa2_tot  = g_acc;
+        }
 
         float gp_q = (g_proprio != nullptr) ? g_proprio[pb + lane]      : 0.0f;
         float gp_v = (g_proprio != nullptr) ? g_proprio[pb + 29 + lane] : 0.0f;
@@ -3071,14 +3229,15 @@ k_kin_bm_obs_rew_indexed_vjp(
 
         float g_qj = gp_q;
         float qj = s_q[warp][7 + lane];
-        if (qj > d_bm_consts.soft_hi[lane]) g_qj += gr * dt * (-2.0f);
-        if (qj < d_bm_consts.soft_lo[lane]) g_qj -= gr * dt * (-2.0f);
+        if (qj > __ldg(&bm->soft_hi[lane])) g_qj += gr * dt * (-2.0f);
+        if (qj < __ldg(&bm->soft_lo[lane])) g_qj -= gr * dt * (-2.0f);
         if (g_mberr != nullptr) g_qj -= g_mberr[(size_t)w * BM_MBERR_DIM + 210 + lane];
 
         s_gq[warp][7 + lane] += g_qj;
         s_gv[warp][6 + lane] += gp_v * 0.2f;
-        if (gaction != nullptr)      gaction[ab + lane]      = g_act_rew + gp_a;
-        if (gprev_action != nullptr) gprev_action[ab + lane] = has_pa ? (-g_act_rew) : 0.0f;
+        if (gaction != nullptr)           gaction[ab + lane]           = g_a_tot + gp_a;
+        if (gprev_action != nullptr)      gprev_action[ab + lane]      = g_pa_tot;
+        if (cfg.gprev2_action != nullptr) cfg.gprev2_action[ab + lane] = g_pa2_tot;
     }
 
     // 6. Direct root gradients (grav_b + term_pen + root_err yaw + root ang/lin vel)
@@ -3152,4 +3311,238 @@ k_kin_bm_obs_rew_indexed_vjp(
     }
 }
 
+// ============================================================================
+// K2.6: Fused 1-Launch Exam Step Bookkeeping Kernel (Zero .nonzero(), CUDA-Graph Safe!)
+// Computes anchored 14-body RMS error, risk/danger/peak/body_peak/peak_frame/fail_frame,
+// lock-free atomicMax bin_peak, termination/done flags, NaN state sanitize, in-place
+// hist circular shift + aobs_buf pack (BF16 or FP32) in ONE warp-per-env launch!
+// ============================================================================
+struct ExamStepArgs {
+    int32_t num_worlds;
+    int32_t obs_hist;
+    int32_t aobs_dim;
+    int32_t goal_dim;
+    int32_t anc_stride;       // typically 9 (reads [3..8] -> 6D)
+    int32_t aobs_is_bf16;     // 1 = BF16, 0 = FP32
+    int32_t eval_body;        // 1 = compute 14-body anchored RMS error, 0 = skip
+    float   inv_z_term;       // 1 / 0.25f
+    float   inv_g_term;       // 1 / 0.80f
+    float   inv_body_term;    // 1 / 0.25f
+
+    // Inputs (read-only)
+    const float*   q_n;           // [W, 36]
+    const float*   v_n;           // [W, 35]
+    const float*   ws_n;          // [W, 35] or nullptr
+    const float*   a_nm;          // [W, 29]
+    const float*   xpos_32;       // [W, 32, 3] (needed if eval_body != 0)
+    const float*   prop_n;        // [W, 93]
+    const float*   anc_n;         // [W, anc_stride]
+    const float*   goal_n;        // [W, goal_dim] or nullptr (skip if already written into aobs_buf!)
+    const float*   ref_qpos;      // [W, 36] xyzw
+    const float*   ref_bpos_14;   // [W, 14, 3] (needed if eval_body != 0)
+    const int32_t* bm_link_ids;   // [14] (needed if eval_body != 0)
+    const int32_t* f_next;        // [W]
+    const int32_t* end_cur;       // [W]
+    const int32_t* bin_idx;       // [W] or nullptr (for atomicMax bin_peak)
+
+    // In/Out persistent exam buffers
+    float*   q_cur;               // [W, 36]
+    float*   v_cur;               // [W, 35]
+    float*   ws_cur;              // [W, 35] or nullptr
+    float*   pa_cur;              // [W, 29]
+    int32_t* f_cur;               // [W]
+    void*    aobs_buf;            // [W, aobs_dim] (BF16 if aobs_is_bf16 else FP32)
+    float*   speak;               // [W] peak risk
+    float*   sdanger;             // [W] peak danger
+    float*   sbody;               // [W] peak anchored body RMS error
+    int32_t* spf;                 // [W] peak risk frame
+    int32_t* sff;                 // [W] first fail frame (initialized < 0 or INF; writes f_next on first fail)
+    uint8_t* done;                // [W] bool (in/out)
+    const uint8_t* active;        // [W] bool or nullptr (all active if nullptr)
+    float*   bin_peak;            // [N_bins] or nullptr (non-negative float atomicMax)
+    float*   out_body_err;        // [W] optional per-step anchored body RMS output or nullptr
+};
+
+__device__ __forceinline__ void atomicMaxNonNegFloat(float* addr, float val) {
+    if (val <= 0.0f) return;
+    int32_t vi = __float_as_int(val);
+    atomicMax(reinterpret_cast<int32_t*>(addr), vi);
+}
+
+__global__ void __launch_bounds__(128, 8)
+k_exam_step_bookkeeping(ExamStepArgs a) {
+    constexpr int WPB = 4;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int w = blockIdx.x * WPB + warp;
+    if (w >= a.num_worlds) return;
+
+    const size_t qb = (size_t)w * G1_NQ;
+    const size_t vb = (size_t)w * G1_NV;
+    const size_t ub = (size_t)w * G1_NU;
+
+    // 1. Load q_n[36], v_n[35] & check finiteness across warp in 1 ballot
+    float q0 = a.q_n[qb + lane];
+    float q1 = (lane < 4) ? a.q_n[qb + 32 + lane] : 0.0f;
+    float v0 = a.v_n[vb + lane];
+    float v1 = (lane < 3) ? a.v_n[vb + 32 + lane] : 0.0f;
+    bool bad = __any_sync(G1_FULL_MASK,
+        g1_is_nonfinite(q0) || (lane < 4 && g1_is_nonfinite(q1)) ||
+        g1_is_nonfinite(v0) || (lane < 3 && g1_is_nonfinite(v1))
+    );
+
+    const bool is_act = (a.active == nullptr) || (a.active[w] != 0u);
+    const bool was_done = (a.done[w] != 0u);
+    const bool live = is_act && !was_done;
+
+    // 2. Anchored 14-body RMS error [m] (exact match to G1CudaFullLibraryExam._anchored_body_rms_err!)
+    float px = g1_shfl_idx_c<0>(q0), py = g1_shfl_idx_c<1>(q0), pz = g1_shfl_idx_c<2>(q0);
+    float qx = g1_shfl_idx_c<3>(q0), qy = g1_shfl_idx_c<4>(q0), qz = g1_shfl_idx_c<5>(q0), qw = g1_shfl_idx_c<6>(q0);
+    float rpx = __ldg(&a.ref_qpos[qb + 0]), rpy = __ldg(&a.ref_qpos[qb + 1]), rpz = __ldg(&a.ref_qpos[qb + 2]);
+    float rqx = __ldg(&a.ref_qpos[qb + 3]), rqy = __ldg(&a.ref_qpos[qb + 4]), rqz = __ldg(&a.ref_qpos[qb + 5]), rqw = __ldg(&a.ref_qpos[qb + 6]);
+
+    float body_err = 0.0f;
+    if (a.eval_body != 0 && !bad && a.xpos_32 != nullptr && a.ref_bpos_14 != nullptr && a.bm_link_ids != nullptr) {
+        float fx = 1.0f - 2.0f * (qy * qy + qz * qz), fy = 2.0f * (qx * qy + qw * qz);
+        float inv_n1 = g1_rsqrt_nr(fx * fx + fy * fy + 1.0e-9f);
+        float c1 = fx * inv_n1, s1 = fy * inv_n1;
+        float rfx = 1.0f - 2.0f * (rqy * rqy + rqz * rqz), rfy = 2.0f * (rqx * rqy + rqw * rqz);
+        float inv_n2 = g1_rsqrt_nr(rfx * rfx + rfy * rfy + 1.0e-9f);
+        float c2 = rfx * inv_n2, s2 = rfy * inv_n2;
+        float cd = c1 * c2 + s1 * s2;
+        float sd = s1 * c2 - c1 * s2;
+
+        float sq = 0.0f;
+        if (lane < BM_NUM_BODIES) {
+            int lk = __ldg(&a.bm_link_ids[lane]);
+            size_t xb = ((size_t)w * 32 + (size_t)lk) * 3;
+            size_t rb = ((size_t)w * BM_NUM_BODIES + (size_t)lane) * 3;
+            float relx = __ldg(&a.ref_bpos_14[rb + 0]) - rpx;
+            float rely = __ldg(&a.ref_bpos_14[rb + 1]) - rpy;
+            float relz = __ldg(&a.ref_bpos_14[rb + 2]) - rpz;
+            float rx = fmaf(cd, relx, fmaf(-sd, rely, px));
+            float ry = fmaf(sd, relx, fmaf( cd, rely, py));
+            float rz = relz + rpz;
+            float dx = rx - __ldg(&a.xpos_32[xb + 0]);
+            float dy = ry - __ldg(&a.xpos_32[xb + 1]);
+            float dz = rz - __ldg(&a.xpos_32[xb + 2]);
+            sq = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+        }
+        float sum_sq = g1_warp_sum(sq);
+        body_err = sqrtf(sum_sq * (1.0f / (float)BM_NUM_BODIES));
+    }
+
+    // 3. Risk, Danger, Peak, Fail-Frame, bin_peak atomicMax, Done updates (lane 0)
+    if (lane == 0) {
+        if (a.out_body_err != nullptr) a.out_body_err[w] = body_err;
+        const int32_t fn = a.f_next[w];
+        a.f_cur[w] = fn;
+        if (live) {
+            float gz  = 2.0f * fmaf(qx, qx, qy * qy) - 1.0f;
+            float rgz = 2.0f * fmaf(rqx, rqx, rqy * rqy) - 1.0f;
+            float dz_n = fabsf(pz - rpz) * a.inv_z_term;
+            float dg_n = fabsf(gz - rgz) * a.inv_g_term;
+            float risk = bad ? 10.0f : fmaxf(dz_n, dg_n);
+            float db_n = bad ? 10.0f : (body_err * a.inv_body_term);
+            float danger = fmaxf(risk, db_n);
+
+            if (risk > a.speak[w]) {
+                a.speak[w] = risk;
+                if (a.spf != nullptr) a.spf[w] = fn;
+            }
+            if (a.sdanger != nullptr && danger > a.sdanger[w]) a.sdanger[w] = danger;
+            if (a.sbody != nullptr && body_err > a.sbody[w]) a.sbody[w] = body_err;
+            if (a.bin_peak != nullptr && a.bin_idx != nullptr) {
+                int32_t b_id = a.bin_idx[w];
+                if (b_id >= 0) atomicMaxNonNegFloat(a.bin_peak + b_id, risk);
+            }
+
+            bool failed = bad || (dz_n >= 1.0f) || (dg_n >= 1.0f);
+            if (failed && a.sff != nullptr) {
+                int32_t cur_ff = a.sff[w];
+                if (cur_ff < 0 || fn < cur_ff) a.sff[w] = fn;
+            }
+            if (failed || fn >= a.end_cur[w]) {
+                a.done[w] = 1u;
+            }
+        }
+    }
+
+    // 4. Advance & NaN-sanitize q_cur, v_cur, ws_cur, pa_cur
+    a.q_cur[qb + lane] = bad ? __ldg(&a.ref_qpos[qb + lane]) : q0;
+    if (lane < 4) a.q_cur[qb + 32 + lane] = bad ? __ldg(&a.ref_qpos[qb + 32 + lane]) : q1;
+    a.v_cur[vb + lane] = bad ? 0.0f : v0;
+    if (lane < 3) a.v_cur[vb + 32 + lane] = bad ? 0.0f : v1;
+    if (a.ws_cur != nullptr) {
+        a.ws_cur[vb + lane] = (bad || a.ws_n == nullptr) ? 0.0f : a.ws_n[vb + lane];
+        if (lane < 3) a.ws_cur[vb + 32 + lane] = (bad || a.ws_n == nullptr) ? 0.0f : a.ws_n[vb + 32 + lane];
+    }
+    if (lane < G1_NU) {
+        a.pa_cur[ub + lane] = a.a_nm[ub + lane];
+    }
+
+    // 5. In-place circular history shift + pack prop_n (93D) + anc_n[3..8] (6D) + optional goal_n into aobs_buf!
+    const int h_off = a.obs_hist * BM_PROPRIO_DIM;
+    const int shift_n = (a.obs_hist - 1) * BM_PROPRIO_DIM;
+    const size_t abase = (size_t)w * (size_t)a.aobs_dim;
+    const size_t pbase = (size_t)w * BM_PROPRIO_DIM;
+    const size_t anbase = (size_t)w * (size_t)a.anc_stride;
+
+    if (a.aobs_is_bf16 != 0) {
+        __nv_bfloat16* ao = reinterpret_cast<__nv_bfloat16*>(a.aobs_buf) + abase;
+        // Shift left by 93 (>= 32 -> chunk-32 with __syncwarp() is 100% race-free!)
+        for (int base = 0; base < shift_n; base += 32) {
+            int idx = base + lane;
+            __nv_bfloat16 val = (idx < shift_n) ? ao[idx + BM_PROPRIO_DIM] : __float2bfloat16(0.0f);
+            __syncwarp();
+            if (idx < shift_n) ao[idx] = val;
+            __syncwarp();
+        }
+        for (int d = lane; d < BM_PROPRIO_DIM; d += 32) {
+            ao[shift_n + d] = __float2bfloat16(a.prop_n[pbase + d]);
+        }
+        if (lane < 6) {
+            ao[h_off + lane] = __float2bfloat16(a.anc_n[anbase + 3 + lane]);
+        }
+        if (a.goal_n != nullptr && a.goal_dim > 0) {
+            const float* gn = a.goal_n + (size_t)w * (size_t)a.goal_dim;
+            for (int d = lane; d < a.goal_dim; d += 32) {
+                ao[h_off + 6 + d] = __float2bfloat16(__ldg(&gn[d]));
+            }
+        }
+    } else {
+        float* ao = reinterpret_cast<float*>(a.aobs_buf) + abase;
+        for (int base = 0; base < shift_n; base += 32) {
+            int idx = base + lane;
+            float val = (idx < shift_n) ? ao[idx + BM_PROPRIO_DIM] : 0.0f;
+            __syncwarp();
+            if (idx < shift_n) ao[idx] = val;
+            __syncwarp();
+        }
+        for (int d = lane; d < BM_PROPRIO_DIM; d += 32) {
+            ao[shift_n + d] = a.prop_n[pbase + d];
+        }
+        if (lane < 6) {
+            ao[h_off + lane] = a.anc_n[anbase + 3 + lane];
+        }
+        if (a.goal_n != nullptr && a.goal_dim > 0) {
+            const float* gn = a.goal_n + (size_t)w * (size_t)a.goal_dim;
+            for (int d = lane; d < a.goal_dim; d += 32) {
+                ao[h_off + 6 + d] = __ldg(&gn[d]);
+            }
+        }
+    }
+}
+
 } // namespace bm_task
+
+extern "C" int g1_launch_exam_step_bookkeeping(
+    const bm_task::ExamStepArgs* args,
+    cudaStream_t                 stream
+) {
+    if (args->num_worlds <= 0) return 0;
+    constexpr int WPB = 4;
+    int blocks = (args->num_worlds + WPB - 1) / WPB;
+    bm_task::k_exam_step_bookkeeping<<<blocks, 32 * WPB, 0, stream>>>(*args);
+    return (int)cudaGetLastError();
+}

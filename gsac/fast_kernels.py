@@ -31,6 +31,16 @@ import triton
 import triton.language as tl
 
 _RENORM_EPS = 1e-8
+_SM_COUNT_CACHE: dict[int, int] = {}
+
+
+def _get_sm_count(device: torch.device) -> int:
+    idx = int(device.index if device.index is not None else 0)
+    n = _SM_COUNT_CACHE.get(idx)
+    if n is None:
+        n = int(torch.cuda.get_device_properties(idx).multi_processor_count)
+        _SM_COUNT_CACHE[idx] = n
+    return n
 
 
 def _next_pow2(n: int) -> int:
@@ -61,10 +71,12 @@ def _unit_ln_fwd_kernel(
     RSTD_ptr,
     B_rows,
     D,
+    OUT_STRIDE,
     eps,
     ACT_SILU: tl.constexpr,
     ADD_RES: tl.constexpr,
     OUT_BF16: tl.constexpr,
+    PAD_OUT: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
     row = tl.program_id(0)
@@ -96,10 +108,154 @@ def _unit_ln_fwd_kernel(
 
     tl.store(MEAN_ptr + row, mean)
     tl.store(RSTD_ptr + row, rstd)
+    y_row = row * OUT_STRIDE
     if OUT_BF16:
-        tl.store(Y_ptr + x_off, y.to(tl.bfloat16), mask=mask)
+        tl.store(Y_ptr + y_row + offs, y.to(tl.bfloat16), mask=mask)
     else:
-        tl.store(Y_ptr + x_off, y, mask=mask)
+        tl.store(Y_ptr + y_row + offs, y, mask=mask)
+    if PAD_OUT:
+        tail = D + tl.arange(0, 32)
+        tmask = tail < OUT_STRIDE
+        if OUT_BF16:
+            tl.store(Y_ptr + y_row + tail, tl.zeros((32,), dtype=tl.bfloat16), mask=tmask)
+        else:
+            tl.store(Y_ptr + y_row + tail, tl.zeros((32,), dtype=tl.float32), mask=tmask)
+
+
+@triton.jit
+def _unit_ln_bwd_2d_kernel(
+    GY_ptr,
+    X_ptr,
+    W_ptr,
+    B_ptr,
+    MEAN_ptr,
+    RSTD_ptr,
+    GX_ptr,
+    DW_ptr,
+    DB_ptr,
+    PDW_ptr,
+    PDB_ptr,
+    B_rows,
+    D,
+    STRIDE_GY,
+    STRIDE_X,
+    STRIDE_GX,
+    gx_scale,
+    ACT_SILU: tl.constexpr,
+    MODE: tl.constexpr,          # 0=no_dw, 1=atomic, 2=partial_init, 3=partial_accum
+    DO_GX: tl.constexpr,
+    HAS_GX_SCALE: tl.constexpr,
+    SHARED_X: tl.constexpr,
+    OUT_BF16: tl.constexpr,
+    GRID_PER_E: tl.constexpr,
+    TILE_R: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    e = pid // GRID_PER_E
+    local_pid = pid - e * GRID_PER_E
+
+    offs_d = tl.arange(0, BLOCK_D)
+    offs_r = tl.arange(0, TILE_R)
+    mask_d = offs_d < D
+    w_off = e * D + offs_d
+    w = tl.load(W_ptr + w_off, mask=mask_d, other=0.0).to(tl.float32)
+    b = tl.load(B_ptr + w_off, mask=mask_d, other=0.0).to(tl.float32)
+
+    if MODE > 0:
+        dw_acc = tl.zeros((BLOCK_D,), dtype=tl.float32)
+        db_acc = tl.zeros((BLOCK_D,), dtype=tl.float32)
+
+    gy_ebase = e * B_rows * STRIDE_GY
+    x_ebase = 0 if SHARED_X else e * B_rows * STRIDE_X
+    gx_ebase = e * B_rows * STRIDE_GX
+    mr_ebase = e * B_rows
+
+    tile_idx = local_pid
+    num_tiles = tl.cdiv(B_rows, TILE_R)
+    while tile_idx < num_tiles:
+        rows = tile_idx * TILE_R + offs_r
+        mask_r = rows < B_rows
+        mask = mask_r[:, None] & mask_d[None, :]
+        x = tl.load(X_ptr + x_ebase + rows[:, None] * STRIDE_X + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+        gy = tl.load(GY_ptr + gy_ebase + rows[:, None] * STRIDE_GY + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+        mean = tl.load(MEAN_ptr + mr_ebase + rows, mask=mask_r, other=0.0)[:, None]
+        rstd = tl.load(RSTD_ptr + mr_ebase + rows, mask=mask_r, other=0.0)[:, None]
+        xhat = tl.where(mask, (x - mean) * rstd, 0.0)
+
+        if ACT_SILU:
+            u = xhat * w[None, :] + b[None, :]
+            sig = tl.sigmoid(u)
+            gu = tl.where(mask, gy * (sig * (1.0 + u * (1.0 - sig))), 0.0)
+        else:
+            gu = tl.where(mask, gy, 0.0)
+
+        if MODE > 0:
+            dw_acc += tl.sum(gu * xhat, axis=0)
+            db_acc += tl.sum(gu, axis=0)
+
+        if DO_GX:
+            gxhat = gu * w[None, :]
+            c1 = tl.sum(gxhat, axis=1)[:, None] / D
+            c2 = tl.sum(gxhat * xhat, axis=1)[:, None] / D
+            gx = rstd * (gxhat - c1 - xhat * c2)
+            if HAS_GX_SCALE:
+                gx = gx * gx_scale
+            gx_ptrs = GX_ptr + gx_ebase + rows[:, None] * STRIDE_GX + offs_d[None, :]
+            if OUT_BF16:
+                tl.store(gx_ptrs, gx.to(tl.bfloat16), mask=mask)
+            else:
+                tl.store(gx_ptrs, gx, mask=mask)
+        tile_idx += GRID_PER_E
+
+    if MODE == 1:
+        tl.atomic_add(DW_ptr + w_off, dw_acc, mask=mask_d)
+        tl.atomic_add(DB_ptr + w_off, db_acc, mask=mask_d)
+    elif MODE == 2:
+        poff = pid * D + offs_d
+        tl.store(PDW_ptr + poff, dw_acc, mask=mask_d)
+        tl.store(PDB_ptr + poff, db_acc, mask=mask_d)
+    elif MODE == 3:
+        poff = pid * D + offs_d
+        dw_acc += tl.load(PDW_ptr + poff, mask=mask_d, other=0.0)
+        db_acc += tl.load(PDB_ptr + poff, mask=mask_d, other=0.0)
+        tl.store(PDW_ptr + poff, dw_acc, mask=mask_d)
+        tl.store(PDB_ptr + poff, db_acc, mask=mask_d)
+
+
+@triton.jit
+def _reduce_partial_dw_db_kernel(
+    PDW_ptr,
+    PDB_ptr,
+    DW_ptr,
+    DB_ptr,
+    E_NUM: tl.constexpr,
+    G_PER_E: tl.constexpr,
+    D,
+    HAS_DB: tl.constexpr,
+    BLOCK_G: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+):
+    cid = tl.program_id(0)
+    e = tl.program_id(1)
+    offs_c = cid * BLOCK_C + tl.arange(0, BLOCK_C)
+    mask_c = offs_c < D
+    offs_g = tl.arange(0, BLOCK_G)
+    sdw = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    if HAS_DB:
+        sdb = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    base_g = e * G_PER_E
+    for g0 in range(0, G_PER_E, BLOCK_G):
+        g_idx = g0 + offs_g
+        mask = (g_idx < G_PER_E)[:, None] & mask_c[None, :]
+        poff = (base_g + g_idx)[:, None] * D + offs_c[None, :]
+        sdw += tl.sum(tl.load(PDW_ptr + poff, mask=mask, other=0.0), axis=0)
+        if HAS_DB:
+            sdb += tl.sum(tl.load(PDB_ptr + poff, mask=mask, other=0.0), axis=0)
+    w_off = e * D + offs_c
+    tl.store(DW_ptr + w_off, tl.load(DW_ptr + w_off, mask=mask_c, other=0.0) + sdw, mask=mask_c)
+    if HAS_DB:
+        tl.store(DB_ptr + w_off, tl.load(DB_ptr + w_off, mask=mask_c, other=0.0) + sdb, mask=mask_c)
 
 
 @triton.jit
@@ -365,8 +521,10 @@ def _unit_rms_fwd_kernel(
     RRMS_ptr,
     B_rows,
     D,
+    OUT_STRIDE,
     eps,
     OUT_BF16: tl.constexpr,
+    PAD_OUT: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
     row = tl.program_id(0)
@@ -382,10 +540,98 @@ def _unit_rms_fwd_kernel(
     y = x * rrms * w
 
     tl.store(RRMS_ptr + row, rrms)
+    y_row = row * OUT_STRIDE
     if OUT_BF16:
-        tl.store(Y_ptr + x_off, y.to(tl.bfloat16), mask=mask)
+        tl.store(Y_ptr + y_row + offs, y.to(tl.bfloat16), mask=mask)
     else:
-        tl.store(Y_ptr + x_off, y, mask=mask)
+        tl.store(Y_ptr + y_row + offs, y, mask=mask)
+    if PAD_OUT:
+        tail = D + tl.arange(0, 32)
+        tmask = tail < OUT_STRIDE
+        if OUT_BF16:
+            tl.store(Y_ptr + y_row + tail, tl.zeros((32,), dtype=tl.bfloat16), mask=tmask)
+        else:
+            tl.store(Y_ptr + y_row + tail, tl.zeros((32,), dtype=tl.float32), mask=tmask)
+
+
+@triton.jit
+def _unit_rms_bwd_2d_kernel(
+    GY_ptr,
+    X_ptr,
+    W_ptr,
+    RRMS_ptr,
+    GX_ptr,
+    DW_ptr,
+    PDW_ptr,
+    B_rows,
+    D,
+    STRIDE_GY,
+    STRIDE_X,
+    STRIDE_GX,
+    gx_scale,
+    MODE: tl.constexpr,          # 0=no_dw, 1=atomic, 2=partial_init, 3=partial_accum
+    DO_GX: tl.constexpr,
+    HAS_GX_SCALE: tl.constexpr,
+    SHARED_X: tl.constexpr,
+    OUT_BF16: tl.constexpr,
+    GRID_PER_E: tl.constexpr,
+    TILE_R: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    e = pid // GRID_PER_E
+    local_pid = pid - e * GRID_PER_E
+
+    offs_d = tl.arange(0, BLOCK_D)
+    offs_r = tl.arange(0, TILE_R)
+    mask_d = offs_d < D
+    w_off = e * D + offs_d
+    if DO_GX:
+        w = tl.load(W_ptr + w_off, mask=mask_d, other=0.0).to(tl.float32)
+
+    if MODE > 0:
+        dw_acc = tl.zeros((BLOCK_D,), dtype=tl.float32)
+
+    gy_ebase = e * B_rows * STRIDE_GY
+    x_ebase = 0 if SHARED_X else e * B_rows * STRIDE_X
+    gx_ebase = e * B_rows * STRIDE_GX
+    mr_ebase = e * B_rows
+
+    tile_idx = local_pid
+    num_tiles = tl.cdiv(B_rows, TILE_R)
+    while tile_idx < num_tiles:
+        rows = tile_idx * TILE_R + offs_r
+        mask_r = rows < B_rows
+        mask = mask_r[:, None] & mask_d[None, :]
+        x = tl.load(X_ptr + x_ebase + rows[:, None] * STRIDE_X + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+        gy = tl.load(GY_ptr + gy_ebase + rows[:, None] * STRIDE_GY + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+        rrms = tl.load(RRMS_ptr + mr_ebase + rows, mask=mask_r, other=0.0)[:, None]
+        xhat = tl.where(mask, x * rrms, 0.0)
+        gy_m = tl.where(mask, gy, 0.0)
+        if MODE > 0:
+            dw_acc += tl.sum(gy_m * xhat, axis=0)
+        if DO_GX:
+            gxhat = gy_m * w[None, :]
+            c2 = tl.sum(gxhat * xhat, axis=1)[:, None] / D
+            gx = rrms * (gxhat - xhat * c2)
+            if HAS_GX_SCALE:
+                gx = gx * gx_scale
+            gx_ptrs = GX_ptr + gx_ebase + rows[:, None] * STRIDE_GX + offs_d[None, :]
+            if OUT_BF16:
+                tl.store(gx_ptrs, gx.to(tl.bfloat16), mask=mask)
+            else:
+                tl.store(gx_ptrs, gx, mask=mask)
+        tile_idx += GRID_PER_E
+
+    if MODE == 1:
+        tl.atomic_add(DW_ptr + w_off, dw_acc, mask=mask_d)
+    elif MODE == 2:
+        poff = pid * D + offs_d
+        tl.store(PDW_ptr + poff, dw_acc, mask=mask_d)
+    elif MODE == 3:
+        poff = pid * D + offs_d
+        dw_acc += tl.load(PDW_ptr + poff, mask=mask_d, other=0.0)
+        tl.store(PDW_ptr + poff, dw_acc, mask=mask_d)
 
 
 @triton.jit
@@ -961,9 +1207,11 @@ def _rnorm_bwd_inplace_kernel(
     D,
     stride_gx_row,
     clip_lim,
+    grad_scale,
+    HAS_SCALE: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    """Exact in-place backward through clamped running norm: GX *= istd where |x_norm| < clip_lim."""
+    """Exact in-place backward through clamped running norm: GX *= istd * scale where |x_norm| < clip_lim."""
     row = tl.program_id(0)
     b = row % B_rows
     offs = tl.arange(0, BLOCK_D)
@@ -975,7 +1223,155 @@ def _rnorm_bwd_inplace_kernel(
     istd = tl.load(ISTD_ptr + offs, mask=mask, other=1.0).to(tl.float32)
     keep = tl.abs(xn) < clip_lim
     out = tl.where(keep, gx * istd, 0.0)
+    if HAS_SCALE:
+        out = out * grad_scale
     tl.store(GX_ptr + gx_off, out, mask=mask)
+
+
+@triton.jit
+def _rnorm_welford_split_kernel(
+    X_ptr,
+    PS1_ptr,
+    PS2_ptr,
+    PX0_ptr,
+    B_rows,
+    D,
+    SPLIT_R: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+):
+    """Shifted-reference per-chunk column sums for cancellation-free parallel Chan Welford."""
+    cid = tl.program_id(0)
+    sid = tl.program_id(1)
+    offs = cid * BLOCK_C + tl.arange(0, BLOCK_C)
+    mask = offs < D
+    chunk = tl.cdiv(B_rows, SPLIT_R)
+    r0 = sid * chunk
+    r1 = tl.minimum(r0 + chunk, B_rows)
+    if r0 >= B_rows:
+        return
+    x0 = tl.load(X_ptr + r0 * D + offs, mask=mask, other=0.0).to(tl.float32)
+    s1 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    s2 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    for r in range(r0, r1):
+        x = tl.load(X_ptr + r * D + offs, mask=mask, other=0.0).to(tl.float32)
+        dx = x - x0
+        s1 += dx
+        s2 += dx * dx
+    poff = sid * D + offs
+    tl.store(PX0_ptr + poff, x0, mask=mask)
+    tl.store(PS1_ptr + poff, s1, mask=mask)
+    tl.store(PS2_ptr + poff, s2, mask=mask)
+
+
+@triton.jit
+def _rnorm_welford_merge_kernel(
+    PS1_ptr,
+    PS2_ptr,
+    PX0_ptr,
+    MEAN_ptr,
+    VAR_ptr,
+    ISTD_ptr,
+    COUNT_ptr,
+    BM_ptr,
+    BV_ptr,
+    B_rows,
+    D,
+    eps,
+    max_count,
+    WRITE_DIRECT: tl.constexpr,
+    SPLIT_R: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+):
+    """Parallel Chan merge across SPLIT_R chunks + Welford merge with running (mean, var, count)."""
+    cid = tl.program_id(0)
+    offs = cid * BLOCK_C + tl.arange(0, BLOCK_C)
+    mask = offs < D
+    chunk = tl.cdiv(B_rows, SPLIT_R)
+
+    cur_c = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    cur_m = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    cur_m2 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+    for sid in tl.static_range(SPLIT_R):
+        r0 = sid * chunk
+        r1 = tl.minimum(r0 + chunk, B_rows)
+        if r0 < B_rows:
+            n_s = (r1 - r0).to(tl.float32)
+            poff = sid * D + offs
+            x0 = tl.load(PX0_ptr + poff, mask=mask, other=0.0)
+            s1 = tl.load(PS1_ptr + poff, mask=mask, other=0.0)
+            s2 = tl.load(PS2_ptr + poff, mask=mask, other=0.0)
+            m1 = s1 / n_s
+            ms = x0 + m1
+            m2s = tl.maximum(s2 - s1 * m1, 0.0)
+            tot_c = cur_c + n_s
+            delta = ms - cur_m
+            cur_m = tl.where(cur_c > 0.0, cur_m + delta * (n_s / tot_c), ms)
+            cur_m2 = tl.where(cur_c > 0.0, cur_m2 + m2s + delta * delta * (cur_c * n_s / tot_c), m2s)
+            cur_c = tot_c
+
+    b_f = B_rows.to(tl.float32)
+    b_mean = cur_m
+    b_var = tl.maximum(cur_m2 / b_f, 0.0)
+
+    old_c = tl.load(COUNT_ptr)
+    old_m = tl.load(MEAN_ptr + offs, mask=mask, other=0.0)
+    old_v = tl.load(VAR_ptr + offs, mask=mask, other=1.0)
+    new_c = old_c + b_f
+    denom = tl.maximum(new_c, 1.0)
+    delta = b_mean - old_m
+    mu_next = old_m + delta * (b_f / denom)
+    m2 = old_v * old_c + b_var * b_f + (delta * delta) * (old_c * b_f / denom)
+    var_next = tl.maximum(m2 / denom, 0.0)
+
+    if WRITE_DIRECT:
+        active = old_c < max_count
+        if active:
+            tl.store(MEAN_ptr + offs, mu_next, mask=mask)
+            tl.store(VAR_ptr + offs, var_next, mask=mask)
+            tl.store(ISTD_ptr + offs, tl.rsqrt(var_next + eps), mask=mask)
+            if cid == 0:
+                tl.store(COUNT_ptr, new_c)
+    else:
+        tl.store(BM_ptr + offs, mu_next, mask=mask)
+        tl.store(BV_ptr + offs, var_next, mask=mask)
+
+
+@triton.jit
+def _rnorm_sym_pool_finish_kernel(
+    BM_ptr,
+    BV_ptr,
+    PERM_ptr,
+    SIGN_ptr,
+    MEAN_ptr,
+    VAR_ptr,
+    ISTD_ptr,
+    COUNT_ptr,
+    B_rows,
+    D,
+    eps,
+    max_count,
+    BLOCK_C: tl.constexpr,
+):
+    """Exact mirror moment pooling + active guard + inv_std/count update in one pass."""
+    cid = tl.program_id(0)
+    offs = cid * BLOCK_C + tl.arange(0, BLOCK_C)
+    mask = offs < D
+    old_c = tl.load(COUNT_ptr)
+    if old_c >= max_count:
+        return
+    mu = tl.load(BM_ptr + offs, mask=mask, other=0.0)
+    va = tl.load(BV_ptr + offs, mask=mask, other=0.0)
+    perm = tl.load(PERM_ptr + offs, mask=mask, other=0)
+    sign = tl.load(SIGN_ptr + offs, mask=mask, other=1.0)
+    mu_m = tl.load(BM_ptr + perm, mask=mask, other=0.0) * sign
+    va_m = tl.load(BV_ptr + perm, mask=mask, other=0.0)
+    mu_sym = 0.5 * (mu + mu_m)
+    va_sym = tl.maximum(0.5 * (va + va_m) + 0.25 * (mu - mu_m) * (mu - mu_m), 0.0)
+    tl.store(MEAN_ptr + offs, mu_sym, mask=mask)
+    tl.store(VAR_ptr + offs, va_sym, mask=mask)
+    tl.store(ISTD_ptr + offs, tl.rsqrt(va_sym + eps), mask=mask)
+    if cid == 0:
+        tl.store(COUNT_ptr, old_c + B_rows.to(tl.float32))
 
 
 class FastRunningNorm:
@@ -1011,13 +1407,43 @@ class FastRunningNorm:
             self.sym_perm = torch.as_tensor(sym_map[0], dtype=torch.long, device=self.device)
             self.sym_sign = torch.as_tensor(sym_map[1], dtype=torch.float32, device=self.device)
 
-        # Scratch for zero-sync Welford update
+        # Fixed-address scratch for 3-kernel fused Triton Welford update
+        self._split_r = 16
         self._b_mean = torch.empty((self.dim,), dtype=torch.float32, device=self.device)
         self._b_var = torch.empty((self.dim,), dtype=torch.float32, device=self.device)
+        self._ps1 = torch.empty((self._split_r, self.dim), dtype=torch.float32, device=self.device)
+        self._ps2 = torch.empty((self._split_r, self.dim), dtype=torch.float32, device=self.device)
+        self._px0 = torch.empty((self._split_r, self.dim), dtype=torch.float32, device=self.device)
 
     @torch.no_grad()
     def update(self, x: torch.Tensor) -> None:
-        """Parallel Welford update (zero host sync, frozen once count >= max_count)."""
+        """Fused parallel Welford update (zero host sync, frozen once count >= max_count)."""
+        if x.device.type == "cuda" and x.ndim == 2 and x.is_contiguous() and int(x.shape[0]) >= 64 and int(x.shape[1]) == self.dim:
+            b_rows = int(x.shape[0])
+            d = self.dim
+            sr = self._split_r
+            bc = 64
+            has_sym = (self.sym_perm is not None) and (self.sym_sign is not None)
+            _rnorm_welford_split_kernel[(triton.cdiv(d, bc), sr)](
+                x, self._ps1, self._ps2, self._px0, b_rows, d,
+                SPLIT_R=sr, BLOCK_C=bc, num_warps=4,
+            )
+            _rnorm_welford_merge_kernel[(triton.cdiv(d, 128),)](
+                self._ps1, self._ps2, self._px0,
+                self.mean, self.var, self.inv_std, self.count,
+                self._b_mean, self._b_var,
+                b_rows, d, self.eps, self.max_count,
+                WRITE_DIRECT=(not has_sym), SPLIT_R=sr, BLOCK_C=128, num_warps=4,
+            )
+            if has_sym:
+                _rnorm_sym_pool_finish_kernel[(triton.cdiv(d, 128),)](
+                    self._b_mean, self._b_var, self.sym_perm, self.sym_sign,
+                    self.mean, self.var, self.inv_std, self.count,
+                    b_rows, d, self.eps, self.max_count,
+                    BLOCK_C=128, num_warps=4,
+                )
+            return
+
         xf = x.float()
         b = float(xf.shape[0])
         b_mean = xf.mean(dim=0)
@@ -1071,7 +1497,9 @@ class FastRunningNorm:
         return out
 
     @torch.no_grad()
-    def apply_bwd_inplace(self, gx: torch.Tensor, x_norm: torch.Tensor) -> None:
+    def apply_bwd_inplace(
+        self, gx: torch.Tensor, x_norm: torch.Tensor, *, grad_scale: float = 1.0
+    ) -> None:
         """Exact chain-rule backward for gx [B, D] or [E, B, D] given x_norm [B, D]."""
         if gx.ndim == 3:
             e_num, b_rows, d = gx.shape
@@ -1086,6 +1514,8 @@ class FastRunningNorm:
             d,
             gx.stride(-2),
             self.clip - 1e-3,
+            float(grad_scale),
+            HAS_SCALE=(grad_scale != 1.0),
             BLOCK_D=self.block_d,
             num_warps=_warps_for_block(self.block_d),
         )
@@ -1106,6 +1536,745 @@ class FastRunningNorm:
         self.var.copy_(sd["var"].to(self.device))
         self.inv_std.copy_(sd["inv_std"].to(self.device))
         self.count.fill_(float(sd["count"]))
+
+
+# ============================================================================
+# 4b. FUSED CRITIC/ACTOR INPUT NORM + EMBEDDER NORM & TD(lambda) & REWARD NORM
+# ============================================================================
+
+
+@triton.jit
+def _fused_obs_norm_ens_norm_fwd_kernel(
+    COBS_ptr,           # [B, D]
+    OBS_MEAN_ptr,       # [D]
+    OBS_ISTD_ptr,       # [D]
+    W_ptr,              # [E, D]
+    B_ptr,              # [E, D]
+    COBS_NORM_OUT_ptr,  # [B, D] BF16 (when SAVE_COBS_NORM)
+    XLN_PAD_OUT_ptr,    # [E, B, D_PAD] BF16
+    MEAN_OUT_ptr,       # [E, B] FP32 (when SAVE_STATS and not IS_RMS)
+    RSTD_OUT_ptr,       # [E, B] FP32 (when SAVE_STATS)
+    B_rows,
+    D,
+    D_PAD,
+    obs_clip,
+    norm_eps,
+    E_NUM: tl.constexpr,
+    HAS_OBS_NORM: tl.constexpr,
+    IS_RMS: tl.constexpr,
+    SAVE_COBS_NORM: tl.constexpr,
+    SAVE_STATS: tl.constexpr,
+    PAD_OUT: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    """Single-pass fused Critic obs_norm + [E] broadcast + RMS/LN + 8-aligned zero-pad!"""
+    row = tl.program_id(0)
+    offs = tl.arange(0, BLOCK_D)
+    mask = offs < D
+    x = tl.load(COBS_ptr + row * D + offs, mask=mask, other=0.0).to(tl.float32)
+    if HAS_OBS_NORM:
+        mu = tl.load(OBS_MEAN_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+        istd = tl.load(OBS_ISTD_ptr + offs, mask=mask, other=1.0).to(tl.float32)
+        x = tl.minimum(tl.maximum((x - mu) * istd, -obs_clip), obs_clip)
+    x_bf16 = x.to(tl.bfloat16)
+    if SAVE_COBS_NORM:
+        tl.store(COBS_NORM_OUT_ptr + row * D + offs, x_bf16, mask=mask)
+    xf = x_bf16.to(tl.float32)
+
+    if IS_RMS:
+        rstd = tl.rsqrt(tl.sum(xf * xf, axis=0) / D + norm_eps)
+        xhat = xf * rstd
+    else:
+        mean = tl.sum(xf, axis=0) / D
+        xc = tl.where(mask, xf - mean, 0.0)
+        var = tl.sum(xc * xc, axis=0) / D
+        rstd = tl.rsqrt(var + norm_eps)
+        xhat = xc * rstd
+
+    if PAD_OUT:
+        tail = D + tl.arange(0, 8)
+        tmask = tail < D_PAD
+        z8 = tl.zeros((8,), dtype=tl.bfloat16)
+
+    for e in tl.static_range(E_NUM):
+        w_off = e * D + offs
+        w = tl.load(W_ptr + w_off, mask=mask, other=0.0).to(tl.float32)
+        if IS_RMS:
+            y = xhat * w
+        else:
+            bv = tl.load(B_ptr + w_off, mask=mask, other=0.0).to(tl.float32)
+            y = xhat * w + bv
+        out_row = (e * B_rows + row) * D_PAD
+        tl.store(XLN_PAD_OUT_ptr + out_row + offs, y.to(tl.bfloat16), mask=mask)
+        if PAD_OUT:
+            tl.store(XLN_PAD_OUT_ptr + out_row + tail, z8, mask=tmask)
+        if SAVE_STATS:
+            tl.store(RSTD_OUT_ptr + e * B_rows + row, rstd)
+            if not IS_RMS:
+                tl.store(MEAN_OUT_ptr + e * B_rows + row, mean)
+
+
+def fused_obs_norm_ens_norm_fwd(
+    cobs: torch.Tensor,
+    obs_norm: FastRunningNorm | None,
+    emb_w: torch.Tensor,
+    emb_b: torch.Tensor | None,
+    x_ln_pad_out: torch.Tensor,
+    *,
+    cobs_norm_out: torch.Tensor | None = None,
+    mean_out: torch.Tensor | None = None,
+    rstd_out: torch.Tensor | None = None,
+    is_rms: bool = True,
+    eps: float = 1e-6,
+) -> None:
+    b_rows, d = int(cobs.shape[0]), int(cobs.shape[1])
+    e_num = int(emb_w.shape[0])
+    d_pad = int(x_ln_pad_out.shape[-1])
+    block_d = _next_pow2(d)
+    has_on = obs_norm is not None
+    _fused_obs_norm_ens_norm_fwd_kernel[(b_rows,)](
+        cobs,
+        obs_norm.mean if has_on else emb_w,
+        obs_norm.inv_std if has_on else emb_w,
+        emb_w,
+        emb_b if emb_b is not None else emb_w,
+        cobs_norm_out if cobs_norm_out is not None else x_ln_pad_out,
+        x_ln_pad_out,
+        mean_out if mean_out is not None else (rstd_out if rstd_out is not None else emb_w),
+        rstd_out if rstd_out is not None else emb_w,
+        b_rows,
+        d,
+        d_pad,
+        obs_norm.clip if has_on else 10.0,
+        float(eps),
+        E_NUM=e_num,
+        HAS_OBS_NORM=has_on,
+        IS_RMS=is_rms,
+        SAVE_COBS_NORM=(cobs_norm_out is not None),
+        SAVE_STATS=(rstd_out is not None),
+        PAD_OUT=(d_pad > d),
+        BLOCK_D=block_d,
+        num_warps=_warps_for_block(block_d),
+    )
+
+
+@triton.jit
+def _fused_obs_norm_split_ge_rms_fwd_kernel(
+    OBS_ptr,          # [B, IN_DIM]
+    OBS_MEAN_ptr,     # [IN_DIM]
+    OBS_ISTD_ptr,     # [IN_DIM]
+    GE_W_ptr,         # [GOAL_DIM]
+    X_IN_ptr,         # [B, TRUNK_IN_DIM] BF16 (writes [:, :PROP_DIM])
+    G_X_IN_ptr,       # [B, GOAL_DIM] BF16
+    G_IN_LN_ptr,      # [B, GOAL_DIM] BF16
+    G_IN_R_ptr,       # [B] FP32
+    IN_DIM: tl.constexpr,
+    PROP_DIM: tl.constexpr,
+    GOAL_DIM: tl.constexpr,
+    TRUNK_IN_DIM: tl.constexpr,
+    obs_clip,
+    rms_eps,
+    HAS_OBS_NORM: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_G: tl.constexpr,
+):
+    """Fuses Actor obs_norm + proprio/goal split + GoalBottleneck input RMSNorm into 1 launch!"""
+    row = tl.program_id(0)
+    in_base = row * IN_DIM
+
+    # 1. Proprio slice -> X_IN[:, :PROP_DIM]
+    offs_p = tl.arange(0, BLOCK_P)
+    mp = offs_p < PROP_DIM
+    xp = tl.load(OBS_ptr + in_base + offs_p, mask=mp, other=0.0).to(tl.float32)
+    if HAS_OBS_NORM:
+        mup = tl.load(OBS_MEAN_ptr + offs_p, mask=mp, other=0.0).to(tl.float32)
+        isp = tl.load(OBS_ISTD_ptr + offs_p, mask=mp, other=1.0).to(tl.float32)
+        xp = tl.minimum(tl.maximum((xp - mup) * isp, -obs_clip), obs_clip)
+    tl.store(X_IN_ptr + row * TRUNK_IN_DIM + offs_p, xp.to(tl.bfloat16), mask=mp)
+
+    # 2. Goal slice -> G_X_IN + fused RMSNorm -> G_IN_LN, G_IN_R
+    offs_g = tl.arange(0, BLOCK_G)
+    mg = offs_g < GOAL_DIM
+    g_src = PROP_DIM + offs_g
+    xg = tl.load(OBS_ptr + in_base + g_src, mask=mg, other=0.0).to(tl.float32)
+    if HAS_OBS_NORM:
+        mug = tl.load(OBS_MEAN_ptr + g_src, mask=mg, other=0.0).to(tl.float32)
+        isg = tl.load(OBS_ISTD_ptr + g_src, mask=mg, other=1.0).to(tl.float32)
+        xg = tl.minimum(tl.maximum((xg - mug) * isg, -obs_clip), obs_clip)
+    xg_bf16 = xg.to(tl.bfloat16)
+    g_off = row * GOAL_DIM + offs_g
+    tl.store(G_X_IN_ptr + g_off, xg_bf16, mask=mg)
+    xg_f = xg_bf16.to(tl.float32)
+    rrms = tl.rsqrt(tl.sum(xg_f * xg_f, axis=0) / GOAL_DIM + rms_eps)
+    gw = tl.load(GE_W_ptr + offs_g, mask=mg, other=0.0).to(tl.float32)
+    tl.store(G_IN_R_ptr + row, rrms)
+    tl.store(G_IN_LN_ptr + g_off, (xg_f * rrms * gw).to(tl.bfloat16), mask=mg)
+
+
+def fused_obs_norm_split_ge_rms_fwd(
+    obs: torch.Tensor,
+    obs_norm: FastRunningNorm | None,
+    ge_in_w: torch.Tensor,
+    x_in_out: torch.Tensor,
+    g_x_in_out: torch.Tensor,
+    g_in_ln_out: torch.Tensor,
+    g_in_r_out: torch.Tensor,
+    *,
+    prop_dim: int,
+    goal_dim: int,
+    trunk_in_dim: int,
+    rms_eps: float = 1e-6,
+) -> None:
+    b = int(obs.shape[0])
+    in_dim = int(obs.shape[1])
+    bp = _next_pow2(prop_dim)
+    bg = _next_pow2(goal_dim)
+    has_on = obs_norm is not None
+    _fused_obs_norm_split_ge_rms_fwd_kernel[(b,)](
+        obs,
+        obs_norm.mean if has_on else ge_in_w,
+        obs_norm.inv_std if has_on else ge_in_w,
+        ge_in_w,
+        x_in_out,
+        g_x_in_out,
+        g_in_ln_out,
+        g_in_r_out,
+        IN_DIM=in_dim,
+        PROP_DIM=prop_dim,
+        GOAL_DIM=goal_dim,
+        TRUNK_IN_DIM=trunk_in_dim,
+        obs_clip=obs_norm.clip if has_on else 10.0,
+        rms_eps=float(rms_eps),
+        HAS_OBS_NORM=has_on,
+        BLOCK_P=bp,
+        BLOCK_G=bg,
+        num_warps=_warps_for_block(max(bp, bg)),
+    )
+
+
+@triton.jit
+def _fused_post_rms_scalar_head_fwd_kernel(
+    H_ptr,       # [E, B, D] BF16
+    PW_ptr,      # [E, D]    FP32
+    HW_ptr,      # [E, 1, D] FP32
+    HB_ptr,      # [E, 1]    FP32
+    V_ptr,       # [E, B]    FP32 out
+    B_rows,
+    D,
+    eps,
+    TILE_R: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    """Fused post-RMSNorm + scalar value head dot product for inference (3x less HBM traffic!)."""
+    pid_r = tl.program_id(0)
+    e = tl.program_id(1)
+    offs_r = pid_r * TILE_R + tl.arange(0, TILE_R)
+    offs_d = tl.arange(0, BLOCK_D)
+    mask_r = offs_r < B_rows
+    mask_d = offs_d < D
+    mask = mask_r[:, None] & mask_d[None, :]
+
+    w_off = e * D + offs_d
+    pw = tl.load(PW_ptr + w_off, mask=mask_d, other=0.0).to(tl.float32)
+    hw = tl.load(HW_ptr + w_off, mask=mask_d, other=0.0).to(tl.float32)
+    phw = pw * hw
+    hb = tl.load(HB_ptr + e).to(tl.float32)
+
+    ebase = e * B_rows
+    x_offs = (ebase + offs_r)[:, None] * D + offs_d[None, :]
+    x = tl.load(H_ptr + x_offs, mask=mask, other=0.0).to(tl.float32)
+    rstd = tl.rsqrt(tl.sum(x * x, axis=1) / D + eps)
+    v = tl.sum(tl.where(mask, x * phw[None, :], 0.0), axis=1) * rstd + hb
+    tl.store(V_ptr + ebase + offs_r, v, mask=mask_r)
+
+
+def fused_post_rms_scalar_head_fwd(
+    h_in: torch.Tensor,
+    post_w: torch.Tensor,
+    head_w: torch.Tensor,
+    head_b: torch.Tensor,
+    v_out: torch.Tensor,
+    *,
+    eps: float = 1e-6,
+) -> None:
+    e_num, b_rows, d = int(h_in.shape[0]), int(h_in.shape[1]), int(h_in.shape[2])
+    block_d = _next_pow2(d)
+    tile_r = 8 if d <= 512 else 2
+    _fused_post_rms_scalar_head_fwd_kernel[(triton.cdiv(b_rows, tile_r), e_num)](
+        h_in,
+        post_w,
+        head_w,
+        head_b,
+        v_out,
+        b_rows,
+        d,
+        float(eps),
+        TILE_R=tile_r,
+        BLOCK_D=block_d,
+        num_warps=_warps_for_block(block_d),
+    )
+
+
+@triton.jit
+def _fused_goal_tanh_emb_rms_fwd_kernel(
+    ZRAW_ptr,     # [B, Z_DIM] BF16
+    ZB_ptr,       # [Z_DIM] FP32
+    EMB_W_ptr,    # [TRUNK_IN_DIM] FP32
+    Z_FP32_ptr,   # [B, Z_DIM] FP32 out
+    X_IN_ptr,     # [B, TRUNK_IN_DIM] BF16 (reads [:PROP_DIM], writes [PROP_DIM:])
+    X_LN_ptr,     # [B, X_LN_STRIDE] BF16 out (zeroes tail cols if PAD_OUT!)
+    EMB_R_ptr,    # [B] FP32 out
+    PROP_DIM: tl.constexpr,
+    Z_DIM: tl.constexpr,
+    TRUNK_IN_DIM: tl.constexpr,
+    X_LN_STRIDE: tl.constexpr,
+    rms_eps,
+    PAD_OUT: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_Z: tl.constexpr,
+):
+    """Fuses goal tanh + concat into X_IN + trunk embedder RMSNorm (+ optional 32-align zero pad)!"""
+    row = tl.program_id(0)
+    x_row = row * TRUNK_IN_DIM
+    y_row = row * X_LN_STRIDE
+
+    offs_z = tl.arange(0, BLOCK_Z)
+    mz = offs_z < Z_DIM
+    zraw = tl.load(ZRAW_ptr + row * Z_DIM + offs_z, mask=mz, other=0.0).to(tl.float32)
+    zb = tl.load(ZB_ptr + offs_z, mask=mz, other=0.0).to(tl.float32)
+    z = tl.extra.cuda.libdevice.tanh(zraw + zb)
+    tl.store(Z_FP32_ptr + row * Z_DIM + offs_z, z, mask=mz)
+    z_bf16 = z.to(tl.bfloat16)
+    tl.store(X_IN_ptr + x_row + PROP_DIM + offs_z, z_bf16, mask=mz)
+    zf = tl.where(mz, z_bf16.to(tl.float32), 0.0)
+
+    offs_p = tl.arange(0, BLOCK_P)
+    mp = offs_p < PROP_DIM
+    xp = tl.load(X_IN_ptr + x_row + offs_p, mask=mp, other=0.0).to(tl.float32)
+
+    sq = tl.sum(xp * xp, axis=0) + tl.sum(zf * zf, axis=0)
+    rrms = tl.rsqrt(sq / TRUNK_IN_DIM + rms_eps)
+    tl.store(EMB_R_ptr + row, rrms)
+
+    wp = tl.load(EMB_W_ptr + offs_p, mask=mp, other=0.0).to(tl.float32)
+    wz = tl.load(EMB_W_ptr + PROP_DIM + offs_z, mask=mz, other=0.0).to(tl.float32)
+    tl.store(X_LN_ptr + y_row + offs_p, (xp * rrms * wp).to(tl.bfloat16), mask=mp)
+    tl.store(X_LN_ptr + y_row + PROP_DIM + offs_z, (zf * rrms * wz).to(tl.bfloat16), mask=mz)
+    if PAD_OUT:
+        tail = TRUNK_IN_DIM + tl.arange(0, 32)
+        tmask = tail < X_LN_STRIDE
+        tl.store(X_LN_ptr + y_row + tail, tl.zeros((32,), dtype=tl.bfloat16), mask=tmask)
+
+
+def fused_goal_tanh_emb_rms_fwd(
+    z_raw: torch.Tensor,
+    z_b: torch.Tensor,
+    emb_w: torch.Tensor,
+    z_fp32_out: torch.Tensor,
+    x_in_inout: torch.Tensor,
+    x_ln_out: torch.Tensor,
+    emb_r_out: torch.Tensor,
+    *,
+    prop_dim: int,
+    z_dim: int,
+    trunk_in_dim: int,
+    rms_eps: float = 1e-6,
+) -> None:
+    b = int(z_raw.shape[0])
+    x_ln_stride = int(x_ln_out.shape[-1])
+    bp = _next_pow2(prop_dim)
+    bz = max(32, int(triton.next_power_of_2(z_dim)))
+    _fused_goal_tanh_emb_rms_fwd_kernel[(b,)](
+        z_raw, z_b, emb_w, z_fp32_out, x_in_inout, x_ln_out, emb_r_out,
+        PROP_DIM=prop_dim, Z_DIM=z_dim, TRUNK_IN_DIM=trunk_in_dim,
+        X_LN_STRIDE=x_ln_stride, rms_eps=float(rms_eps),
+        PAD_OUT=(x_ln_stride > trunk_in_dim), BLOCK_P=bp, BLOCK_Z=bz,
+        num_warps=_warps_for_block(bp),
+    )
+
+
+@triton.jit
+def _fused_obs_norm_combine_bwd_kernel(
+    GX_CAT_ptr,     # [B, TRUNK_IN_DIM] FP32
+    DG_X_IN_ptr,    # [B, GOAL_DIM] FP32
+    X_IN_ptr,       # [B, TRUNK_IN_DIM] BF16 (proprio normalized)
+    G_X_IN_ptr,     # [B, GOAL_DIM] BF16 (goal normalized)
+    ISTD_ptr,       # [IN_DIM] FP32
+    D_OBS_OUT_ptr,  # [B, IN_DIM] FP32 out
+    IN_DIM: tl.constexpr,
+    PROP_DIM: tl.constexpr,
+    GOAL_DIM: tl.constexpr,
+    TRUNK_IN_DIM: tl.constexpr,
+    clip_lim,
+    grad_scale,
+    HAS_OBS_NORM: tl.constexpr,
+    HAS_SCALE: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_G: tl.constexpr,
+):
+    """Fuses d_obs_out[:, :PROP_DIM] + [:, PROP_DIM:] copy + obs_norm bwd + deferred inv_scale!"""
+    row = tl.program_id(0)
+    out_base = row * IN_DIM
+
+    offs_p = tl.arange(0, BLOCK_P)
+    mp = offs_p < PROP_DIM
+    gp = tl.load(GX_CAT_ptr + row * TRUNK_IN_DIM + offs_p, mask=mp, other=0.0).to(tl.float32)
+    if HAS_OBS_NORM:
+        xnp = tl.load(X_IN_ptr + row * TRUNK_IN_DIM + offs_p, mask=mp, other=0.0).to(tl.float32)
+        isp = tl.load(ISTD_ptr + offs_p, mask=mp, other=1.0).to(tl.float32)
+        gp = tl.where(tl.abs(xnp) < clip_lim, gp * isp, 0.0)
+    if HAS_SCALE:
+        gp = gp * grad_scale
+    tl.store(D_OBS_OUT_ptr + out_base + offs_p, gp, mask=mp)
+
+    offs_g = tl.arange(0, BLOCK_G)
+    mg = offs_g < GOAL_DIM
+    gg = tl.load(DG_X_IN_ptr + row * GOAL_DIM + offs_g, mask=mg, other=0.0).to(tl.float32)
+    if HAS_OBS_NORM:
+        xng = tl.load(G_X_IN_ptr + row * GOAL_DIM + offs_g, mask=mg, other=0.0).to(tl.float32)
+        isg = tl.load(ISTD_ptr + PROP_DIM + offs_g, mask=mg, other=1.0).to(tl.float32)
+        gg = tl.where(tl.abs(xng) < clip_lim, gg * isg, 0.0)
+    if HAS_SCALE:
+        gg = gg * grad_scale
+    tl.store(D_OBS_OUT_ptr + out_base + PROP_DIM + offs_g, gg, mask=mg)
+
+
+def fused_obs_norm_combine_bwd(
+    gx_cat: torch.Tensor,
+    dg_x_in: torch.Tensor,
+    x_in: torch.Tensor,
+    g_x_in: torch.Tensor,
+    obs_norm: FastRunningNorm | None,
+    d_obs_out: torch.Tensor,
+    *,
+    prop_dim: int,
+    goal_dim: int,
+    trunk_in_dim: int,
+    grad_scale: float = 1.0,
+) -> None:
+    b = int(d_obs_out.shape[0])
+    in_dim = int(d_obs_out.shape[1])
+    bp = _next_pow2(prop_dim)
+    bg = _next_pow2(goal_dim)
+    has_on = obs_norm is not None
+    _fused_obs_norm_combine_bwd_kernel[(b,)](
+        gx_cat, dg_x_in, x_in, g_x_in,
+        obs_norm.inv_std if has_on else gx_cat,
+        d_obs_out,
+        IN_DIM=in_dim, PROP_DIM=prop_dim, GOAL_DIM=goal_dim, TRUNK_IN_DIM=trunk_in_dim,
+        clip_lim=(obs_norm.clip - 1e-3) if has_on else 1e9,
+        grad_scale=float(grad_scale),
+        HAS_OBS_NORM=has_on,
+        HAS_SCALE=(grad_scale != 1.0),
+        BLOCK_P=bp, BLOCK_G=bg,
+        num_warps=_warps_for_block(max(bp, bg)),
+    )
+
+
+@triton.jit
+def _reward_norm_update_kernel(
+    REW_ptr,        # [T, W] FP32
+    DONE_ptr,       # [T, W] FP32/bool/uint8
+    GR_ptr,         # [W] FP32 in/out
+    GR_MAX_ptr,     # [1] FP32 in/out
+    RMS_MEAN_ptr,   # [1] FP32 in/out
+    RMS_VAR_ptr,    # [1] FP32 in/out
+    RMS_COUNT_ptr,  # [1] FP32 in/out
+    T_steps,
+    W_envs,
+    gamma,
+    BLOCK_W: tl.constexpr,
+):
+    """Single-CTA fused RewardNormalizer update over T steps x W envs (zero host sync!)."""
+    offs = tl.arange(0, BLOCK_W)
+    mask = offs < W_envs
+    w_f = W_envs.to(tl.float32)
+
+    g_r = tl.load(GR_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    g_max = tl.load(GR_MAX_ptr).to(tl.float32)
+    r_mean = tl.load(RMS_MEAN_ptr).to(tl.float32)
+    r_var = tl.load(RMS_VAR_ptr).to(tl.float32)
+    r_cnt = tl.load(RMS_COUNT_ptr).to(tl.float32)
+
+    for t in range(T_steps):
+        row_off = t * W_envs + offs
+        rew = tl.load(REW_ptr + row_off, mask=mask, other=0.0).to(tl.float32)
+        dn = tl.load(DONE_ptr + row_off, mask=mask, other=0.0).to(tl.float32)
+        dn = tl.minimum(tl.maximum(dn, 0.0), 1.0)
+        g_r = g_r * (gamma * (1.0 - dn)) + rew
+
+        step_max = tl.max(tl.where(mask, tl.abs(g_r), 0.0), axis=0)
+        g_max = tl.maximum(g_max, step_max)
+
+        b_mean = tl.sum(tl.where(mask, g_r, 0.0), axis=0) / w_f
+        diff = tl.where(mask, g_r - b_mean, 0.0)
+        b_var = tl.sum(diff * diff, axis=0) / w_f
+
+        delta = b_mean - r_mean
+        tot_cnt = r_cnt + w_f
+        r_mean = r_mean + delta * (w_f / tot_cnt)
+        m2 = r_var * r_cnt + b_var * w_f + delta * delta * (r_cnt * w_f / tot_cnt)
+        r_var = m2 / tot_cnt
+        r_cnt = tot_cnt
+
+    tl.store(GR_ptr + offs, g_r, mask=mask)
+    tl.store(GR_MAX_ptr, g_max)
+    tl.store(RMS_MEAN_ptr, r_mean)
+    tl.store(RMS_VAR_ptr, r_var)
+    tl.store(RMS_COUNT_ptr, r_cnt)
+
+
+class _FastRunningMeanStd:
+    def __init__(self, device: torch.device):
+        self.mean = torch.zeros(1, device=device, dtype=torch.float32)
+        self.var = torch.ones(1, device=device, dtype=torch.float32)
+        self.count = torch.tensor(1e-4, device=device, dtype=torch.float32)
+
+    def state_dict(self) -> dict[str, torch.Tensor]:
+        return {"mean": self.mean, "var": self.var, "count": self.count}
+
+    def load_state_dict(self, state_dict: dict[str, torch.Tensor]) -> None:
+        self.mean.copy_(state_dict["mean"])
+        self.var.copy_(state_dict["var"])
+        self.count.copy_(state_dict["count"])
+
+
+class FastRewardNormalizer:
+    """Drop-in 1-kernel Triton replacement for `gsac.layers.RewardNormalizer` (100% state_dict compatible)."""
+
+    def __init__(
+        self,
+        gamma: float,
+        g_max: float = 5.0,
+        device: str | torch.device = "cuda",
+        eps: float = 1e-8,
+    ):
+        self.gamma = float(gamma)
+        self.g_max = float(g_max)
+        self.eps = float(eps)
+        self.device = torch.device(device)
+        self.rms = _FastRunningMeanStd(self.device)
+        self.g_r = torch.zeros(0, device=self.device, dtype=torch.float32)
+        self.g_r_max = torch.tensor(0.0, device=self.device, dtype=torch.float32)
+
+    def _ensure_g_r_shape(self, num_envs: int) -> None:
+        if self.g_r.shape == (num_envs,):
+            return
+        self.g_r = torch.zeros(num_envs, device=self.device, dtype=torch.float32)
+
+    @torch.no_grad()
+    def update_from_transitions(self, rewards: torch.Tensor, dones: torch.Tensor) -> None:
+        if rewards.numel() == 0:
+            return
+        if rewards.ndim == 1:
+            t_steps, w_envs = 1, int(rewards.shape[0])
+        else:
+            t_steps, w_envs = int(rewards.shape[0]), int(rewards.shape[1])
+        self._ensure_g_r_shape(w_envs)
+
+        if self.device.type == "cuda" and rewards.is_contiguous() and dones.is_contiguous() and w_envs <= 4096:
+            bw = max(64, int(triton.next_power_of_2(w_envs)))
+            nw = 4 if bw <= 1024 else 8
+            _reward_norm_update_kernel[(1,)](
+                rewards, dones, self.g_r, self.g_r_max,
+                self.rms.mean, self.rms.var, self.rms.count,
+                t_steps, w_envs, self.gamma,
+                BLOCK_W=bw, num_warps=nw,
+            )
+            return
+
+        # Fallback for CPU or W > 4096
+        rew = rewards.to(device=self.device, dtype=torch.float32).reshape(t_steps, w_envs)
+        dn = dones.to(device=self.device, dtype=torch.float32).reshape(t_steps, w_envs).clamp(0.0, 1.0)
+        for s in range(t_steps):
+            self.g_r.mul_(self.gamma * (1.0 - dn[s])).add_(rew[s])
+            self.g_r_max.copy_(torch.maximum(self.g_r_max, self.g_r.abs().max()))
+            bm = self.g_r.mean()
+            bv = self.g_r.var(unbiased=False)
+            bc = float(w_envs)
+            delta = bm - self.rms.mean
+            tc = self.rms.count + bc
+            self.rms.mean.copy_(self.rms.mean + delta * bc / tc)
+            self.rms.var.copy_((self.rms.var * self.rms.count + bv * bc + delta * delta * self.rms.count * bc / tc) / tc)
+            self.rms.count.copy_(tc)
+
+    def get_denominator(self) -> torch.Tensor:
+        return torch.maximum(
+            torch.sqrt(self.rms.var + self.eps),
+            self.g_r_max / max(self.g_max, self.eps),
+        ).squeeze()
+
+    def get_scale(self) -> torch.Tensor:
+        return (1.0 / self.get_denominator()).detach()
+
+    def normalize(self, rewards: torch.Tensor) -> torch.Tensor:
+        return rewards / self.get_denominator()
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "rms": self.rms.state_dict(),
+            "g_r": self.g_r,
+            "g_r_max": self.g_r_max,
+        }
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        self.rms.load_state_dict(state_dict["rms"])
+        if self.g_r.shape != state_dict["g_r"].shape:
+            self.g_r = torch.empty_like(state_dict["g_r"], device=self.device)
+        self.g_r.copy_(state_dict["g_r"])
+        self.g_r_max.copy_(state_dict["g_r_max"])
+
+
+@triton.jit
+def _fused_td_lambda_scan_kernel(
+    REW_ptr,        # [H, W] FP32
+    LOGP_ptr,       # [H, W] FP32 (when USE_ENTROPY)
+    TERM_ptr,       # [H, W] bool/uint8
+    DONE_ptr,       # [H, W] bool/uint8
+    TRUNC_ptr,      # [H, W] bool/uint8
+    BAD_ptr,        # [H, W] bool/uint8
+    CEND_ptr,       # [H, W] bool/uint8 (when CLIP_END_PRE)
+    V_NEXT_ptr,     # [H, W] FP32 (read when not FUSE_VMID_PAIR, else written!)
+    V_MID_PAIR_ptr, # [2, (H-1)*W] FP32 (when FUSE_VMID_PAIR)
+    V_H_MIN_ptr,    # [W] FP32 (when FUSE_VMID_PAIR)
+    RSCALE_ptr,     # [1] FP32
+    ALPHA_ptr,      # [1] FP32
+    V_TARG_OUT_ptr, # [H, W] FP32
+    V_VAL_OUT_ptr,  # [H, W] FP32
+    H_steps: tl.constexpr,
+    W_envs,
+    gamma,
+    td_lambda,
+    v_bound,
+    USE_ENTROPY: tl.constexpr,
+    CLIP_END_PRE: tl.constexpr,
+    HAS_V_BOUND: tl.constexpr,
+    FUSE_VMID_PAIR: tl.constexpr,
+    WRITE_V_NEXT: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+):
+    """Single-launch fused Soft-TD(lambda) reverse scan (replaces 24-step Python loop -> 1 node!)."""
+    pid = tl.program_id(0)
+    offs = pid * BLOCK_W + tl.arange(0, BLOCK_W)
+    mask = offs < W_envs
+
+    rscale = tl.load(RSCALE_ptr).to(tl.float32)
+    alpha = tl.load(ALPHA_ptr).to(tl.float32) if USE_ENTROPY else 0.0
+    one_m_lam = 1.0 - td_lambda
+    hw_mid = (H_steps - 1) * W_envs
+
+    g_next = tl.zeros((BLOCK_W,), dtype=tl.float32)
+    td_ok = tl.full((BLOCK_W,), 1, dtype=tl.int1)
+
+    for rev in range(H_steps):
+        k = H_steps - 1 - rev
+        off = k * W_envs + offs
+        rew = tl.load(REW_ptr + off, mask=mask, other=0.0).to(tl.float32)
+        if USE_ENTROPY:
+            lp = tl.load(LOGP_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            r_soft = rew * rscale - alpha * lp
+        else:
+            r_soft = rew * rscale
+
+        term_b = tl.load(TERM_ptr + off, mask=mask, other=0).to(tl.int1)
+        done_b = tl.load(DONE_ptr + off, mask=mask, other=0).to(tl.int1)
+        trunc_b = tl.load(TRUNC_ptr + off, mask=mask, other=0).to(tl.int1)
+        bad_b = tl.load(BAD_ptr + off, mask=mask, other=0).to(tl.int1)
+        not_term = tl.where(term_b, 0.0, 1.0)
+        not_done = tl.where(done_b, 0.0, 1.0)
+
+        if FUSE_VMID_PAIR:
+            if k == H_steps - 1:
+                v_nxt = tl.load(V_H_MIN_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            else:
+                v0 = tl.load(V_MID_PAIR_ptr + off, mask=mask, other=0.0).to(tl.float32)
+                v1 = tl.load(V_MID_PAIR_ptr + hw_mid + off, mask=mask, other=0.0).to(tl.float32)
+                v_nxt = tl.minimum(v0, v1)
+            if HAS_V_BOUND:
+                v_nxt = tl.minimum(tl.maximum(v_nxt, -v_bound), v_bound)
+            if WRITE_V_NEXT:
+                tl.store(V_NEXT_ptr + off, v_nxt, mask=mask)
+        else:
+            v_nxt = tl.load(V_NEXT_ptr + off, mask=mask, other=0.0).to(tl.float32)
+
+        if k == H_steps - 1:
+            g_k = r_soft + gamma * not_term * v_nxt
+            ok_k = ~bad_b
+        else:
+            if CLIP_END_PRE:
+                cend_b = tl.load(CEND_ptr + off, mask=mask, other=0).to(tl.int1)
+                cont_boot = one_m_lam * v_nxt + td_lambda * g_next
+                boot_term = tl.where(done_b, v_nxt, cont_boot)
+                g_k = r_soft + gamma * not_term * boot_term
+                ok_k = (~bad_b) & (term_b | cend_b | ((~trunc_b) & td_ok))
+            else:
+                g_k = r_soft + gamma * not_term * not_done * (one_m_lam * v_nxt + td_lambda * g_next)
+                ok_k = (~bad_b) & (~trunc_b) & (term_b | td_ok)
+
+        if HAS_V_BOUND:
+            g_k = tl.minimum(tl.maximum(g_k, -v_bound), v_bound)
+
+        tl.store(V_TARG_OUT_ptr + off, g_k, mask=mask)
+        tl.store(V_VAL_OUT_ptr + off, tl.where(ok_k, 1.0, 0.0), mask=mask)
+        g_next = g_k
+        td_ok = ok_k
+
+
+def fused_td_lambda_scan(
+    rew_all: torch.Tensor,
+    term_all: torch.Tensor,
+    done_all: torch.Tensor,
+    trunc_all: torch.Tensor,
+    bad_all: torch.Tensor,
+    v_next_all: torch.Tensor,
+    v_targ_out: torch.Tensor,
+    v_valid_out: torch.Tensor,
+    *,
+    rscale: torch.Tensor,
+    alpha: torch.Tensor | None = None,
+    logp_all: torch.Tensor | None = None,
+    cend_all: torch.Tensor | None = None,
+    v_mid_pair: torch.Tensor | None = None,
+    v_H_min: torch.Tensor | None = None,
+    gamma: float = 0.99,
+    td_lambda: float = 0.95,
+    v_bound: float | None = None,
+    write_v_next: bool = True,
+) -> None:
+    """Single-launch fused Soft-TD(lambda) reverse scan over [H, W] (CUDA-Graph-safe, exact <1e-6)."""
+    h_steps, w_envs = int(rew_all.shape[0]), int(rew_all.shape[1])
+    use_ent = (logp_all is not None) and (alpha is not None)
+    clip_end = cend_all is not None
+    fuse_vmid = (v_mid_pair is not None) and (v_H_min is not None) and (not clip_end)
+    block_w = 128
+    _fused_td_lambda_scan_kernel[(triton.cdiv(w_envs, block_w),)](
+        rew_all,
+        logp_all if use_ent else rew_all,
+        term_all,
+        done_all,
+        trunc_all,
+        bad_all,
+        cend_all if clip_end else term_all,
+        v_next_all,
+        v_mid_pair if fuse_vmid else v_next_all,
+        v_H_min if fuse_vmid else v_next_all,
+        rscale,
+        alpha if use_ent else rscale,
+        v_targ_out,
+        v_valid_out,
+        H_steps=h_steps,
+        W_envs=w_envs,
+        gamma=float(gamma),
+        td_lambda=float(td_lambda),
+        v_bound=float(v_bound) if v_bound is not None else 0.0,
+        USE_ENTROPY=use_ent,
+        CLIP_END_PRE=clip_end,
+        HAS_V_BOUND=(v_bound is not None),
+        FUSE_VMID_PAIR=fuse_vmid,
+        WRITE_V_NEXT=bool(write_v_next and fuse_vmid),
+        BLOCK_W=block_w,
+        num_warps=4,
+    )
 
 
 # ============================================================================
@@ -1337,6 +2506,51 @@ def _polar_ns_sym(g_stack: torch.Tensor, steps: int = 3, eps: float = 1e-7) -> t
 
 
 @triton.jit
+def _eval_lr_schedule(
+    step_i,
+    lr_init,
+    lr_peak,
+    lr_end,
+    warmup_steps,
+    decay_steps,
+    boost_mult,
+    boost_hold,
+    boost_decay,
+    decay_start,
+):
+    if decay_start > 0:
+        if warmup_steps > 0 and step_i < warmup_steps:
+            frac = (step_i + 1).to(tl.float32) / warmup_steps
+            lr = lr_init + (lr_peak - lr_init) * frac
+        elif step_i < decay_start or decay_steps <= 0:
+            lr = lr_peak
+        else:
+            prog = (step_i - decay_start).to(tl.float32) / decay_steps
+            prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
+            lr = lr_end + (lr_peak - lr_end) * 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
+    else:
+        if warmup_steps > 0 and step_i < warmup_steps:
+            frac = (step_i + 1).to(tl.float32) / warmup_steps
+            lr = lr_init + (lr_peak - lr_init) * frac
+        elif decay_steps <= warmup_steps:
+            lr = lr_peak
+        else:
+            prog = (step_i - warmup_steps).to(tl.float32) / (decay_steps - warmup_steps)
+            prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
+            lr = lr_end + (lr_peak - lr_end) * 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
+
+    if boost_mult != 1.0:
+        if boost_decay > 0:
+            rem = 1.0 - (step_i - boost_hold).to(tl.float32) / boost_decay
+            rem = tl.minimum(tl.maximum(rem, 0.0), 1.0)
+            bf = 1.0 + (boost_mult - 1.0) * rem
+        else:
+            bf = boost_mult if step_i < boost_hold else 1.0
+        lr = lr * bf
+    return lr
+
+
+@triton.jit
 def _compute_lr_gscale_kernel(
     STEP_ptr,
     GNORM_SQ_ptr,
@@ -1349,17 +2563,24 @@ def _compute_lr_gscale_kernel(
     warmup_steps,
     decay_steps,
     max_norm,
+    boost_mult=1.0,
+    boost_hold=0,
+    boost_decay=0,
+    decay_start=0,
 ):
     step_i = tl.load(STEP_ptr)
-    if warmup_steps > 0 and step_i < warmup_steps:
-        frac = (step_i + 1).to(tl.float32) / warmup_steps
-        lr = lr_init + (lr_peak - lr_init) * frac
-    elif decay_steps <= warmup_steps:
-        lr = lr_peak
-    else:
-        prog = (step_i - warmup_steps).to(tl.float32) / (decay_steps - warmup_steps)
-        prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
-        lr = lr_end + (lr_peak - lr_end) * 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
+    lr = _eval_lr_schedule(
+        step_i,
+        lr_init,
+        lr_peak,
+        lr_end,
+        warmup_steps,
+        decay_steps,
+        boost_mult,
+        boost_hold,
+        boost_decay,
+        decay_start,
+    )
     lr = lr * tl.load(LR_MULT_ptr)
     g_scale = 1.0
     if max_norm > 0.0:
@@ -1368,6 +2589,98 @@ def _compute_lr_gscale_kernel(
             g_scale = max_norm / (gn + 1e-6)
     tl.store(LR_OUT_ptr, lr)
     tl.store(GSCALE_OUT_ptr, g_scale)
+
+
+def eval_lr_schedule_scalar(
+    step_i: int,
+    *,
+    lr_init: float,
+    lr_peak: float,
+    lr_end: float,
+    warmup_steps: int = 0,
+    decay_steps: int = 200000,
+    lr_mult: float = 1.0,
+    boost_mult: float = 1.0,
+    boost_hold: int = 0,
+    boost_decay: int = 0,
+    decay_start: int = 0,
+) -> float:
+    """Host-side reference matching `_eval_lr_schedule` (warmup -> boost -> hold -> cosine)."""
+    s = int(step_i)
+    w = int(warmup_steps)
+    d = int(decay_steps)
+    ds = int(decay_start)
+    if ds > 0:
+        if w > 0 and s < w:
+            frac = float(s + 1) / float(w)
+            lr = float(lr_init) + (float(lr_peak) - float(lr_init)) * frac
+        elif s < ds or d <= 0:
+            lr = float(lr_peak)
+        else:
+            prog = min(max(float(s - ds) / float(d), 0.0), 1.0)
+            lr = float(lr_end) + (float(lr_peak) - float(lr_end)) * 0.5 * (1.0 + math.cos(math.pi * prog))
+    else:
+        if w > 0 and s < w:
+            frac = float(s + 1) / float(w)
+            lr = float(lr_init) + (float(lr_peak) - float(lr_init)) * frac
+        elif d <= w:
+            lr = float(lr_peak)
+        else:
+            prog = min(max(float(s - w) / float(d - w), 0.0), 1.0)
+            lr = float(lr_end) + (float(lr_peak) - float(lr_end)) * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+    bm = float(boost_mult)
+    if bm != 1.0:
+        bh = int(boost_hold)
+        bd = int(boost_decay)
+        if bd > 0:
+            rem = min(max(1.0 - float(s - bh) / float(bd), 0.0), 1.0)
+            bf = 1.0 + (bm - 1.0) * rem
+        else:
+            bf = bm if s < bh else 1.0
+        lr *= bf
+    return float(lr * float(lr_mult))
+
+
+@torch.no_grad()
+def compute_lr_gscale(
+    step_t: torch.Tensor,
+    gnorm_sq_t: torch.Tensor,
+    lr_mult_t: torch.Tensor,
+    lr_out_t: torch.Tensor,
+    gscale_out_t: torch.Tensor,
+    *,
+    lr_init: float,
+    lr_peak: float,
+    lr_end: float,
+    warmup_steps: int = 0,
+    decay_steps: int = 200000,
+    max_norm: float = 0.0,
+    boost_mult: float = 1.0,
+    boost_hold: int = 0,
+    boost_decay: int = 0,
+    decay_start: int = 0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Zero-sync, CUDA-Graph-safe wrapper around `_compute_lr_gscale_kernel`."""
+    _compute_lr_gscale_kernel[(1,)](
+        step_t,
+        gnorm_sq_t,
+        lr_mult_t,
+        lr_out_t,
+        gscale_out_t,
+        float(lr_init),
+        float(lr_peak),
+        float(lr_end),
+        int(warmup_steps),
+        int(decay_steps),
+        float(max_norm),
+        float(boost_mult),
+        int(boost_hold),
+        int(boost_decay),
+        int(decay_start),
+        num_warps=1,
+    )
+    return lr_out_t, gscale_out_t
 
 
 @triton.jit
@@ -1409,6 +2722,10 @@ def _flat_adam_step_kernel(
     max_norm,       # <= 0 disables clipping
     HAS_MUON: tl.constexpr,
     BLOCK: tl.constexpr,
+    boost_mult=1.0,
+    boost_hold=0,
+    boost_decay=0,
+    decay_start=0,
 ):
     pid = tl.program_id(0)
     offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -1424,17 +2741,19 @@ def _flat_adam_step_kernel(
     step_i = tl.load(STEP_ptr)
     t = (step_i + 1).to(tl.float32)
 
-    # Device-side warmup + cosine LR schedule matching build_lr_lambda()
-    if warmup_steps > 0 and step_i < warmup_steps:
-        frac = (step_i + 1).to(tl.float32) / warmup_steps
-        lr = lr_init + (lr_peak - lr_init) * frac
-    elif decay_steps <= warmup_steps:
-        lr = lr_peak
-    else:
-        prog = (step_i - warmup_steps).to(tl.float32) / (decay_steps - warmup_steps)
-        prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
-        cos_v = 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
-        lr = lr_end + (lr_peak - lr_end) * cos_v
+    # Device-side warmup + optional early boost + hold-then-cosine LR schedule
+    lr = _eval_lr_schedule(
+        step_i,
+        lr_init,
+        lr_peak,
+        lr_end,
+        warmup_steps,
+        decay_steps,
+        boost_mult,
+        boost_hold,
+        boost_decay,
+        decay_start,
+    )
     lr = lr * tl.load(LR_MULT_ptr)
 
     g_scale = 1.0
@@ -1520,6 +2839,7 @@ def unit_ln_fwd(
         e_num, b_rows, d = x.shape
     else:
         e_num, b_rows, d = 1, x.shape[0], x.shape[1]
+    out_stride = int(y_out.shape[-1])
     block_d = _next_pow2(d)
     _unit_ln_fwd_kernel[(e_num * b_rows,)](
         x,
@@ -1531,12 +2851,44 @@ def unit_ln_fwd(
         rstd_out,
         b_rows,
         d,
+        out_stride,
         eps,
         ACT_SILU=act_silu,
         ADD_RES=res is not None,
         OUT_BF16=(y_out.dtype == torch.bfloat16),
+        PAD_OUT=(out_stride > d),
         BLOCK_D=block_d,
         num_warps=_warps_for_block(block_d),
+    )
+
+
+def reduce_partial_dw_db(
+    pdw: torch.Tensor,
+    pdb: torch.Tensor | None,
+    dw_out: torch.Tensor,
+    db_out: torch.Tensor | None = None,
+    *,
+    e_num: int = 1,
+    g_per_e: int | None = None,
+) -> None:
+    """Reduce non-atomic partial LN/RMS gradients `[E*G, D]` into `dw_out` (+ `db_out`)."""
+    d = int(dw_out.shape[-1])
+    g = int(g_per_e) if g_per_e is not None else (int(pdw.shape[0]) // e_num)
+    has_db = (pdb is not None) and (db_out is not None)
+    bc = 32
+    bg = 64 if g >= 64 else max(16, int(triton.next_power_of_2(g)))
+    _reduce_partial_dw_db_kernel[(triton.cdiv(d, bc), e_num)](
+        pdw,
+        pdb if has_db else pdw,
+        dw_out,
+        db_out if has_db else dw_out,
+        E_NUM=e_num,
+        G_PER_E=g,
+        D=d,
+        HAS_DB=has_db,
+        BLOCK_G=bg,
+        BLOCK_C=bc,
+        num_warps=4,
     )
 
 
@@ -1547,20 +2899,77 @@ def unit_ln_bwd(
     b: torch.Tensor,
     mean: torch.Tensor,
     rstd: torch.Tensor,
-    gx_out: torch.Tensor,
+    gx_out: torch.Tensor | None,
     dw_out: torch.Tensor | None = None,
     db_out: torch.Tensor | None = None,
     *,
     act_silu: bool = False,
+    partial_dw: torch.Tensor | None = None,
+    partial_db: torch.Tensor | None = None,
+    partial_accum: bool = False,
+    partial_grid: int = 0,
+    gx_scale: float = 1.0,
+    shared_x: bool = False,
 ) -> None:
-    if x.ndim == 3:
-        e_num, b_rows, d = x.shape
+    if gy.ndim == 3:
+        e_num, b_rows = int(gy.shape[0]), int(gy.shape[1])
     else:
-        e_num, b_rows, d = 1, x.shape[0], x.shape[1]
-    do_dw = dw_out is not None and db_out is not None
-    rows_per_cta = 16 if do_dw else 4
-    chunks = triton.cdiv(b_rows, rows_per_cta)
+        e_num, b_rows = 1, int(gy.shape[0])
+    d = int(w.shape[-1])
     block_d = _next_pow2(d)
+    do_partial = (partial_dw is not None) and (partial_db is not None)
+    do_atomic = (not do_partial) and (dw_out is not None) and (db_out is not None)
+    mode = (3 if partial_accum else 2) if do_partial else (1 if do_atomic else 0)
+    do_gx = gx_out is not None
+
+    if block_d <= 2048:
+        tile_r = 8 if d <= 512 else 2
+        num_tiles = triton.cdiv(b_rows, tile_r)
+        if do_partial:
+            g_per_e = int(partial_grid) if partial_grid > 0 else (int(partial_dw.shape[0]) // e_num)  # type: ignore[union-attr]
+        elif mode == 1:
+            sm_c = _get_sm_count(gy.device)
+            g_per_e = min(num_tiles, max(1, sm_c // e_num))
+        else:
+            sm_c = _get_sm_count(gy.device)
+            g_per_e = min(num_tiles, max(1, (2 * sm_c) // e_num))
+        stride_gy = int(gy.stride(-2))
+        stride_x = int(x.stride(-2))
+        stride_gx = int(gx_out.stride(-2)) if do_gx else d  # type: ignore[union-attr]
+        _unit_ln_bwd_2d_kernel[(e_num * g_per_e,)](
+            gy,
+            x,
+            w,
+            b,
+            mean,
+            rstd,
+            gx_out if do_gx else x,
+            dw_out if do_atomic else w,
+            db_out if do_atomic else b,
+            partial_dw if do_partial else w,
+            partial_db if do_partial else b,
+            b_rows,
+            d,
+            stride_gy,
+            stride_x,
+            stride_gx,
+            float(gx_scale),
+            ACT_SILU=act_silu,
+            MODE=mode,
+            DO_GX=do_gx,
+            HAS_GX_SCALE=(gx_scale != 1.0),
+            SHARED_X=shared_x,
+            OUT_BF16=(gx_out.dtype == torch.bfloat16) if do_gx else False,  # type: ignore[union-attr]
+            GRID_PER_E=g_per_e,
+            TILE_R=tile_r,
+            BLOCK_D=block_d,
+            num_warps=_warps_for_block(block_d),
+        )
+        return
+
+    assert gx_out is not None and (not do_partial) and (not shared_x)
+    rows_per_cta = 16 if do_atomic else 4
+    chunks = triton.cdiv(b_rows, rows_per_cta)
     _unit_ln_bwd_kernel[(e_num * chunks,)](
         gy,
         x,
@@ -1569,12 +2978,12 @@ def unit_ln_bwd(
         mean,
         rstd,
         gx_out,
-        dw_out if do_dw else w,
-        db_out if do_dw else b,
+        dw_out if do_atomic else w,
+        db_out if do_atomic else b,
         b_rows,
         d,
         ACT_SILU=act_silu,
-        DO_DW=do_dw,
+        DO_DW=do_atomic,
         OUT_BF16=(gx_out.dtype == torch.bfloat16),
         ROWS_PER_CTA=rows_per_cta,
         BLOCK_D=block_d,
@@ -1685,6 +3094,7 @@ def unit_rms_fwd(
         e_num, b_rows, d = x.shape
     else:
         e_num, b_rows, d = 1, x.shape[0], x.shape[1]
+    out_stride = int(y_out.shape[-1])
     block_d = _next_pow2(d)
     _unit_rms_fwd_kernel[(e_num * b_rows,)](
         x,
@@ -1693,8 +3103,10 @@ def unit_rms_fwd(
         rrms_out,
         b_rows,
         d,
+        out_stride,
         eps,
         OUT_BF16=(y_out.dtype == torch.bfloat16),
+        PAD_OUT=(out_stride > d),
         BLOCK_D=block_d,
         num_warps=_warps_for_block(block_d),
     )
@@ -1705,27 +3117,79 @@ def unit_rms_bwd(
     x: torch.Tensor,
     w: torch.Tensor,
     rrms: torch.Tensor,
-    gx_out: torch.Tensor,
+    gx_out: torch.Tensor | None,
     dw_out: torch.Tensor | None = None,
+    *,
+    partial_dw: torch.Tensor | None = None,
+    partial_accum: bool = False,
+    partial_grid: int = 0,
+    gx_scale: float = 1.0,
+    shared_x: bool = False,
 ) -> None:
-    if x.ndim == 3:
-        e_num, b_rows, d = x.shape
+    if gy.ndim == 3:
+        e_num, b_rows = int(gy.shape[0]), int(gy.shape[1])
     else:
-        e_num, b_rows, d = 1, x.shape[0], x.shape[1]
-    do_dw = dw_out is not None
-    rows_per_cta = 16 if do_dw else 4
-    chunks = triton.cdiv(b_rows, rows_per_cta)
+        e_num, b_rows = 1, int(gy.shape[0])
+    d = int(w.shape[-1])
     block_d = _next_pow2(d)
+    do_partial = partial_dw is not None
+    do_atomic = (not do_partial) and (dw_out is not None)
+    mode = (3 if partial_accum else 2) if do_partial else (1 if do_atomic else 0)
+    do_gx = gx_out is not None
+
+    if block_d <= 2048:
+        tile_r = 8 if d <= 512 else 2
+        num_tiles = triton.cdiv(b_rows, tile_r)
+        if do_partial:
+            g_per_e = int(partial_grid) if partial_grid > 0 else (int(partial_dw.shape[0]) // e_num)  # type: ignore[union-attr]
+        elif mode == 1:
+            sm_c = _get_sm_count(gy.device)
+            g_per_e = min(num_tiles, max(1, sm_c // e_num))
+        else:
+            sm_c = _get_sm_count(gy.device)
+            g_per_e = min(num_tiles, max(1, (2 * sm_c) // e_num))
+        stride_gy = int(gy.stride(-2))
+        stride_x = int(x.stride(-2))
+        stride_gx = int(gx_out.stride(-2)) if do_gx else d  # type: ignore[union-attr]
+        _unit_rms_bwd_2d_kernel[(e_num * g_per_e,)](
+            gy,
+            x,
+            w,
+            rrms,
+            gx_out if do_gx else x,
+            dw_out if do_atomic else w,
+            partial_dw if do_partial else w,
+            b_rows,
+            d,
+            stride_gy,
+            stride_x,
+            stride_gx,
+            float(gx_scale),
+            MODE=mode,
+            DO_GX=do_gx,
+            HAS_GX_SCALE=(gx_scale != 1.0),
+            SHARED_X=shared_x,
+            OUT_BF16=(gx_out.dtype == torch.bfloat16) if do_gx else False,  # type: ignore[union-attr]
+            GRID_PER_E=g_per_e,
+            TILE_R=tile_r,
+            BLOCK_D=block_d,
+            num_warps=_warps_for_block(block_d),
+        )
+        return
+
+    assert gx_out is not None and (not do_partial) and (not shared_x)
+    rows_per_cta = 16 if do_atomic else 4
+    chunks = triton.cdiv(b_rows, rows_per_cta)
     _unit_rms_bwd_kernel[(e_num * chunks,)](
         gy,
         x,
         w,
         rrms,
         gx_out,
-        dw_out if do_dw else w,
+        dw_out if do_atomic else w,
         b_rows,
         d,
-        DO_DW=do_dw,
+        DO_DW=do_atomic,
         OUT_BF16=(gx_out.dtype == torch.bfloat16),
         ROWS_PER_CTA=rows_per_cta,
         BLOCK_D=block_d,
@@ -2037,6 +3501,10 @@ class FlatGSACPack:
         lr_end: float = 2e-5,
         warmup_steps: int = 0,
         decay_steps: int = 200000,
+        boost_mult: float = 1.0,
+        boost_hold: int = 0,
+        boost_decay: int = 0,
+        decay_start: int = 0,
         beta1: float = 0.9,
         beta2: float = 0.999,
         eps: float = 1e-8,
@@ -2063,6 +3531,10 @@ class FlatGSACPack:
         self.lr_end = float(lr_end)
         self.warmup_steps = int(warmup_steps)
         self.decay_steps = int(decay_steps)
+        self.boost_mult = float(boost_mult)
+        self.boost_hold = int(boost_hold)
+        self.boost_decay = int(boost_decay)
+        self.decay_start = int(decay_start)
         self.beta1 = float(beta1)
         self.beta2 = float(beta2)
         self.eps = float(eps)
@@ -2154,7 +3626,13 @@ class FlatGSACPack:
                 self.sym_proj.project_init(self.w_fp32)
                 if self.has_target:
                     self.tgt_fp32.copy_(self.w_fp32)
+            self._post_sync_fns: list[Any] = []
             self.sync_bf16_shadows()
+
+    def register_post_sync_fn(self, fn: Any) -> None:
+        """Register a CUDA-Graph-safe callback run after BF16 shadow refresh (e.g. padded weights)."""
+        self._post_sync_fns.append(fn)
+        fn()
 
     @torch.no_grad()
     def zero_grad(self) -> None:
@@ -2165,6 +3643,8 @@ class FlatGSACPack:
         self.w_bf16.copy_(self.w_fp32)
         if self.has_target:
             self.tgt_bf16.copy_(self.tgt_fp32)
+        for fn in self._post_sync_fns:
+            fn()
 
     @torch.no_grad()
     def _step_normuon_groups(
@@ -2173,19 +3653,22 @@ class FlatGSACPack:
         """Polar-3/2 NorMuon update for grouped 2D/3D hidden matrices (zero host sync!)."""
         lrs = float(lr_scale)
         mult_t = lr_mult_t if lr_mult_t is not None else self.one_mult_t
-        _compute_lr_gscale_kernel[(1,)](
+        compute_lr_gscale(
             self.step_t,
             self.gnorm_sq_t,
             mult_t,
             self.lr_cur_t,
             self.gscale_cur_t,
-            self.lr_init * lrs,
-            self.lr_peak * lrs,
-            self.lr_end * lrs,
-            self.warmup_steps,
-            self.decay_steps,
-            self.max_norm,
-            num_warps=1,
+            lr_init=self.lr_init * lrs,
+            lr_peak=self.lr_peak * lrs,
+            lr_end=self.lr_end * lrs,
+            warmup_steps=self.warmup_steps,
+            decay_steps=self.decay_steps,
+            max_norm=self.max_norm,
+            boost_mult=self.boost_mult,
+            boost_hold=self.boost_hold,
+            boost_decay=self.boost_decay,
+            decay_start=self.decay_start,
         )
         ok = (inf_t[0] <= 0.5)
         lr_s = self.lr_cur_t[0]
@@ -2254,7 +3737,9 @@ class FlatGSACPack:
         dev = self.device
         hm, hk = m_dim // 2, n_dim // 2
         tall = hm > hk
-        r_dim, c_dim = (hk, hm) if tall else (hm, hk)
+        # Always keep row-major [2*N, hm, hk] in UV/X so prep, rms_accum, and apply are 100% coalesced!
+        # When tall (hm > hk), form symmetric A = X^T X ([hk, hk]) and update X <- ca*X + X @ B (exact!).
+        small_dim = hk if tall else hm
         key = (m_dim, n_dim, tuple(idx_list))
         if not hasattr(self, "_muon_sym_cache"):
             self._muon_sym_cache: dict[Any, dict[str, Any]] = {}
@@ -2263,13 +3748,13 @@ class FlatGSACPack:
             n_tot = sum(1 if self.grad_views_fp32[i].ndim == 2 else int(self.grad_views_fp32[i].shape[0]) for i in idx_list)
             cache = {
                 "n_tot": n_tot,
-                "uv_fp32": torch.empty((2 * n_tot, r_dim, c_dim), dtype=torch.float32, device=dev),
-                "x_bf16": torch.empty((2 * n_tot, r_dim, c_dim), dtype=torch.bfloat16, device=dev),
-                "x_bf16_2": torch.empty((2 * n_tot, r_dim, c_dim), dtype=torch.bfloat16, device=dev),
-                "a_mat": torch.empty((2 * n_tot, r_dim, r_dim), dtype=torch.bfloat16, device=dev),
-                "aa_mat": torch.empty((2 * n_tot, r_dim, r_dim), dtype=torch.bfloat16, device=dev),
-                "b_mat": torch.empty((2 * n_tot, r_dim, r_dim), dtype=torch.bfloat16, device=dev),
-                "bx_mat": torch.empty((2 * n_tot, r_dim, c_dim), dtype=torch.bfloat16, device=dev),
+                "uv_fp32": torch.empty((2 * n_tot, hm, hk), dtype=torch.float32, device=dev),
+                "x_bf16": torch.empty((2 * n_tot, hm, hk), dtype=torch.bfloat16, device=dev),
+                "x_bf16_2": torch.empty((2 * n_tot, hm, hk), dtype=torch.bfloat16, device=dev),
+                "a_mat": torch.empty((2 * n_tot, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
+                "aa_mat": torch.empty((2 * n_tot, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
+                "b_mat": torch.empty((2 * n_tot, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
+                "bx_mat": torch.empty((2 * n_tot, hm, hk), dtype=torch.bfloat16, device=dev),
                 "sq": torch.empty((n_tot,), dtype=torch.float32, device=dev),
                 "row_sq": torch.empty((n_tot, hm), dtype=torch.float32, device=dev),
                 "tot_sq": torch.empty((n_tot,), dtype=torch.float32, device=dev),
@@ -2300,19 +3785,19 @@ class FlatGSACPack:
                 g, m_buf, uv_fp32[2 * cur_n :], sq[cur_n:],
                 inf_t, self.gscale_cur_t,
                 self.muon_momentum,
-                HM=hm, HK=hk, TALL=tall, BLOCK_C=block_c,
+                HM=hm, HK=hk, TALL=False, BLOCK_C=block_c,
                 num_warps=4,
             )
             slices.append((idx_p, cur_n, cnt))
             cur_n += cnt
 
-        mat_elems = r_dim * c_dim
+        mat_elems = hm * hk
         blk_n = 1024
         _normuon_norm_cast_kernel[(n_tot, triton.cdiv(2 * mat_elems, blk_n))](
             uv_fp32, sq, x_cur, MAT_ELEMS=mat_elems, BLOCK=blk_n, num_warps=4,
         )
 
-        # Pure BF16 Tensor-Core Polar Express NS (zero FP32 HBM round-trips!)
+        # Pure BF16 Tensor-Core Polar Express NS (zero FP32 HBM round-trips, zero transpose!)
         n_a = a_mat.numel()
         n_x = x_cur.numel()
         g_a = (triton.cdiv(n_a, 1024),)
@@ -2321,17 +3806,23 @@ class FlatGSACPack:
         for idx_s, (ca, cb, cc) in enumerate(coeffs):
             if idx_s < len(coeffs) - 1:
                 ca, cb, cc = ca / 1.01, cb / (1.01**3), cc / (1.01**5)
-            torch.bmm(x_cur, x_cur.transpose(-1, -2), out=a_mat)
-            torch.bmm(a_mat, a_mat, out=aa_mat)
-            _bf16_lincomb_kernel[g_a](a_mat, aa_mat, b_mat, cb, cc, n_a, BLOCK=1024, num_warps=4)
-            torch.bmm(b_mat, x_cur, out=bx_mat)
+            if tall:
+                torch.bmm(x_cur.transpose(-1, -2), x_cur, out=a_mat)
+                torch.bmm(a_mat, a_mat, out=aa_mat)
+                _bf16_lincomb_kernel[g_a](a_mat, aa_mat, b_mat, cb, cc, n_a, BLOCK=1024, num_warps=4)
+                torch.bmm(x_cur, b_mat, out=bx_mat)
+            else:
+                torch.bmm(x_cur, x_cur.transpose(-1, -2), out=a_mat)
+                torch.bmm(a_mat, a_mat, out=aa_mat)
+                _bf16_lincomb_kernel[g_a](a_mat, aa_mat, b_mat, cb, cc, n_a, BLOCK=1024, num_warps=4)
+                torch.bmm(b_mat, x_cur, out=bx_mat)
             _bf16_lincomb_kernel[g_x](x_cur, bx_mat, x_alt, ca, 1.0, n_x, BLOCK=1024, num_warps=4)
             x_cur, x_alt = x_alt, x_cur
 
         # Parseval row-RMS & global RMS + fused sym unfold & in-place W update!
         tot_sq.zero_()
         _normuon_rms_accum_kernel[(n_tot, hm)](
-            x_cur, row_sq, tot_sq, HM=hm, HK=hk, TALL=tall, BLOCK_C=block_c, num_warps=4,
+            x_cur, row_sq, tot_sq, HM=hm, HK=hk, TALL=False, BLOCK_C=block_c, num_warps=4,
         )
         ratio = 0.2 * math.sqrt(float(max(m_dim, n_dim))) * self.muon_lr_mult
         for idx_p, sb, cnt in slices:
@@ -2339,7 +3830,7 @@ class FlatGSACPack:
             _normuon_apply_sym_kernel[(cnt, hm)](
                 w, x_cur[2 * sb :], row_sq[sb:], tot_sq[sb:],
                 inf_t, self.lr_cur_t, ratio,
-                HM=hm, HK=hk, TALL=tall, BLOCK_C=block_c, num_warps=4,
+                HM=hm, HK=hk, TALL=False, BLOCK_C=block_c, num_warps=4,
             )
         return True
 
@@ -2388,6 +3879,10 @@ class FlatGSACPack:
             self.max_norm,
             HAS_MUON=self.has_muon,
             BLOCK=block,
+            boost_mult=self.boost_mult,
+            boost_hold=self.boost_hold,
+            boost_decay=self.boost_decay,
+            decay_start=self.decay_start,
             num_warps=8,
         )
         if self.has_muon:
@@ -2410,3 +3905,888 @@ class FlatGSACPack:
             BLOCK=block,
             num_warps=8,
         )
+        for fn in self._post_sync_fns:
+            fn()
+
+
+# ============================================================================
+# 6. MimicDuo-Pelvis Rollout Utilities (Sparse Goal, Obs Pack, RMS Clip,
+#    Temperature Adam, Target Entropy, Actor-Only Failure Barrier)
+# ============================================================================
+
+_DEFAULT_Q0_CACHE: dict[torch.device, torch.Tensor] = {}
+
+
+def _get_default_q0(device: torch.device) -> torch.Tensor:
+    t = _DEFAULT_Q0_CACHE.get(device)
+    if t is None:
+        from g1cuda.task_ops import DEFAULT_G1_Q0
+
+        t = torch.as_tensor(DEFAULT_G1_Q0, dtype=torch.float32, device=device).contiguous()
+        _DEFAULT_Q0_CACHE[device] = t
+    return t
+
+
+def parse_goal_offsets(val: Any) -> tuple[int, ...] | None:
+    """Parse sparse future goal frame offsets (e.g. '0,1,2,3,8,16,28,44' or tuple of ints)."""
+    if val is None:
+        return None
+    if isinstance(val, str):
+        toks = [t.strip() for t in val.split(",") if t.strip()]
+        if not toks:
+            return None
+        out = tuple(int(t) for t in toks)
+    else:
+        out = tuple(int(x) for x in val)
+        if not out:
+            return None
+    if any(x < 0 for x in out):
+        raise ValueError(f"goal_offsets must be non-negative integers, got {out}")
+    return out
+
+
+def resolve_target_entropy(
+    action_dim: int,
+    target_sigma: float = 0.15,
+    target_entropy: float | None = None,
+) -> float:
+    if target_entropy is not None:
+        return float(target_entropy)
+    sigma = max(float(target_sigma), 1e-6)
+    per_dim_entropy = 0.5 * math.log(2.0 * math.pi * math.e * sigma * sigma)
+    return float(action_dim) * per_dim_entropy
+
+
+@triton.jit
+def _store_bones_goal_frame_bf16(
+    REF_ptr,
+    Q0_ptr,
+    fg,
+    DST_ptr,
+    dst_off,
+):
+    row = fg.to(tl.int64) * 71
+    offs32 = tl.arange(0, 32)
+    m29 = offs32 < 29
+    qj = tl.load(REF_ptr + row + 7 + offs32, mask=m29, other=0.0).to(tl.float32)
+    q0 = tl.load(Q0_ptr + offs32, mask=m29, other=0.0)
+    qd = tl.load(REF_ptr + row + 42 + offs32, mask=m29, other=0.0).to(tl.float32)
+    tl.store(DST_ptr + dst_off + offs32, (qj - q0).to(tl.bfloat16), mask=m29)
+    tl.store(DST_ptr + dst_off + 29 + offs32, (qd * 0.2).to(tl.bfloat16), mask=m29)
+
+    pz = tl.load(REF_ptr + row + 2).to(tl.float32)
+    qw = tl.load(REF_ptr + row + 3).to(tl.float32)
+    qx = tl.load(REF_ptr + row + 4).to(tl.float32)
+    qy = tl.load(REF_ptr + row + 5).to(tl.float32)
+    qz = tl.load(REF_ptr + row + 6).to(tl.float32)
+    inv_n = tl.extra.cuda.libdevice.rsqrt(tl.maximum(qw * qw + qx * qx + qy * qy + qz * qz, 1e-12))
+    qw = qw * inv_n
+    qx = qx * inv_n
+    qy = qy * inv_n
+    qz = qz * inv_n
+
+    gx = -2.0 * (qx * qz - qw * qy)
+    gy = -2.0 * (qy * qz + qw * qx)
+    gz = 2.0 * (qx * qx + qy * qy) - 1.0
+
+    rwx = tl.load(REF_ptr + row + 39).to(tl.float32)
+    rwy = tl.load(REF_ptr + row + 40).to(tl.float32)
+    rwz = tl.load(REF_ptr + row + 41).to(tl.float32)
+    tx = 2.0 * ((-qy) * rwz - (-qz) * rwy)
+    ty = 2.0 * ((-qz) * rwx - (-qx) * rwz)
+    tz = 2.0 * ((-qx) * rwy - (-qy) * rwx)
+    wbx = 0.5 * (rwx + qw * tx + ((-qy) * tz - (-qz) * ty))
+    wby = 0.5 * (rwy + qw * ty + ((-qz) * tx - (-qx) * tz))
+    wbz = 0.5 * (rwz + qw * tz + ((-qx) * ty - (-qy) * tx))
+
+    rvx = tl.load(REF_ptr + row + 36).to(tl.float32)
+    rvy = tl.load(REF_ptr + row + 37).to(tl.float32)
+    rvz = tl.load(REF_ptr + row + 38).to(tl.float32)
+    ya = 2.0 * (qw * qz + qx * qy)
+    yb = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw = tl.extra.cuda.libdevice.atan2(ya, yb)
+    cy = tl.cos(yaw)
+    sy = tl.sin(yaw)
+    lhx = cy * rvx + sy * rvy
+    lhy = -sy * rvx + cy * rvy
+    lhz = rvz
+
+    tl.store(DST_ptr + dst_off + 58, gx.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 59, gy.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 60, gz.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 61, wbx.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 62, wby.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 63, wbz.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 64, lhx.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 65, lhy.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 66, lhz.to(tl.bfloat16))
+    tl.store(DST_ptr + dst_off + 67, pz.to(tl.bfloat16))
+
+
+@triton.jit
+def _store_bones_goal_frame_f32(
+    REF_ptr,
+    Q0_ptr,
+    fg,
+    DST_ptr,
+    dst_off,
+):
+    row = fg.to(tl.int64) * 71
+    offs32 = tl.arange(0, 32)
+    m29 = offs32 < 29
+    qj = tl.load(REF_ptr + row + 7 + offs32, mask=m29, other=0.0).to(tl.float32)
+    q0 = tl.load(Q0_ptr + offs32, mask=m29, other=0.0)
+    qd = tl.load(REF_ptr + row + 42 + offs32, mask=m29, other=0.0).to(tl.float32)
+    tl.store(DST_ptr + dst_off + offs32, qj - q0, mask=m29)
+    tl.store(DST_ptr + dst_off + 29 + offs32, qd * 0.2, mask=m29)
+
+    pz = tl.load(REF_ptr + row + 2).to(tl.float32)
+    qw = tl.load(REF_ptr + row + 3).to(tl.float32)
+    qx = tl.load(REF_ptr + row + 4).to(tl.float32)
+    qy = tl.load(REF_ptr + row + 5).to(tl.float32)
+    qz = tl.load(REF_ptr + row + 6).to(tl.float32)
+    inv_n = tl.extra.cuda.libdevice.rsqrt(tl.maximum(qw * qw + qx * qx + qy * qy + qz * qz, 1e-12))
+    qw = qw * inv_n
+    qx = qx * inv_n
+    qy = qy * inv_n
+    qz = qz * inv_n
+
+    gx = -2.0 * (qx * qz - qw * qy)
+    gy = -2.0 * (qy * qz + qw * qx)
+    gz = 2.0 * (qx * qx + qy * qy) - 1.0
+
+    rwx = tl.load(REF_ptr + row + 39).to(tl.float32)
+    rwy = tl.load(REF_ptr + row + 40).to(tl.float32)
+    rwz = tl.load(REF_ptr + row + 41).to(tl.float32)
+    tx = 2.0 * ((-qy) * rwz - (-qz) * rwy)
+    ty = 2.0 * ((-qz) * rwx - (-qx) * rwz)
+    tz = 2.0 * ((-qx) * rwy - (-qy) * rwx)
+    wbx = 0.5 * (rwx + qw * tx + ((-qy) * tz - (-qz) * ty))
+    wby = 0.5 * (rwy + qw * ty + ((-qz) * tx - (-qx) * tz))
+    wbz = 0.5 * (rwz + qw * tz + ((-qx) * ty - (-qy) * tx))
+
+    rvx = tl.load(REF_ptr + row + 36).to(tl.float32)
+    rvy = tl.load(REF_ptr + row + 37).to(tl.float32)
+    rvz = tl.load(REF_ptr + row + 38).to(tl.float32)
+    ya = 2.0 * (qw * qz + qx * qy)
+    yb = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw = tl.extra.cuda.libdevice.atan2(ya, yb)
+    cy = tl.cos(yaw)
+    sy = tl.sin(yaw)
+    lhx = cy * rvx + sy * rvy
+    lhy = -sy * rvx + cy * rvy
+    lhz = rvz
+
+    tl.store(DST_ptr + dst_off + 58, gx)
+    tl.store(DST_ptr + dst_off + 59, gy)
+    tl.store(DST_ptr + dst_off + 60, gz)
+    tl.store(DST_ptr + dst_off + 61, wbx)
+    tl.store(DST_ptr + dst_off + 62, wby)
+    tl.store(DST_ptr + dst_off + 63, wbz)
+    tl.store(DST_ptr + dst_off + 64, lhx)
+    tl.store(DST_ptr + dst_off + 65, lhy)
+    tl.store(DST_ptr + dst_off + 66, lhz)
+    tl.store(DST_ptr + dst_off + 67, pz)
+
+
+@triton.jit
+def _fill_sparse_goal_kernel(
+    FRAME_ptr,
+    REF_LAST_ptr,
+    GOAL_FEAT_ptr,
+    GOAL_OFFSETS_ptr,
+    Q0_ptr,
+    AOBS_ptr,
+    COBS_ptr,
+    A_STRIDE: tl.constexpr,
+    A_GREF_OFF: tl.constexpr,
+    C_STRIDE: tl.constexpr,
+    C_GREF_OFF: tl.constexpr,
+    GOAL_STEPS: tl.constexpr,
+    WRITE_A: tl.constexpr,
+    WRITE_C: tl.constexpr,
+    IS_BONES: tl.constexpr,
+    OUT_BF16: tl.constexpr,
+):
+    b = tl.program_id(0)
+    f0 = tl.load(FRAME_ptr + b)
+    flast = tl.load(REF_LAST_ptr + f0)
+    offs68 = tl.arange(0, 128)
+    m68 = offs68 < 68
+    for g in range(GOAL_STEPS):
+        off_g = tl.load(GOAL_OFFSETS_ptr + g)
+        fg = tl.minimum(f0 + off_g, flast)
+        if IS_BONES:
+            if OUT_BF16:
+                if WRITE_A:
+                    _store_bones_goal_frame_bf16(
+                        GOAL_FEAT_ptr, Q0_ptr, fg, AOBS_ptr, b.to(tl.int64) * A_STRIDE + A_GREF_OFF + g * 68
+                    )
+                if WRITE_C:
+                    _store_bones_goal_frame_bf16(
+                        GOAL_FEAT_ptr, Q0_ptr, fg, COBS_ptr, b.to(tl.int64) * C_STRIDE + C_GREF_OFF + g * 68
+                    )
+            else:
+                if WRITE_A:
+                    _store_bones_goal_frame_f32(
+                        GOAL_FEAT_ptr, Q0_ptr, fg, AOBS_ptr, b.to(tl.int64) * A_STRIDE + A_GREF_OFF + g * 68
+                    )
+                if WRITE_C:
+                    _store_bones_goal_frame_f32(
+                        GOAL_FEAT_ptr, Q0_ptr, fg, COBS_ptr, b.to(tl.int64) * C_STRIDE + C_GREF_OFF + g * 68
+                    )
+        else:
+            gf_f32 = tl.load(GOAL_FEAT_ptr + fg.to(tl.int64) * 68 + offs68, mask=m68, other=0.0)
+            gf = gf_f32.to(tl.bfloat16) if OUT_BF16 else gf_f32
+            if WRITE_A:
+                tl.store(AOBS_ptr + b.to(tl.int64) * A_STRIDE + A_GREF_OFF + g * 68 + offs68, gf, mask=m68)
+            if WRITE_C:
+                tl.store(COBS_ptr + b.to(tl.int64) * C_STRIDE + C_GREF_OFF + g * 68 + offs68, gf, mask=m68)
+
+
+def fill_sparse_goal_inplace(
+    frame_i32: torch.Tensor,
+    ref_last_i32: torch.Tensor,
+    goal_feat: torch.Tensor,
+    goal_offsets_i32: torch.Tensor,
+    *,
+    aobs_buf: torch.Tensor | None = None,
+    a_gref_off: int = 0,
+    cobs_buf: torch.Tensor | None = None,
+    c_gref_off: int = 0,
+    q0: torch.Tensor | None = None,
+) -> None:
+    """Single-launch CUDA-Graph-safe Triton kernel filling sparse future goal features (BF16 or FP32)."""
+    write_a = aobs_buf is not None
+    write_c = cobs_buf is not None
+    assert write_a or write_c
+    f_i32 = frame_i32 if frame_i32.dtype == torch.int32 else frame_i32.to(torch.int32)
+    b = int(f_i32.shape[0])
+    g_steps = int(goal_offsets_i32.shape[0])
+    is_bones = (goal_feat.shape[-1] == 71)
+    ref_buf = aobs_buf if write_a else cobs_buf
+    assert ref_buf is not None
+    out_bf16 = (ref_buf.dtype == torch.bfloat16)
+    if write_a and write_c:
+        assert aobs_buf.dtype == cobs_buf.dtype  # type: ignore[union-attr]
+    a_stride = int(aobs_buf.shape[1]) if write_a else int(cobs_buf.shape[1])  # type: ignore[union-attr]
+    c_stride = int(cobs_buf.shape[1]) if write_c else a_stride
+    q0_t = q0 if q0 is not None else _get_default_q0(f_i32.device)
+    _fill_sparse_goal_kernel[(b,)](
+        f_i32,
+        ref_last_i32,
+        goal_feat,
+        goal_offsets_i32,
+        q0_t,
+        aobs_buf if write_a else cobs_buf,
+        cobs_buf if write_c else aobs_buf,
+        A_STRIDE=a_stride,
+        A_GREF_OFF=int(a_gref_off),
+        C_STRIDE=c_stride,
+        C_GREF_OFF=int(c_gref_off),
+        GOAL_STEPS=g_steps,
+        WRITE_A=write_a,
+        WRITE_C=write_c,
+        IS_BONES=is_bones,
+        OUT_BF16=out_bf16,
+        num_warps=4,
+    )
+
+
+@triton.jit
+def _pack_gsac_obs_v4_kernel(
+    HIST_ptr,
+    PROP_ptr,
+    ANC_ptr,
+    ORI_OVR_ptr,
+    RERR_ptr,
+    MBERR_ptr,
+    FRAME_ptr,
+    REF_LAST_ptr,
+    GOAL_FEAT_ptr,
+    GOAL_OFFSETS_ptr,
+    Q0_ptr,
+    FRIC_ptr,
+    ENC_ptr,
+    COM_ptr,
+    AOBS_ptr,
+    COBS_ptr,
+    H_OBS: tl.constexpr,
+    AOBS_DIM: tl.constexpr,
+    COBS_DIM: tl.constexpr,
+    GOAL_STEPS: tl.constexpr,
+    DEPLOYABLE: tl.constexpr,
+    USE_MBERR: tl.constexpr,
+    USE_ORI_OVR: tl.constexpr,
+    WRITE_AOBS: tl.constexpr,
+    WRITE_COBS: tl.constexpr,
+    IS_BONES: tl.constexpr,
+    USE_GOAL_OFFSETS: tl.constexpr,
+):
+    b = tl.program_id(0)
+    f0 = tl.load(FRAME_ptr + b)
+    flast = tl.load(REF_LAST_ptr + f0)
+
+    offs93 = tl.arange(0, 128)
+    m93 = offs93 < 93
+    p = tl.load(PROP_ptr + b * 93 + offs93, mask=m93, other=0.0)
+
+    if WRITE_AOBS:
+        if H_OBS == 1:
+            tl.store(AOBS_ptr + b * AOBS_DIM + offs93, p.to(tl.bfloat16), mask=m93)
+        else:
+            for h in range(H_OBS):
+                hp = tl.load(HIST_ptr + (b * H_OBS + h) * 93 + offs93, mask=m93, other=0.0)
+                tl.store(AOBS_ptr + b * AOBS_DIM + h * 93 + offs93, hp, mask=m93)
+
+    if WRITE_COBS:
+        tl.store(COBS_ptr + b * COBS_DIM + offs93, p.to(tl.bfloat16), mask=m93)
+
+    offs16 = tl.arange(0, 16)
+    m9 = offs16 < 9
+    m6 = offs16 < 6
+    m4 = offs16 < 4
+    anc = tl.load(ANC_ptr + b * 9 + offs16, mask=m9, other=0.0)
+    rerr = tl.load(RERR_ptr + b * 4 + offs16, mask=m4, other=0.0)
+
+    a_hist_off: tl.constexpr = H_OBS * 93
+    if WRITE_AOBS:
+        if DEPLOYABLE:
+            if USE_ORI_OVR:
+                anc6 = tl.load(ORI_OVR_ptr + b * 6 + offs16, mask=m6, other=0.0)
+            else:
+                anc6 = tl.load(ANC_ptr + b * 9 + 3 + offs16, mask=m6, other=0.0)
+            tl.store(AOBS_ptr + b * AOBS_DIM + a_hist_off + offs16, anc6.to(tl.bfloat16), mask=m6)
+            a_gref_off: tl.constexpr = a_hist_off + 6
+        else:
+            tl.store(AOBS_ptr + b * AOBS_DIM + a_hist_off + offs16, anc.to(tl.bfloat16), mask=m9)
+            tl.store(AOBS_ptr + b * AOBS_DIM + a_hist_off + 9 + offs16, rerr.to(tl.bfloat16), mask=m4)
+            a_gref_off: tl.constexpr = a_hist_off + 13
+    else:
+        a_gref_off: tl.constexpr = 0
+
+    if WRITE_COBS:
+        tl.store(COBS_ptr + b * COBS_DIM + 93 + offs16, anc.to(tl.bfloat16), mask=m9)
+        tl.store(COBS_ptr + b * COBS_DIM + 102 + offs16, rerr.to(tl.bfloat16), mask=m4)
+        if USE_MBERR:
+            offs256 = tl.arange(0, 256)
+            m239 = offs256 < 239
+            mb = tl.load(MBERR_ptr + b * 239 + offs256, mask=m239, other=0.0)
+            tl.store(COBS_ptr + b * COBS_DIM + 106 + offs256, mb.to(tl.bfloat16), mask=m239)
+            c_gref_off: tl.constexpr = 345
+        else:
+            c_gref_off: tl.constexpr = 106
+    else:
+        c_gref_off: tl.constexpr = 106
+
+    offs68 = tl.arange(0, 128)
+    m68 = offs68 < 68
+    for g in range(GOAL_STEPS):
+        g_off = tl.load(GOAL_OFFSETS_ptr + g) if USE_GOAL_OFFSETS else g
+        fg = tl.minimum(f0 + g_off, flast)
+        if IS_BONES:
+            if WRITE_AOBS:
+                _store_bones_goal_frame_bf16(
+                    GOAL_FEAT_ptr, Q0_ptr, fg, AOBS_ptr, b.to(tl.int64) * AOBS_DIM + a_gref_off + g * 68
+                )
+            if WRITE_COBS:
+                _store_bones_goal_frame_bf16(
+                    GOAL_FEAT_ptr, Q0_ptr, fg, COBS_ptr, b.to(tl.int64) * COBS_DIM + c_gref_off + g * 68
+                )
+        else:
+            gf = tl.load(GOAL_FEAT_ptr + fg.to(tl.int64) * 68 + offs68, mask=m68, other=0.0).to(tl.bfloat16)
+            if WRITE_AOBS:
+                tl.store(AOBS_ptr + b * AOBS_DIM + a_gref_off + g * 68 + offs68, gf, mask=m68)
+            if WRITE_COBS:
+                tl.store(COBS_ptr + b * COBS_DIM + c_gref_off + g * 68 + offs68, gf, mask=m68)
+
+    if WRITE_COBS:
+        xi_off: tl.constexpr = c_gref_off + GOAL_STEPS * 68
+        fric_n = (tl.load(FRIC_ptr + b) - 0.75) / 0.45
+        tl.store(COBS_ptr + b * COBS_DIM + xi_off, fric_n.to(tl.bfloat16))
+        offs32 = tl.arange(0, 32)
+        m29 = offs32 < 29
+        enc_n = tl.load(ENC_ptr + b * 29 + offs32, mask=m29, other=0.0) * 100.0
+        tl.store(COBS_ptr + b * COBS_DIM + xi_off + 1 + offs32, enc_n.to(tl.bfloat16), mask=m29)
+        m3 = offs16 < 3
+        com_n = tl.load(COM_ptr + b * 3 + offs16, mask=m3, other=0.0) * 20.0
+        tl.store(COBS_ptr + b * COBS_DIM + xi_off + 30 + offs16, com_n.to(tl.bfloat16), mask=m3)
+
+
+def pack_gsac_obs_bf16(
+    prop: torch.Tensor,
+    anc: torch.Tensor,
+    rerr: torch.Tensor,
+    frame_i32: torch.Tensor,
+    ref_last_i32: torch.Tensor,
+    goal_feat: torch.Tensor,
+    friction: torch.Tensor,
+    enc_bias: torch.Tensor,
+    com: torch.Tensor,
+    aobs_out: torch.Tensor | None,
+    cobs_out: torch.Tensor | None,
+    *,
+    goal_steps: int,
+    deployable: bool,
+    hist_bf16: torch.Tensor | None = None,
+    mberr: torch.Tensor | None = None,
+    ori_override: torch.Tensor | None = None,
+    q0: torch.Tensor | None = None,
+    goal_offsets_i32: torch.Tensor | None = None,
+) -> None:
+    b = int(prop.shape[0])
+    obs_hist = int(hist_bf16.shape[1]) if hist_bf16 is not None else 1
+    write_a = aobs_out is not None
+    write_c = cobs_out is not None
+    assert write_a or write_c
+    aobs_dim = int(aobs_out.shape[1]) if write_a else int(cobs_out.shape[1])  # type: ignore[union-attr]
+    cobs_dim = int(cobs_out.shape[1]) if write_c else aobs_dim
+    is_bones = (goal_feat.shape[-1] == 71)
+    q0_t = q0 if q0 is not None else _get_default_q0(prop.device)
+    use_go = goal_offsets_i32 is not None
+    if use_go:
+        assert int(goal_offsets_i32.shape[0]) == int(goal_steps)  # type: ignore[union-attr]
+    _pack_gsac_obs_v4_kernel[(b,)](
+        hist_bf16 if hist_bf16 is not None else prop,
+        prop,
+        anc,
+        ori_override if ori_override is not None else anc,
+        rerr,
+        mberr if mberr is not None else prop,
+        frame_i32,
+        ref_last_i32,
+        goal_feat,
+        goal_offsets_i32 if use_go else frame_i32,
+        q0_t,
+        friction,
+        enc_bias,
+        com,
+        aobs_out if write_a else cobs_out,
+        cobs_out if write_c else aobs_out,
+        H_OBS=obs_hist,
+        AOBS_DIM=aobs_dim,
+        COBS_DIM=cobs_dim,
+        GOAL_STEPS=int(goal_steps),
+        DEPLOYABLE=bool(deployable),
+        USE_MBERR=(mberr is not None),
+        USE_ORI_OVR=(ori_override is not None),
+        WRITE_AOBS=write_a,
+        WRITE_COBS=write_c,
+        IS_BONES=is_bones,
+        USE_GOAL_OFFSETS=use_go,
+        num_warps=4,
+    )
+
+
+@torch.no_grad()
+def rms_clip_inplace(
+    g: torch.Tensor,
+    kappa: float,
+    stats_out: torch.Tensor | None = None,
+) -> None:
+    """O(B) zero-sync RMS row-norm clipping: clip ||g_i|| <= kappa * rms(||g||)."""
+    norms_sq = (g * g).sum(dim=-1)
+    finite = torch.isfinite(norms_sq)
+    n_fin = finite.float().sum().clamp_min(1.0)
+    safe_sq = torch.where(finite, norms_sq, torch.zeros_like(norms_sq))
+    rms = torch.sqrt(safe_sq.sum() / n_fin + 1e-12)
+    cap = rms * float(kappa)
+    norms = torch.sqrt(safe_sq + 1e-12)
+    scale = torch.minimum(torch.ones_like(norms), cap / norms)
+    scale = torch.where(finite, scale, torch.zeros_like(scale))
+    g.mul_(scale.unsqueeze(-1))
+    if stats_out is not None:
+        clipped = (norms > cap) & finite
+        stats_out[0].copy_(clipped.float().mean())
+        stats_out[1].copy_(rms)
+
+
+@triton.jit
+def _temp_adam_step_kernel(
+    LOG_TEMP_ptr,
+    ALPHA_ptr,
+    ENT_ptr,
+    M_ptr,
+    V_ptr,
+    STEP_ptr,
+    target_entropy,
+    lr_init,
+    lr_peak,
+    lr_end,
+    warmup_steps,
+    decay_steps,
+):
+    """1-scalar CUDA-Graph-safe device-side Adam for SAC entropy temperature alpha."""
+    step_i = tl.load(STEP_ptr)
+    t = (step_i + 1).to(tl.float32)
+
+    if warmup_steps > 0 and step_i < warmup_steps:
+        frac = t / warmup_steps
+        lr = lr_init + (lr_peak - lr_init) * frac
+    elif decay_steps <= warmup_steps:
+        lr = lr_peak
+    else:
+        prog = (step_i - warmup_steps).to(tl.float32) / (decay_steps - warmup_steps)
+        prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
+        lr = lr_end + (lr_peak - lr_end) * 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
+
+    lt = tl.load(LOG_TEMP_ptr)
+    alpha = tl.exp(lt)
+    ent = tl.load(ENT_ptr)
+    g = alpha * (ent - target_entropy)
+
+    is_fin = (g == g) & (tl.abs(g) < 1e30)
+    g_s = tl.where(is_fin, g, 0.0)
+    m_old = tl.load(M_ptr)
+    v_old = tl.load(V_ptr)
+    m = tl.where(is_fin, 0.9 * m_old + 0.1 * g_s, m_old)
+    v = tl.where(is_fin, 0.999 * v_old + 0.001 * g_s * g_s, v_old)
+    bc1 = 1.0 - tl.extra.cuda.libdevice.pow(0.9, t)
+    bc2 = 1.0 - tl.extra.cuda.libdevice.pow(0.999, t)
+    lt_new = lt - (lr / bc1) * m / (tl.sqrt(v) * tl.rsqrt(bc2) + 1e-8)
+    lt_new = tl.minimum(tl.maximum(lt_new, -12.0), 4.0)
+    lt_out = tl.where(is_fin, lt_new, lt)
+    tl.store(M_ptr, m)
+    tl.store(V_ptr, v)
+    tl.store(LOG_TEMP_ptr, lt_out)
+    tl.store(ALPHA_ptr, tl.exp(lt_out))
+    tl.store(STEP_ptr, step_i + 1)
+
+
+@triton.jit
+def _actor_fail_pen_grad_kernel(
+    Q_ptr,
+    REF_Q_ptr,
+    P_ptr,
+    WEIGHT_ptr,
+    GQ_ptr,
+    PEN_ptr,
+    W,
+    NQ: tl.constexpr,
+    P_VAL,
+    Z0,
+    G0,
+    INV_TAU_Z,
+    INV_TAU_G,
+    INV_SIG_Z0,
+    INV_SIG_G0,
+    ABS_EPS_SQ,
+    P_IS_TENSOR: tl.constexpr,
+    HAS_WEIGHT: tl.constexpr,
+    ACCUM_GQ: tl.constexpr,
+    WRITE_PEN: tl.constexpr,
+    QUAT_WXYZ: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    w = pid * BLOCK_W + tl.arange(0, BLOCK_W)
+    mask = w < W
+    w64 = w.to(tl.int64)
+    row = w64 * NQ
+
+    p_eff = tl.load(P_ptr).to(tl.float32) if P_IS_TENSOR else P_VAL
+    col_x = 4 if QUAT_WXYZ else 3
+    col_y = 5 if QUAT_WXYZ else 4
+
+    qz = tl.load(Q_ptr + row + 2, mask=mask, other=0.0).to(tl.float32)
+    qx = tl.load(Q_ptr + row + col_x, mask=mask, other=0.0).to(tl.float32)
+    qy = tl.load(Q_ptr + row + col_y, mask=mask, other=0.0).to(tl.float32)
+
+    rqz = tl.load(REF_Q_ptr + row + 2, mask=mask, other=0.0).to(tl.float32)
+    rqx = tl.load(REF_Q_ptr + row + col_x, mask=mask, other=0.0).to(tl.float32)
+    rqy = tl.load(REF_Q_ptr + row + col_y, mask=mask, other=0.0).to(tl.float32)
+
+    z_err = qz - rqz
+    gz = 2.0 * (qx * qx + qy * qy) - 1.0
+    rgz = 2.0 * (rqx * rqx + rqy * rqy) - 1.0
+    g_err = gz - rgz
+
+    fin = (
+        ((z_err - z_err) == 0.0)
+        & ((g_err - g_err) == 0.0)
+        & ((qx - qx) == 0.0)
+        & ((qy - qy) == 0.0)
+        & ((p_eff - p_eff) == 0.0)
+    )
+    z_s = tl.where(fin, z_err, 0.0)
+    g_s = tl.where(fin, g_err, 0.0)
+    qx_s = tl.where(fin, qx, 0.0)
+    qy_s = tl.where(fin, qy, 0.0)
+
+    if ABS_EPS_SQ > 0.0:
+        dz = tl.sqrt(z_s * z_s + ABS_EPS_SQ)
+        ddz = z_s / dz
+        dg = tl.sqrt(g_s * g_s + ABS_EPS_SQ)
+        ddg = g_s / dg
+    else:
+        dz = tl.abs(z_s)
+        ddz = tl.where(z_s > 0.0, 1.0, tl.where(z_s < 0.0, -1.0, 0.0))
+        dg = tl.abs(g_s)
+        ddg = tl.where(g_s > 0.0, 1.0, tl.where(g_s < 0.0, -1.0, 0.0))
+
+    uz = (Z0 - dz) * INV_TAU_Z
+    ug = (G0 - dg) * INV_TAU_G
+    ez = tl.extra.cuda.libdevice.exp(-tl.abs(uz))
+    eg = tl.extra.cuda.libdevice.exp(-tl.abs(ug))
+    iz = 1.0 / (1.0 + ez)
+    ig = 1.0 / (1.0 + eg)
+    pz = tl.where(uz >= 0.0, iz, ez * iz)
+    om_pz = tl.where(uz >= 0.0, ez * iz, iz)
+    pg = tl.where(ug >= 0.0, ig, eg * ig)
+    om_pg = tl.where(ug >= 0.0, eg * ig, ig)
+
+    sz_raw = pz * INV_SIG_Z0
+    st_raw = pg * INV_SIG_G0
+    sz = tl.minimum(1.0, sz_raw)
+    st = tl.minimum(1.0, st_raw)
+    c = sz * st
+
+    if WRITE_PEN:
+        pen = tl.where(fin, -p_eff * (1.0 - c), 0.0)
+        tl.store(PEN_ptr + w64, pen, mask=mask)
+
+    w_eff = tl.load(WEIGHT_ptr + w64, mask=mask, other=0.0).to(tl.float32) if HAS_WEIGHT else 1.0
+    w_ok = fin & ((w_eff - w_eff) == 0.0)
+    scale = tl.where(w_ok, w_eff * p_eff, 0.0)
+
+    act_z = (dz > 0.0).to(tl.float32)
+    act_g = (dg > 0.0).to(tl.float32)
+    dr_dz = -scale * st * act_z * (sz_raw * om_pz * INV_TAU_Z) * ddz
+    dr_dg = -scale * sz * act_g * (st_raw * om_pg * INV_TAU_G) * ddg
+
+    dq_z = dr_dz
+    dq_x = dr_dg * (4.0 * qx_s)
+    dq_y = dr_dg * (4.0 * qy_s)
+
+    if ACCUM_GQ:
+        old_z = tl.load(GQ_ptr + row + 2, mask=mask, other=0.0).to(tl.float32)
+        old_x = tl.load(GQ_ptr + row + col_x, mask=mask, other=0.0).to(tl.float32)
+        old_y = tl.load(GQ_ptr + row + col_y, mask=mask, other=0.0).to(tl.float32)
+        tl.store(GQ_ptr + row + 2, old_z + dq_z, mask=mask)
+        tl.store(GQ_ptr + row + col_x, old_x + dq_x, mask=mask)
+        tl.store(GQ_ptr + row + col_y, old_y + dq_y, mask=mask)
+    else:
+        tl.store(GQ_ptr + row + 2, dq_z, mask=mask)
+        tl.store(GQ_ptr + row + col_x, dq_x, mask=mask)
+        tl.store(GQ_ptr + row + col_y, dq_y, mask=mask)
+
+
+def _smooth_abs_and_deriv(x: torch.Tensor, abs_eps: float) -> tuple[torch.Tensor, torch.Tensor]:
+    if abs_eps > 0.0:
+        a = torch.sqrt(x * x + (abs_eps * abs_eps))
+        return a, x / a
+    return x.abs(), torch.sign(x)
+
+
+def actor_fail_penalty(
+    q: torch.Tensor,
+    ref_q: torch.Tensor,
+    *,
+    P: float | torch.Tensor = 3.0,
+    z0: float = 0.25,
+    g0: float = 0.80,
+    tau_z: float = 0.02,
+    tau_g: float = 0.04,
+    abs_eps: float = 0.0,
+    quat_order: str = "xyzw",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Differentiable boundary survival penalty (actor objective ONLY, NOT multiplied by dt)."""
+    if tau_z <= 0.0 or tau_g <= 0.0:
+        raise ValueError(f"tau_z={tau_z} and tau_g={tau_g} must be > 0")
+    if quat_order not in ("xyzw", "wxyz"):
+        raise ValueError(f"quat_order must be 'xyzw' or 'wxyz', got {quat_order!r}")
+    if isinstance(P, (int, float)) and float(P) == 0.0:
+        zeros = torch.zeros(q.shape[:-1], dtype=q.dtype, device=q.device)
+        ones = torch.ones(q.shape[:-1], dtype=q.dtype, device=q.device)
+        return zeros, ones
+
+    col_x, col_y = (4, 5) if quat_order == "wxyz" else (3, 4)
+    z_err = q[..., 2] - ref_q[..., 2]
+    qx, qy = q[..., col_x], q[..., col_y]
+    rqx, rqy = ref_q[..., col_x], ref_q[..., col_y]
+    gz = 2.0 * (qx * qx + qy * qy) - 1.0
+    rgz = 2.0 * (rqx * rqx + rqy * rqy) - 1.0
+    g_err = gz - rgz
+
+    if abs_eps > 0.0:
+        eps2 = float(abs_eps) * float(abs_eps)
+        dz = torch.sqrt(z_err * z_err + eps2)
+        dg = torch.sqrt(g_err * g_err + eps2)
+    else:
+        dz = z_err.abs()
+        dg = g_err.abs()
+
+    inv_tz = 1.0 / float(tau_z)
+    inv_tg = 1.0 / float(tau_g)
+    inv_sig_z0 = 1.0 + math.exp(-float(z0) * inv_tz)
+    inv_sig_g0 = 1.0 + math.exp(-float(g0) * inv_tg)
+
+    sz = torch.clamp(torch.sigmoid((float(z0) - dz) * inv_tz) * inv_sig_z0, max=1.0)
+    st = torch.clamp(torch.sigmoid((float(g0) - dg) * inv_tg) * inv_sig_g0, max=1.0)
+    c = sz * st
+    p_val = P.to(dtype=q.dtype, device=q.device) if isinstance(P, torch.Tensor) else float(P)
+    r_pen = -p_val * (1.0 - c)
+    return r_pen, c
+
+
+@torch.no_grad()
+def compute_actor_fail_penalty_grad(
+    q: torch.Tensor,
+    ref_q: torch.Tensor,
+    *,
+    P: float | torch.Tensor = 3.0,
+    z0: float = 0.25,
+    g0: float = 0.80,
+    tau_z: float = 0.02,
+    tau_g: float = 0.04,
+    abs_eps: float = 0.0,
+    weight: torch.Tensor | None = None,
+    gq_accum: torch.Tensor | None = None,
+    out_pen: torch.Tensor | None = None,
+    out_gq: torch.Tensor | None = None,
+    quat_order: str = "xyzw",
+    use_triton: bool = True,
+) -> tuple[torch.Tensor | None, torch.Tensor]:
+    """Analytical, CUDA-Graph-safe, zero-NaN gradient of actor-only boundary failure penalty."""
+    if tau_z <= 0.0 or tau_g <= 0.0:
+        raise ValueError(f"tau_z={tau_z} and tau_g={tau_g} must be > 0")
+    if quat_order not in ("xyzw", "wxyz"):
+        raise ValueError(f"quat_order must be 'xyzw' or 'wxyz', got {quat_order!r}")
+
+    p_is_tensor = isinstance(P, torch.Tensor)
+    if (not p_is_tensor) and float(P) == 0.0:
+        if gq_accum is not None:
+            if out_pen is not None:
+                out_pen.zero_()
+                return out_pen, gq_accum
+            return None, gq_accum
+        pen_z = out_pen.zero_() if out_pen is not None else torch.zeros(q.shape[:-1], dtype=q.dtype, device=q.device)
+        gq_z = out_gq.zero_() if out_gq is not None else torch.zeros_like(q)
+        return pen_z, gq_z
+
+    inv_tz = 1.0 / float(tau_z)
+    inv_tg = 1.0 / float(tau_g)
+    inv_sig_z0 = 1.0 + math.exp(-float(z0) * inv_tz)
+    inv_sig_g0 = 1.0 + math.exp(-float(g0) * inv_tg)
+
+    if (
+        use_triton
+        and q.is_cuda
+        and q.dtype == torch.float32
+        and ref_q.dtype == torch.float32
+        and q.ndim == 2
+        and ref_q.shape == q.shape
+        and q.is_contiguous()
+        and ref_q.is_contiguous()
+        and (gq_accum is None or (gq_accum.is_contiguous() and gq_accum.dtype == torch.float32 and gq_accum.shape == q.shape))
+        and (out_gq is None or (out_gq.is_contiguous() and out_gq.dtype == torch.float32 and out_gq.shape == q.shape))
+        and (out_pen is None or (out_pen.is_contiguous() and out_pen.dtype == torch.float32 and out_pen.shape == (q.shape[0],)))
+        and (weight is None or (weight.is_cuda and weight.ndim == 1 and weight.shape[0] == q.shape[0] and weight.is_contiguous()))
+    ):
+        W, NQ = int(q.shape[0]), int(q.shape[1])
+        accum_gq = gq_accum is not None
+        if accum_gq:
+            assert gq_accum is not None
+            gq_dst = gq_accum
+        else:
+            gq_dst = out_gq.zero_() if out_gq is not None else torch.zeros_like(q)
+
+        write_pen = (out_pen is not None) or (not accum_gq)
+        pen_dst = (
+            out_pen
+            if out_pen is not None
+            else (torch.empty((W,), dtype=torch.float32, device=q.device) if write_pen else q)
+        )
+        p_t = P.contiguous() if p_is_tensor else q
+        w_t = weight if weight is not None else q
+        block_w = 256
+        _actor_fail_pen_grad_kernel[(triton.cdiv(W, block_w),)](
+            q,
+            ref_q,
+            p_t,
+            w_t,
+            gq_dst,
+            pen_dst,
+            W,
+            NQ=NQ,
+            P_VAL=0.0 if p_is_tensor else float(P),
+            Z0=float(z0),
+            G0=float(g0),
+            INV_TAU_Z=inv_tz,
+            INV_TAU_G=inv_tg,
+            INV_SIG_Z0=inv_sig_z0,
+            INV_SIG_G0=inv_sig_g0,
+            ABS_EPS_SQ=float(abs_eps) * float(abs_eps),
+            P_IS_TENSOR=p_is_tensor,
+            HAS_WEIGHT=(weight is not None),
+            ACCUM_GQ=accum_gq,
+            WRITE_PEN=write_pen,
+            QUAT_WXYZ=(quat_order == "wxyz"),
+            BLOCK_W=block_w,
+            num_warps=4,
+        )
+        return (pen_dst if write_pen else None), gq_dst
+
+    col_x, col_y = (4, 5) if quat_order == "wxyz" else (3, 4)
+    z_err = q[..., 2] - ref_q[..., 2]
+    qx, qy = q[..., col_x], q[..., col_y]
+    rqx, rqy = ref_q[..., col_x], ref_q[..., col_y]
+    gz = 2.0 * (qx * qx + qy * qy) - 1.0
+    rgz = 2.0 * (rqx * rqx + rqy * rqy) - 1.0
+    g_err = gz - rgz
+
+    p_eff = P.to(dtype=q.dtype, device=q.device).reshape(()) if p_is_tensor else torch.tensor(float(P), dtype=q.dtype, device=q.device)
+    fin = torch.isfinite(z_err) & torch.isfinite(g_err) & torch.isfinite(qx) & torch.isfinite(qy) & torch.isfinite(p_eff)
+    zeros_s = torch.zeros_like(z_err)
+    z_s = torch.where(fin, z_err, zeros_s)
+    g_s = torch.where(fin, g_err, zeros_s)
+    qx_s = torch.where(fin, qx, zeros_s)
+    qy_s = torch.where(fin, qy, zeros_s)
+
+    dz, ddz = _smooth_abs_and_deriv(z_s, float(abs_eps))
+    dg, ddg = _smooth_abs_and_deriv(g_s, float(abs_eps))
+
+    uz = (float(z0) - dz) * inv_tz
+    ug = (float(g0) - dg) * inv_tg
+    pz = torch.sigmoid(uz)
+    om_pz = torch.sigmoid(-uz)
+    pg = torch.sigmoid(ug)
+    om_pg = torch.sigmoid(-ug)
+    sz_raw = pz * inv_sig_z0
+    st_raw = pg * inv_sig_g0
+    sz = torch.clamp(sz_raw, max=1.0)
+    st = torch.clamp(st_raw, max=1.0)
+    c = sz * st
+
+    r_pen = torch.where(fin, -p_eff * (1.0 - c), zeros_s)
+    if out_pen is not None:
+        out_pen.copy_(r_pen)
+        r_pen = out_pen
+
+    if weight is not None:
+        w_t = weight.to(dtype=q.dtype, device=q.device)
+        w_ok = fin & torch.isfinite(w_t)
+        scale = torch.where(w_ok, w_t * p_eff, zeros_s)
+    else:
+        scale = torch.where(fin, p_eff.expand_as(z_s), zeros_s)
+
+    act_z = (dz > 0.0).to(q.dtype)
+    act_g = (dg > 0.0).to(q.dtype)
+    dr_dz = -scale * st * act_z * (sz_raw * om_pz * inv_tz) * ddz
+    dr_dg = -scale * sz * act_g * (st_raw * om_pg * inv_tg) * ddg
+
+    dq_z = dr_dz
+    dq_x = dr_dg * (4.0 * qx_s)
+    dq_y = dr_dg * (4.0 * qy_s)
+
+    if gq_accum is not None:
+        gq_accum[..., 2].add_(dq_z)
+        gq_accum[..., col_x].add_(dq_x)
+        gq_accum[..., col_y].add_(dq_y)
+        return r_pen, gq_accum
+
+    gq_dst = out_gq.zero_() if out_gq is not None else torch.zeros_like(q)
+    gq_dst[..., 2].copy_(dq_z)
+    gq_dst[..., col_x].copy_(dq_x)
+    gq_dst[..., col_y].copy_(dq_y)
+    return r_pen, gq_dst

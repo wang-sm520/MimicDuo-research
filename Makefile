@@ -1,23 +1,22 @@
-PYTHON ?= third_party/FlashMimic/.venv/bin/python
+PYTHON ?= python3
+BONES_PT ?=
+SEED ?= 0
 
-.PHONY: bake build test test-fwd test-adj bench clean
-
-bake:
-	$(PYTHON) baker/bake_g1.py
+.PHONY: build test train-10m train-15m clean
 
 build:
-	python3 g1cuda/build.py --force
+	$(PYTHON) g1cuda/build.py --force
+	$(PYTHON) g1cuda/build.py --task-lib --force
+	$(PYTHON) g1cuda/build_capsule_sc.py
 
-test-fwd:
-	$(PYTHON) tests/test_forward_parity.py
+test:
+	PYTHONPATH=$(CURDIR) $(PYTHON) -m pytest -q tests/
 
-test-adj:
-	$(PYTHON) tests/test_adjoint_grad.py
+train-10m:
+	PYTHON=$(PYTHON) BONES_PT=$(BONES_PT) SEED=$(SEED) bash configs/train_mimicduo_pelvis_fast10m.sh
 
-test: test-fwd test-adj
-
-bench:
-	$(PYTHON) bench/bench_compare.py
+train-15m:
+	PYTHON=$(PYTHON) BONES_PT=$(BONES_PT) SEED=$(SEED) bash configs/train_mimicduo_pelvis_15m.sh
 
 clean:
 	rm -f build/*.so

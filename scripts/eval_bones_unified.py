@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Unified Strict Deterministic MuJoCo-Warp Evaluator for 7-Method BONES-SEED + OOD Benchmark.
+"""Unified Strict Deterministic MuJoCo-Warp Evaluator for 10-Method BONES-SEED + OOD Benchmark.
 
-Evaluates 100% deployable Actors from all 7 methods under one identical, strict,
+Evaluates 100% deployable Actors from all 10 methods under one identical, strict,
 deterministic MuJoCo-Warp physics engine (4 x 5 ms = 20 ms, zero noise, zero DR,
 friction=1.0, longest-first clip recycling, up to 16,384 parallel environments):
 
@@ -12,6 +12,10 @@ friction=1.0, longest-first clip recycling, up to 16,384 parallel environments):
   5. nablamimic_g1cuda : PyTorch nablamimic_pt Actor (.pt)
   6. symsapo           : SymSAPO deployable FlashSACActor (.pt, EMA & online)
   7. gsac              : GSAC-V6-Roofline deployable FlashSACActor (.pt, EMA & online)
+  8. blinkmimic2       : BlinkMimic v2 (99D obs + 730D exact goal + ref_skip + bf16 autocast)
+  9. instanttrack      : InstantTrack (99D obs + 730D exact goal + ref_skip + bf16 autocast)
+  10. xmimic_v4        : XMimic v4 (.npz JAX->PyTorch, default/tilt obs, settled_starts, golden check)
+  11. nablapo_latest   : Official NablaPO v0.1.1+ (nablapo.ckpt/1 & nablapo.policy/1, ln1p+SiLU, obs_applied_action)
 
 Computes all 4 papers' strict metrics in ONE GPU-vectorized pass (zero per-step host sync):
   - Coverage & stability: n_clips, n_failed, success_rate_pct, strict_success_rate_pct
@@ -34,6 +38,7 @@ import json
 import math
 import os
 import pickle
+import re
 import sys
 import tempfile
 import time
@@ -68,6 +73,7 @@ from unisupermimic.contracts.geometry import (
     mat_to_quat,
     matmul,
     matvec,
+    quat_to_mat,
     rot_angle_sq,
     so3_log,
     yaw_mat,
@@ -100,6 +106,10 @@ METHODS = (
     "nablamimic_g1cuda",
     "symsapo",
     "gsac",
+    "blinkmimic2",
+    "instanttrack",
+    "xmimic_v4",
+    "nablapo_latest",
 )
 DATASETS = ("bones_seed", "lafan1", "parkour16", "php5")
 
@@ -159,6 +169,51 @@ def _compute_tilt_ori6d_colmajor(R_robot: torch.Tensor, R_ref: torch.Tensor) -> 
     R_ref_tilt = matmul(_yaw_mat_exact(R_ref).transpose(-1, -2), R_ref)
     rel_tilt = matmul(R_tilt.transpose(-1, -2), R_ref_tilt)
     return _mat_to_6d_colmajor(rel_tilt)
+
+
+def _compute_goal_73d_exact(motion: Any, frames: torch.Tensor, num_frames: int) -> torch.Tensor:
+    """Exact 73D-per-frame future reference goal using `_yaw_mat_exact` (eps=1e-9).
+
+    Matches blinkmimic2/motion.py:233-248, instanttrack/motion.py:114-126, and
+    xmimic/motion.py:120-130 (whereas Uni-SuperMimic's motion.goal clamps yaw norm at 4e-4).
+    Supports both compact and full Uni-SuperMimic MotionLib storage.
+    """
+    future = motion.future_frames(frames, num_frames)
+    if motion.compact:
+        reference = motion._ref[future].float()
+        current_rotation = quat_to_mat(motion._ref[frames, 3:7].float())
+        current_p = motion._ref[frames, :3].float()
+        root_p = reference[..., :3]
+        root_R = quat_to_mat(reference[..., 3:7])
+        root_v = reference[..., 36:39]
+        root_w = reference[..., 39:42]
+        root_v_local = matvec(root_R.transpose(-1, -2), root_v)
+        root_w_local = matvec(root_R.transpose(-1, -2), root_w)
+        q, qd = reference[..., 7:36], reference[..., 42:71]
+    else:
+        current_rotation = motion.root_R[frames]
+        current_p = motion.root_p[frames]
+        root_p = motion.root_p[future]
+        root_R = motion.root_R[future]
+        root_v_local = motion.root_v_local[future]
+        root_w_local = motion.root_w_local[future]
+        q, qd = motion.q[future], motion.qd[future]
+    heading_t = _yaw_mat_exact(current_rotation).transpose(-1, -2).unsqueeze(1)
+    position_delta = matvec(heading_t, root_p - current_p.unsqueeze(1))
+    rotation = mat_to_6d(matmul(heading_t, root_R))
+    features = torch.cat(
+        (position_delta, rotation, root_v_local, root_w_local, q, qd * 0.1), dim=-1
+    )
+    return features.reshape(frames.shape[0], -1)
+
+
+def _parse_hidden_widths(a_: Mapping[str, Any], key: str, default: tuple[int, ...]) -> tuple[int, ...]:
+    v = a_.get(key)
+    if v is None:
+        return default
+    if isinstance(v, str):
+        return tuple(int(x) for x in v.split(",") if x.strip())
+    return tuple(int(x) for x in v)
 
 
 # ============================================================================
@@ -629,7 +684,7 @@ class _PartyMimicXAttnEncoder(nn.Module):
 
 
 class _PartyMimicPolicy(nn.Module):
-    """Exact mirror of PartyMimic/src/partymimic/networks.py Policy."""
+    """Exact mirror of PartyMimic / BlinkMimic v2 / InstantTrack Policy."""
 
     def __init__(
         self,
@@ -648,10 +703,12 @@ class _PartyMimicPolicy(nn.Module):
         obs_err: int = 0,
         kp_skip: tuple[Sequence[float], Sequence[int]] | None = None,
         kp_aux: int = 0,
+        amp_dtype: torch.dtype | None = None,
     ):
         super().__init__()
         self.hist = int(hist)
         self.obs_err = int(obs_err)
+        self.amp_dtype = amp_dtype
         base = obs_dim - self.obs_err
         self.ref_off: int | None = None
         if ref_skip is not None:
@@ -675,6 +732,12 @@ class _PartyMimicPolicy(nn.Module):
             self.register_buffer("kp_alpha", torch.tensor(kp_skip[0], dtype=torch.float32))
         self.aux = nn.Linear(z_dim, kp_aux) if kp_aux else None
 
+    def _run_mlp(self, net: nn.Module, x: torch.Tensor) -> torch.Tensor:
+        if self.amp_dtype is None or x.device.type != "cuda":
+            return net(x)
+        with torch.autocast("cuda", dtype=self.amp_dtype):
+            return net(x).float()
+
     def forward(self, obs_hist: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
         o_n = self.obs_norm(obs_hist)
         if self.obs_err:
@@ -686,14 +749,146 @@ class _PartyMimicPolicy(nn.Module):
         if self.xattn:
             z = self.enc(o_n_base, self.goal_norm(goal))
         else:
-            z = torch.tanh(self.enc(self.goal_norm(goal)))
-        a = self.dec(torch.cat((z, o), dim=-1))
+            z = torch.tanh(self._run_mlp(self.enc, self.goal_norm(goal)))
+        a = self._run_mlp(self.dec, torch.cat((z, o), dim=-1))
         if self.ref_off is not None:
             q_ref = goal[..., self.ref_off : self.ref_off + a.shape[-1]]
             a = a + (q_ref - self.ref_q0) / self.ref_alpha
         if self.kp2q is not None:
             a = a + self.kp2q(goal) / self.kp_alpha
         return a
+
+
+_XMIMIC_ACTS: dict[str, Any] = {
+    "elu": F.elu,
+    "silu": F.silu,
+    "gelu": lambda x: F.gelu(x, approximate="tanh"),  # matches jax.nn.gelu default (approximate=True)
+    "relu": F.relu,
+    "mish": F.mish,
+    "tanh": torch.tanh,
+}
+
+
+class _XMimicV4Layer(nn.Module):
+    """Exact PyTorch mirror of one XMimic v4 JAX MLP layer (Linear + optional ln/rms/dyt + act)."""
+
+    def __init__(self, layer_np: Mapping[str, np.ndarray], *, is_last: bool):
+        super().__init__()
+        b_np = np.asarray(layer_np["b"], dtype=np.float32)
+        w_jax = np.asarray(layer_np["w"], dtype=np.float32)
+        out_dim = int(b_np.shape[0])
+        # CRITICAL: transpose JAX (in_dim, out_dim) -> PyTorch (out_dim, in_dim)
+        w_pt = np.ascontiguousarray(w_jax[:, :out_dim].T)
+        self.in_dim = int(w_pt.shape[1])
+        self.out_dim = out_dim
+        self.is_last = bool(is_last)
+        self.register_buffer("weight", torch.from_numpy(w_pt))
+        self.register_buffer("weight_bf16", torch.from_numpy(w_pt).to(torch.bfloat16))
+        self.register_buffer("bias", torch.from_numpy(np.ascontiguousarray(b_np)))
+
+        self.norm_kind = "none"
+        if not self.is_last:
+            if "ln_g" in layer_np:
+                self.norm_kind = "ln"
+                self.register_buffer(
+                    "ln_g", torch.from_numpy(np.ascontiguousarray(layer_np["ln_g"], dtype=np.float32))
+                )
+                self.register_buffer(
+                    "ln_b", torch.from_numpy(np.ascontiguousarray(layer_np["ln_b"], dtype=np.float32))
+                )
+            elif "rms_g" in layer_np:
+                self.norm_kind = "rms"
+                self.register_buffer(
+                    "rms_g", torch.from_numpy(np.ascontiguousarray(layer_np["rms_g"], dtype=np.float32))
+                )
+            elif "dyt_a" in layer_np:
+                self.norm_kind = "dyt"
+                self.register_buffer(
+                    "dyt_a", torch.from_numpy(np.ascontiguousarray(layer_np["dyt_a"], dtype=np.float32))
+                )
+                self.register_buffer(
+                    "dyt_g", torch.from_numpy(np.ascontiguousarray(layer_np["dyt_g"], dtype=np.float32))
+                )
+                self.register_buffer(
+                    "dyt_b", torch.from_numpy(np.ascontiguousarray(layer_np["dyt_b"], dtype=np.float32))
+                )
+
+    def forward(self, h: torch.Tensor, act_fn: Any, *, bf16_mm: bool = True) -> torch.Tensor:
+        if self.in_dim > h.shape[-1]:
+            h = F.pad(h, (0, self.in_dim - h.shape[-1]))
+        if bf16_mm:
+            # Exact mirror of xmimic/nets.py:90-93 (bf16 matmul, fp32 bias/norm/act)
+            h = F.linear(h.to(torch.bfloat16), self.weight_bf16).float() + self.bias
+        else:
+            h = F.linear(h, self.weight, self.bias)
+        if self.is_last:
+            return h
+        if self.norm_kind == "ln":
+            mu = h.mean(dim=-1, keepdim=True)
+            var = ((h - mu) ** 2).mean(dim=-1, keepdim=True)
+            h = (h - mu) * torch.rsqrt(var + 1e-5) * self.ln_g + self.ln_b
+        elif self.norm_kind == "rms":
+            h = h * torch.rsqrt((h * h).mean(dim=-1, keepdim=True) + 1e-5) * self.rms_g
+        elif self.norm_kind == "dyt":
+            h = torch.tanh(self.dyt_a * h) * self.dyt_g + self.dyt_b
+        return act_fn(h)
+
+
+class _XMimicV4Policy(nn.Module):
+    """Exact PyTorch mirror of XMimic v4 JAX Policy (xmimic/nets.py pi_encode + pi_apply)."""
+
+    def __init__(
+        self,
+        enc_layers: Sequence[Mapping[str, np.ndarray]],
+        dec_layers: Sequence[Mapping[str, np.ndarray]],
+        obs_mean: np.ndarray,
+        obs_var: np.ndarray,
+        goal_mean: np.ndarray,
+        goal_var: np.ndarray,
+        *,
+        pi_act: str = "elu",
+        ref_offset: int = 15,
+        default_q: Sequence[float] | None = None,
+        alpha: Sequence[float] | None = None,
+    ):
+        super().__init__()
+        if pi_act not in _XMIMIC_ACTS:
+            raise ValueError(f"Unsupported XMimic pi_act={pi_act!r}; expected one of {tuple(_XMIMIC_ACTS)}")
+        self.pi_act_name = str(pi_act)
+        self.act_fn = _XMIMIC_ACTS[self.pi_act_name]
+        self.ref_off = int(ref_offset)
+
+        self.enc = nn.ModuleList(
+            [_XMimicV4Layer(layer, is_last=(i == len(enc_layers) - 1)) for i, layer in enumerate(enc_layers)]
+        )
+        self.dec = nn.ModuleList(
+            [_XMimicV4Layer(layer, is_last=(i == len(dec_layers) - 1)) for i, layer in enumerate(dec_layers)]
+        )
+        self.obs_norm = _SimpleRunningNorm(int(obs_mean.shape[0]), eps=1e-2)
+        self.goal_norm = _SimpleRunningNorm(int(goal_mean.shape[0]), eps=1e-2)
+        with torch.no_grad():
+            self.obs_norm.mean.copy_(torch.from_numpy(np.ascontiguousarray(obs_mean, dtype=np.float32)))
+            self.obs_norm.var.copy_(torch.from_numpy(np.ascontiguousarray(obs_var, dtype=np.float32)))
+            self.goal_norm.mean.copy_(torch.from_numpy(np.ascontiguousarray(goal_mean, dtype=np.float32)))
+            self.goal_norm.var.copy_(torch.from_numpy(np.ascontiguousarray(goal_var, dtype=np.float32)))
+
+        q0 = default_joint_pos_list() if default_q is None else list(default_q)
+        al = [action_scale(n) for n in G1_JOINT_NAMES] if alpha is None else list(alpha)
+        self.register_buffer("ref_q0", torch.tensor(q0, dtype=torch.float32))
+        self.register_buffer("ref_alpha", torch.tensor(al, dtype=torch.float32))
+
+    def _run_mlp(self, layers: nn.ModuleList, x: torch.Tensor, *, bf16_mm: bool) -> torch.Tensor:
+        h = x
+        for layer in layers:
+            h = layer(h, self.act_fn, bf16_mm=bf16_mm)
+        return h
+
+    def forward(self, obs_hist: torch.Tensor, goal: torch.Tensor, *, bf16_mm: bool = True) -> torch.Tensor:
+        o = self.obs_norm(obs_hist).flatten(-2)
+        z = torch.tanh(self._run_mlp(self.enc, self.goal_norm(goal), bf16_mm=bf16_mm))
+        a = self._run_mlp(self.dec, torch.cat((z, o), dim=-1), bf16_mm=bf16_mm)
+        q_ref = goal[..., self.ref_off : self.ref_off + a.shape[-1]]
+        return a + (q_ref - self.ref_q0) / self.ref_alpha
 
 
 # ============================================================================
@@ -1106,16 +1301,36 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
         goal_steps: int,
         residual_action: bool,
         ori_mode: str = "full6d",
+        obs_applied_action: bool = False,
+        goal_offsets: Sequence[int] | None = None,
+        anchor_body: str = "torso",
+        obs_ori_hist: bool = False,
+        goal_rel_pos_full6d: bool = False,
     ):
         super().__init__(env, policy_mode, device)
         self.obs_hist_len = int(obs_hist_len)
         self.goal_steps = int(goal_steps)
         self.uses_residual_action = bool(residual_action)
         self.ori_mode = str(ori_mode)
-        self.proprio_hist = torch.zeros((self.num_envs, self.obs_hist_len, 93), device=device)
+        self.obs_applied_action = bool(obs_applied_action)
+        if anchor_body not in ("torso", "pelvis"):
+            raise ValueError(f"Unsupported anchor_body={anchor_body!r}; expected 'torso' or 'pelvis'")
+        self.anchor_body = str(anchor_body)
+        self.obs_ori_hist = bool(obs_ori_hist)
+        self.goal_rel_pos_full6d = bool(goal_rel_pos_full6d)
+        self.hist_frame_dim = 99 if self.obs_ori_hist else 93
+        self.proprio_hist = torch.zeros((self.num_envs, self.obs_hist_len, self.hist_frame_dim), device=device)
         self.prev_a_nm = torch.zeros((self.num_envs, NUM_JOINTS), device=device)
         self.fresh = torch.ones((self.num_envs,), dtype=torch.bool, device=device)
-        self._goal_offsets = torch.arange(self.goal_steps, dtype=torch.long, device=device)
+        if goal_offsets is not None and len(goal_offsets) > 0:
+            go_list = [int(x) for x in goal_offsets]
+            if len(go_list) != self.goal_steps:
+                raise ValueError(
+                    f"len(goal_offsets)={len(go_list)} != goal_steps={self.goal_steps}"
+                )
+            self._goal_offsets = torch.tensor(go_list, dtype=torch.long, device=device)
+        else:
+            self._goal_offsets = torch.arange(self.goal_steps, dtype=torch.long, device=device)
         # Precompute exact ancestor chain pelvis -> torso_link (3 joints) for O(1) torso FK
         chain: list[int] = []
         idx_b = int(self.kin.tracked_idx[NM_TORSO_TRACKED_IDX])
@@ -1136,9 +1351,15 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
         self.fresh[env_ids] = True
 
     def _compute_proprio_and_push(
-        self, R: torch.Tensor, w_world: torch.Tensor, q: torch.Tensor, qd: torch.Tensor
+        self,
+        R: torch.Tensor,
+        w_world: torch.Tensor,
+        q: torch.Tensor,
+        qd: torch.Tensor,
+        *,
+        ori6: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Exact 93D deployable NablaMimic proprioception (body-frame ang_vel, scaled vel)."""
+        """Exact 93D (or 99D with obs_ori_hist=True) deployable NablaMimic proprioception."""
         Rt = R.transpose(-1, -2)
         w_body = matvec(Rt, w_world)
         grav_b = -R[..., 2, :]
@@ -1152,14 +1373,19 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
             ),
             dim=-1,
         )
-        shifted = torch.cat((self.proprio_hist[:, 1:], prop.unsqueeze(1)), dim=1)
+        if self.obs_ori_hist:
+            assert ori6 is not None, "ori6 is required when obs_ori_hist=True"
+            frame_feat = torch.cat((prop, ori6), dim=-1)
+        else:
+            frame_feat = prop
+        shifted = torch.cat((self.proprio_hist[:, 1:], frame_feat.unsqueeze(1)), dim=1)
         self.proprio_hist.copy_(
             torch.where(
-                self.fresh[:, None, None], prop.unsqueeze(1).expand_as(self.proprio_hist), shifted
+                self.fresh[:, None, None], frame_feat.unsqueeze(1).expand_as(self.proprio_hist), shifted
             )
         )
         self.fresh.zero_()
-        return self.proprio_hist.reshape(self.num_envs, self.obs_hist_len * 93)
+        return self.proprio_hist.reshape(self.num_envs, self.obs_hist_len * self.hist_frame_dim)
 
     def _compute_goal_ref_68d(self, f: torch.Tensor) -> torch.Tensor:
         """Exact on-the-fly NablaMimic 68D per-frame reference goal for f+0 .. f+(K-1)."""
@@ -1184,6 +1410,34 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
         )
         return feat.reshape(B, K * 68)
 
+    def _compute_goal_ref_73d(self, f: torch.Tensor) -> torch.Tensor:
+        """Exact on-the-fly 73D per-frame future goal:
+        [dp3=H_t(p_k-p_f), rot6d=col6d(H_t R_k), v_local3, 0.5*w_local3, q_k-q0, 0.2*qd_k].
+        """
+        clip_end = self.motion.clip_end[self.motion.clip_id[f]]
+        idx = torch.minimum(f.unsqueeze(-1) + self._goal_offsets.unsqueeze(0), clip_end.unsqueeze(-1))
+        B, K = idx.shape
+        cur_p, cur_R = self.motion.ref_state(f)[:2]
+        heading_t = _yaw_mat_exact(cur_R).transpose(-1, -2).unsqueeze(1)
+        flat_idx = idx.reshape(-1)
+        ref_p, ref_R, ref_v, ref_w, ref_q, ref_qd = self.motion.ref_state(flat_idx)
+        ref_p = ref_p.reshape(B, K, 3)
+        ref_R = ref_R.reshape(B, K, 3, 3)
+        ref_v = ref_v.reshape(B, K, 3)
+        ref_w = ref_w.reshape(B, K, 3)
+        ref_q = ref_q.reshape(B, K, NUM_JOINTS)
+        ref_qd = ref_qd.reshape(B, K, NUM_JOINTS)
+        dp3 = matvec(heading_t, ref_p - cur_p.unsqueeze(1))
+        rot6d = _mat_to_6d_colmajor(matmul(heading_t, ref_R))
+        Rt = ref_R.transpose(-1, -2)
+        v_local = matvec(Rt, ref_v)
+        w_local = matvec(Rt, ref_w) * NM_SCALE_AVEL
+        feat = torch.cat(
+            (dp3, rot6d, v_local, w_local, ref_q - self.default_q, ref_qd * NM_SCALE_JVEL),
+            dim=-1,
+        )
+        return feat.reshape(B, K * 73)
+
     def _compute_torso_R(self, R_pelvis: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
         """Exact pelvis -> torso_link rotation along the 3-joint waist chain (matches kin.forward bit-for-bit)."""
         from unisupermimic.contracts.geometry import axis_angle_to_mat
@@ -1205,11 +1459,15 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
         qd: torch.Tensor,
         f: torch.Tensor,
     ) -> torch.Tensor:
-        """Exact 6D column-major torso anchor orientation error (or IMU tilt_only)."""
+        """Exact 6D column-major anchor orientation error (torso, pelvis, or IMU tilt_only)."""
         del p, v, w, qd
         if self.ori_mode == "tilt_only":
             ref_R = self.motion.ref_state(f)[1]
             return _compute_tilt_ori6d_colmajor(R, ref_R)
+        if self.anchor_body == "pelvis":
+            ref_R = self.motion.ref_state(f)[1]
+            R_rel = matmul(R.transpose(-1, -2), ref_R)
+            return _mat_to_6d_colmajor(R_rel)
         body_R = self._compute_torso_R(R, q)
         if self.motion.compact:
             ref_state = self.motion.ref_state(f)
@@ -1220,8 +1478,7 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
         return _mat_to_6d_colmajor(R_rel)
 
     def _nm_action_to_env_action(self, a_nm: torch.Tensor, f: torch.Tensor) -> torch.Tensor:
-        """Convert NablaMimic/GSAC policy action a_nm -> Uni-SuperMimic env_action."""
-        self.prev_a_nm.copy_(a_nm)
+        """Convert NablaMimic/GSAC/NablaPO policy action a_nm -> Uni-SuperMimic env_action."""
         if self.uses_residual_action:
             clip_end = self.motion.clip_end[self.motion.clip_id[f]]
             f_next = torch.minimum(f + 1, clip_end)
@@ -1229,6 +1486,10 @@ class _NablaStyleBaseAdapter(PolicyAdapter):
         else:
             base = self.default_q.unsqueeze(0)
         q_target = torch.clamp(base + self.alpha * a_nm, self.ctrl_lo, self.ctrl_hi)
+        if self.obs_applied_action:
+            self.prev_a_nm.copy_((q_target - base) * self.inv_alpha)
+        else:
+            self.prev_a_nm.copy_(a_nm)
         return (q_target - self.default_q) * self.inv_alpha
 
 
@@ -1430,6 +1691,463 @@ class NablaMimicAdapter(_NablaStyleBaseAdapter):
         return self._nm_action_to_env_action(a_nm, f)
 
 
+_NABLAPO_LATEST_ACTS: dict[str, Any] = {
+    "silu": F.silu,
+    "elu": F.elu,
+}
+
+
+class _NablaPOLatestLayer(nn.Module):
+    """Exact PyTorch fp32 mirror of one NablaPO v0.1.1+ MLP layer (Linear + optional ln1p/ln/rms + act)."""
+
+    def __init__(
+        self,
+        layer_tuple: Sequence[np.ndarray],
+        *,
+        is_last: bool,
+        norm: str = "none",
+        activation: str = "silu",
+    ):
+        super().__init__()
+        if len(layer_tuple) not in (2, 4):
+            raise ValueError(f"Expected 2-tuple (W, b) or 4-tuple (W, b, g, beta), got len={len(layer_tuple)}")
+        w_jax = np.asarray(layer_tuple[0], dtype=np.float32)
+        b_np = np.asarray(layer_tuple[1], dtype=np.float32)
+        if w_jax.ndim != 2 or b_np.ndim != 1 or w_jax.shape[1] != b_np.shape[0]:
+            raise ValueError(f"Incompatible NablaPO layer shapes: W={w_jax.shape}, b={b_np.shape}")
+        # Transpose JAX (in_dim, out_dim) -> PyTorch (out_dim, in_dim)
+        self.in_dim = int(w_jax.shape[0])
+        self.out_dim = int(w_jax.shape[1])
+        self.is_last = bool(is_last)
+        self.norm_kind = "none" if (self.is_last or len(layer_tuple) == 2) else str(norm)
+        if self.norm_kind not in ("none", "ln1p", "ln", "rms"):
+            raise ValueError(f"Unsupported NablaPO layer norm: {self.norm_kind!r}")
+        if activation not in _NABLAPO_LATEST_ACTS:
+            raise ValueError(f"Unsupported NablaPO activation: {activation!r}")
+        self.act_fn = _NABLAPO_LATEST_ACTS[activation]
+
+        self.register_buffer("weight", torch.from_numpy(np.ascontiguousarray(w_jax.T)))
+        self.register_buffer("bias", torch.from_numpy(np.ascontiguousarray(b_np)))
+        if len(layer_tuple) == 4 and not self.is_last:
+            g_np = np.asarray(layer_tuple[2], dtype=np.float32)
+            beta_np = np.asarray(layer_tuple[3], dtype=np.float32)
+            if g_np.shape != b_np.shape or beta_np.shape != b_np.shape:
+                raise ValueError(f"Norm param shapes {g_np.shape}/{beta_np.shape} != bias {b_np.shape}")
+            self.register_buffer("g", torch.from_numpy(np.ascontiguousarray(g_np)))
+            self.register_buffer("beta", torch.from_numpy(np.ascontiguousarray(beta_np)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.linear(x, self.weight, self.bias)
+        if self.is_last:
+            return h
+        if self.norm_kind == "ln1p":
+            mu = h.mean(dim=-1, keepdim=True)
+            var = (h.square().mean(dim=-1, keepdim=True) - mu.square()).clamp_min(0.0)
+            h = (h - mu) * torch.rsqrt(var + 1e-5) * self.g + self.beta
+        elif self.norm_kind == "ln":
+            mu = h.mean(dim=-1, keepdim=True)
+            var = (h - mu).square().mean(dim=-1, keepdim=True)
+            h = (h - mu) * torch.rsqrt(var + 1e-5) * self.g + self.beta
+        elif self.norm_kind == "rms":
+            h = h * torch.rsqrt(h.square().mean(dim=-1, keepdim=True) + 1e-5) * self.g + self.beta
+        return self.act_fn(h)
+
+
+class _NablaPOLatestActor(nn.Module):
+    """Exact PyTorch fp32 mirror of NablaPO v0.1.1+ actor (enc_dec or mlp, ln1p/ln/rms, SiLU/ELU)."""
+
+    def __init__(
+        self,
+        *,
+        family: str,
+        enc_layers: Sequence[Sequence[np.ndarray]] | None = None,
+        dec_layers: Sequence[Sequence[np.ndarray]] | None = None,
+        net_layers: Sequence[Sequence[np.ndarray]] | None = None,
+        decoder_tail: int = 6,
+        norm: str = "ln1p",
+        activation: str = "silu",
+        obs_norm: tuple[np.ndarray, np.ndarray] | None = None,
+        obs_norm_eps: float = 1e-5,
+        output_tanh: bool = False,
+    ):
+        super().__init__()
+        if family not in ("enc_dec", "mlp"):
+            raise ValueError(f"Unsupported NablaPO actor family: {family!r}")
+        self.family = str(family)
+        self.decoder_tail = int(decoder_tail)
+        self.norm = str(norm)
+        self.activation = str(activation)
+        self.obs_norm_eps = float(obs_norm_eps)
+        self.output_tanh = bool(output_tanh)
+
+        self.has_obs_norm = obs_norm is not None
+        if obs_norm is not None:
+            self.register_buffer("obs_mean", torch.from_numpy(np.ascontiguousarray(obs_norm[0], dtype=np.float32)))
+            self.register_buffer("obs_var", torch.from_numpy(np.ascontiguousarray(obs_norm[1], dtype=np.float32)))
+
+        if self.family == "enc_dec":
+            assert enc_layers is not None and dec_layers is not None
+            self.enc = nn.ModuleList(
+                [
+                    _NablaPOLatestLayer(layer, is_last=(i == len(enc_layers) - 1), norm=norm, activation=activation)
+                    for i, layer in enumerate(enc_layers)
+                ]
+            )
+            self.dec = nn.ModuleList(
+                [
+                    _NablaPOLatestLayer(layer, is_last=(i == len(dec_layers) - 1), norm=norm, activation=activation)
+                    for i, layer in enumerate(dec_layers)
+                ]
+            )
+            self.net: nn.ModuleList | None = None
+        else:
+            assert net_layers is not None
+            self.enc = None  # type: ignore[assignment]
+            self.dec = None  # type: ignore[assignment]
+            self.net = nn.ModuleList(
+                [
+                    _NablaPOLatestLayer(layer, is_last=(i == len(net_layers) - 1), norm=norm, activation=activation)
+                    for i, layer in enumerate(net_layers)
+                ]
+            )
+
+    @staticmethod
+    def _run_mlp(layers: nn.ModuleList, x: torch.Tensor) -> torch.Tensor:
+        h = x
+        for layer in layers:
+            h = layer(h)
+        return h
+
+    def forward(self, hist: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
+        if self.has_obs_norm:
+            x_all = torch.cat((hist, goal), dim=-1)
+            x_all = torch.clamp(
+                (x_all - self.obs_mean) * torch.rsqrt(self.obs_var + self.obs_norm_eps),
+                -10.0,
+                10.0,
+            )
+            hist = x_all[..., : hist.shape[-1]]
+            goal = x_all[..., hist.shape[-1] :]
+        if self.family == "mlp":
+            assert self.net is not None
+            y = self._run_mlp(self.net, torch.cat((hist, goal), dim=-1))
+            return torch.tanh(y) if self.output_tanh else y
+        k = self.decoder_tail
+        goal_static = goal[..., :-k] if k > 0 else goal
+        z = torch.tanh(self._run_mlp(self.enc, goal_static))
+        dec_in = torch.cat((z, hist, goal[..., -k:]), dim=-1) if k > 0 else torch.cat((z, hist), dim=-1)
+        return self._run_mlp(self.dec, dec_in)
+
+
+def _find_sibling_json(ckpt_path: Path, filename: str) -> dict[str, Any] | None:
+    search_dirs = [ckpt_path] if ckpt_path.is_dir() else [ckpt_path.parent, ckpt_path.parent.parent]
+    for d in search_dirs:
+        cand = d / filename
+        if cand.is_file():
+            return cast(dict[str, Any], json.loads(cand.read_text(encoding="utf-8")))
+    return None
+
+
+def _load_nablapo_latest_checkpoint(ckpt_path: Path, policy_mode: str) -> dict[str, Any]:
+    """Load either a `nablapo.ckpt/1` (.npz: wall_*/full_*/actor_*) or `nablapo.policy/1` export."""
+    if ckpt_path.is_dir():
+        npz_path = ckpt_path / "actor.npz"
+        if not npz_path.is_file():
+            raise FileNotFoundError(f"Expected actor.npz inside NablaPO policy directory: {ckpt_path}")
+        spec = _find_sibling_json(ckpt_path, "policy_spec.json")
+        cfg_json = _find_sibling_json(ckpt_path, "config.json")
+    else:
+        npz_path = ckpt_path
+        spec = _find_sibling_json(ckpt_path, "policy_spec.json")
+        cfg_json = _find_sibling_json(ckpt_path, "config.json")
+
+    with np.load(npz_path, allow_pickle=False) as z:
+        files = list(z.files)
+        if "__meta__" in z:
+            # Training checkpoint: nablapo.ckpt/1 (wall_*.npz, full_*.npz, actor_*.npz)
+            meta = json.loads(z["__meta__"].tobytes().decode("utf-8"))
+            fmt = meta.get("format")
+            if fmt != "nablapo.ckpt/1":
+                raise ValueError(f"{npz_path}: unsupported checkpoint format {fmt!r} (expected 'nablapo.ckpt/1')")
+            has_ema = any(k.startswith("actor_ema/") for k in files)
+            has_actor = any(k.startswith("actor/") for k in files)
+            if not (has_ema or has_actor):
+                raise ValueError(f"{npz_path}: checkpoint has neither 'actor/' nor 'actor_ema/' keys")
+
+            if policy_mode == "online":
+                if has_ema and has_actor:
+                    prefix = "actor"
+                    resolved = "online"
+                elif has_actor:
+                    prefix = "actor"
+                    resolved = "online" if meta.get("actor") == "live" else "ema_only_in_ckpt"
+                else:
+                    prefix = "actor_ema"
+                    resolved = "ema_only_in_ckpt"
+            else:
+                if has_ema:
+                    prefix = "actor_ema"
+                    resolved = "ema"
+                else:
+                    prefix = "actor"
+                    resolved = "ema" if meta.get("actor") == "ema" else "online_fallback"
+
+            pat = re.compile(rf"^{re.escape(prefix)}/\['(enc|dec|net)'\]\[(\d+)\]\[(\d+)\]$")
+            grouped: dict[str, dict[int, dict[int, np.ndarray]]] = {}
+            for k in files:
+                m = pat.match(k)
+                if m is not None:
+                    part, li, ti = m.group(1), int(m.group(2)), int(m.group(3))
+                    grouped.setdefault(part, {}).setdefault(li, {})[ti] = np.asarray(z[k], dtype=np.float32)
+
+            parts: dict[str, list[tuple[np.ndarray, ...]]] = {}
+            for part, layer_map in grouped.items():
+                n_layers = len(layer_map)
+                parts[part] = [
+                    tuple(layer_map[i][j] for j in range(len(layer_map[i])))
+                    for i in range(n_layers)
+                ]
+
+            obs_norm: tuple[np.ndarray, np.ndarray] | None = None
+            k_m = f"{prefix}/['obs_norm'][0]"
+            k_v = f"{prefix}/['obs_norm'][1]"
+            if k_m in z and k_v in z:
+                obs_norm = (np.asarray(z[k_m], dtype=np.float32), np.asarray(z[k_v], dtype=np.float32))
+
+            return {
+                "format": "nablapo.ckpt/1",
+                "meta": meta,
+                "spec": spec,
+                "cfg_json": cfg_json,
+                "parts": parts,
+                "obs_norm": obs_norm,
+                "actor_key": prefix,
+                "resolved_policy_mode": resolved,
+            }
+
+        # Released policy export: nablapo.policy/1 (actor.npz + policy_spec.json)
+        if spec is not None and spec.get("format") not in (None, "nablapo.policy/1"):
+            raise ValueError(f"{npz_path}: unexpected policy_spec.json format {spec.get('format')!r}")
+        pat = re.compile(r"^(enc|dec|net)/(\d+)/(w|b|g|beta)$")
+        grouped_exp: dict[str, dict[int, dict[str, np.ndarray]]] = {}
+        for k in files:
+            m = pat.match(k)
+            if m is not None:
+                part, li, field = m.group(1), int(m.group(2)), m.group(3)
+                grouped_exp.setdefault(part, {}).setdefault(li, {})[field] = np.asarray(z[k], dtype=np.float32)
+        if not grouped_exp:
+            raise ValueError(
+                f"{npz_path}: unrecognized NablaPO file (missing '__meta__' and no enc/dec/net flat keys)"
+            )
+        parts_exp: dict[str, list[tuple[np.ndarray, ...]]] = {}
+        for part, layer_map in grouped_exp.items():
+            n_layers = len(layer_map)
+            layers_list: list[tuple[np.ndarray, ...]] = []
+            for i in range(n_layers):
+                lm = layer_map[i]
+                tup = [lm["w"], lm["b"]]
+                if "g" in lm and "beta" in lm:
+                    tup.extend([lm["g"], lm["beta"]])
+                layers_list.append(tuple(tup))
+            parts_exp[part] = layers_list
+
+        obs_norm_exp: tuple[np.ndarray, np.ndarray] | None = None
+        if "obs_norm/mean" in z and "obs_norm/var" in z:
+            obs_norm_exp = (
+                np.asarray(z["obs_norm/mean"], dtype=np.float32),
+                np.asarray(z["obs_norm/var"], dtype=np.float32),
+            )
+
+        prov_actor = str((spec or {}).get("provenance", {}).get("actor", "ema")).lower()
+        if policy_mode == "online":
+            resolved_exp = "online" if prov_actor in ("live", "online") else "ema_only_in_ckpt"
+        else:
+            resolved_exp = "ema" if prov_actor != "live" else "online_fallback"
+
+        return {
+            "format": "nablapo.policy/1",
+            "meta": {},
+            "spec": spec,
+            "cfg_json": cfg_json,
+            "parts": parts_exp,
+            "obs_norm": obs_norm_exp,
+            "actor_key": "policy_export",
+            "resolved_policy_mode": resolved_exp,
+        }
+
+
+class NablaPOLatestMethodAdapter(_NablaStyleBaseAdapter):
+    """Adapter 11: Official NablaPO v0.1.1+ (`nablapo.ckpt/1` & `nablapo.policy/1`).
+
+    Implements exact NablaPO v0.1.1+ semantics:
+      - `obs_applied_action=True`: stores clipped applied action `(clamp(base + alpha * a, lo, hi) - base) / alpha`
+        into `prev_a_nm` (matching `tasks/tracking/env.py:357-360, 390-391`).
+      - Pre-activation one-pass LayerNorm `ln1p` (`var = clamp_min(E[h^2] - E[h]^2, 0)`, `eps=1e-5`)
+        + `SiLU` on hidden layers `0..3`, `tanh` on `enc` output (dim 32), linear on `dec` output (dim 29).
+      - Exact `fp32` inference (`allow_tf32=False`), `decoder_tail=6` (`R_torso^T @ R_ref_torso` col-major 6D),
+        `obs_hist=10`, `goal_steps=10`, `residual_action=True`, 100% deployable (zero privileged obs).
+    """
+
+    def __init__(
+        self,
+        env: SuperMimicManagerBasedRlEnv,
+        ckpt_path: Path,
+        policy_mode: str,
+        device: torch.device,
+        *,
+        residual_action_override: bool | None = None,
+    ):
+        loaded = _load_nablapo_latest_checkpoint(ckpt_path, policy_mode)
+        parts: dict[str, list[tuple[np.ndarray, ...]]] = loaded["parts"]
+        spec: dict[str, Any] | None = loaded["spec"]
+        cfg_json: dict[str, Any] | None = loaded["cfg_json"]
+        cfg_vals: dict[str, Any] = dict((cfg_json or {}).get("values", {}) or {})
+        net_spec: dict[str, Any] = dict((spec or {}).get("network", {}) or {})
+        ctrl_spec: dict[str, Any] = dict((spec or {}).get("control", {}) or {})
+        obs_spec: dict[str, Any] = dict((spec or {}).get("observation", {}) or {})
+
+        family = str(net_spec.get("family") or ("mlp" if "net" in parts else "enc_dec"))
+        sample_layers = parts["net"] if family == "mlp" else parts["enc"]
+        has_norm_layers = len(sample_layers) > 1 and len(sample_layers[0]) == 4
+
+        norm = str(
+            net_spec.get("norm")
+            or cfg_vals.get("learner.actor.norm")
+            or ("ln1p" if has_norm_layers else "none")
+        )
+        activation = str(
+            net_spec.get("activation")
+            or cfg_vals.get("learner.actor.activation")
+            or ("silu" if has_norm_layers else "elu")
+        )
+        obs_norm_eps = float(net_spec.get("input_norm_eps", 1e-5))
+
+        if residual_action_override is not None:
+            residual_action = bool(residual_action_override)
+        elif "action_mode" in ctrl_spec:
+            residual_action = str(ctrl_spec["action_mode"]) == "residual"
+        elif "task.residual_action" in cfg_vals:
+            residual_action = bool(cfg_vals["task.residual_action"])
+        else:
+            residual_action = True
+
+        if "task.obs_applied_action" in cfg_vals:
+            obs_applied_action = bool(cfg_vals["task.obs_applied_action"])
+        else:
+            obs_applied_action = True
+
+        if family == "enc_dec":
+            enc_layers = parts["enc"]
+            dec_layers = parts["dec"]
+            enc_in = int(enc_layers[0][0].shape[0])
+            latent = int(enc_layers[-1][1].shape[0])
+            dec_in = int(dec_layers[0][0].shape[0])
+            act_dim = int(dec_layers[-1][1].shape[0])
+            if "decoder_tail" in net_spec:
+                decoder_tail = int(net_spec["decoder_tail"])
+            else:
+                decoder_tail = (dec_in - latent) % 93
+            if decoder_tail not in (0, 6):
+                raise ValueError(f"Unexpected NablaPO decoder_tail={decoder_tail} (enc_in={enc_in}, dec_in={dec_in})")
+            hist_dim = dec_in - latent - decoder_tail
+            if hist_dim <= 0 or hist_dim % 93 != 0:
+                raise ValueError(
+                    f"Non-deployable or invalid NablaPO hist_dim={hist_dim} (dec_in={dec_in}, latent={latent}, "
+                    f"decoder_tail={decoder_tail})"
+                )
+            hist_len = hist_dim // 93
+            goal_dim = enc_in + decoder_tail
+            if goal_dim < 6 or (goal_dim - 6) % 68 != 0:
+                raise ValueError(
+                    f"Non-deployable or invalid NablaPO goal_dim={goal_dim} (enc_in={enc_in}, tail={decoder_tail})"
+                )
+            goal_steps = (goal_dim - 6) // 68
+            if act_dim != NUM_JOINTS:
+                raise ValueError(f"Expected NablaPO action_dim={NUM_JOINTS}, got {act_dim}")
+            if "hist_dim" in obs_spec and int(obs_spec["hist_dim"]) != hist_dim:
+                raise ValueError(f"policy_spec hist_dim={obs_spec['hist_dim']} != weight hist_dim={hist_dim}")
+            if "goal_dim" in obs_spec and int(obs_spec["goal_dim"]) != goal_dim:
+                raise ValueError(f"policy_spec goal_dim={obs_spec['goal_dim']} != weight goal_dim={goal_dim}")
+            actor = _NablaPOLatestActor(
+                family="enc_dec",
+                enc_layers=enc_layers,
+                dec_layers=dec_layers,
+                decoder_tail=decoder_tail,
+                norm=norm,
+                activation=activation,
+                obs_norm=loaded["obs_norm"],
+                obs_norm_eps=obs_norm_eps,
+            ).to(device)
+        else:
+            net_layers = parts["net"]
+            in_dim = int(net_layers[0][0].shape[0])
+            act_dim = int(net_layers[-1][1].shape[0])
+            hist_len = int(obs_spec.get("history_len", 10))
+            hist_dim = hist_len * 93
+            goal_dim = in_dim - hist_dim
+            if goal_dim < 6 or (goal_dim - 6) % 68 != 0 or act_dim != NUM_JOINTS:
+                raise ValueError(
+                    f"Invalid/non-deployable NablaPO MLP dims: in_dim={in_dim}, hist_len={hist_len}, act_dim={act_dim}"
+                )
+            goal_steps = (goal_dim - 6) // 68
+            decoder_tail = 0
+            output_tanh = str(net_spec.get("output") or ctrl_spec.get("output") or "none") == "tanh"
+            actor = _NablaPOLatestActor(
+                family="mlp",
+                net_layers=net_layers,
+                decoder_tail=0,
+                norm=norm,
+                activation=activation,
+                obs_norm=loaded["obs_norm"],
+                obs_norm_eps=obs_norm_eps,
+                output_tanh=output_tanh,
+            ).to(device)
+
+        actor.eval()
+        super().__init__(
+            env,
+            policy_mode,
+            device,
+            obs_hist_len=hist_len,
+            goal_steps=goal_steps,
+            residual_action=residual_action,
+            ori_mode="full6d",
+            obs_applied_action=obs_applied_action,
+        )
+        # Cross-check control constants against policy_spec.json if present
+        if "control_range" in ctrl_spec and ctrl_spec["control_range"] is not None:
+            spec_lo = torch.tensor(ctrl_spec["control_range"][0], dtype=torch.float32, device=device)
+            spec_hi = torch.tensor(ctrl_spec["control_range"][1], dtype=torch.float32, device=device)
+            assert float((spec_lo - self.ctrl_lo).abs().max().item()) < 1e-4, "ctrl_lo mismatch vs policy_spec.json"
+            assert float((spec_hi - self.ctrl_hi).abs().max().item()) < 1e-4, "ctrl_hi mismatch vs policy_spec.json"
+
+        self.actor_net = actor
+        self.decoder_tail = decoder_tail
+        self.ckpt_format = str(loaded["format"])
+        self.actor_key = str(loaded["actor_key"])
+        self.resolved_policy_mode = str(loaded["resolved_policy_mode"])
+        app_tag = "_app" if self.obs_applied_action else ""
+        self.policy_type = f"nablapo_latest/{family}_{norm}_{activation}{app_tag}"
+
+    @torch.inference_mode()
+    def act(self, record: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        p, R, v, w_world, q, qd = self.mdp.codec.unflatten(record["s"])
+        f = record["f"]
+        hist_flat = self._compute_proprio_and_push(R, w_world, q, qd)
+        g_ref = self._compute_goal_ref_68d(f)
+        anc6 = self._compute_anchor_ori6d(p, R, v, w_world, q, qd, f)
+        goal = torch.cat((g_ref, anc6), dim=-1)
+
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            a_nm = self.actor_net(hist_flat, goal).float()
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+
+        return self._nm_action_to_env_action(a_nm, f)
+
+
 class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
     """Adapters 6 & 7: SymSAPO and GSAC-V6-Roofline (deployable FlashSACActor + FastRunningNorm)."""
 
@@ -1482,41 +2200,57 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
 
         actor_obs_mode = str(cargs.get("actor_obs_mode", "deployable"))
         obs_hist = int(cargs.get("obs_hist", 5))
-        goal_steps = int(cargs.get("goal_steps", 4))
+        raw_goal_offsets = cargs.get("goal_offsets", cfg.get("goal_offsets", None))
+        parsed_goal_offsets: tuple[int, ...] | None = None
+        if raw_goal_offsets is not None:
+            if isinstance(raw_goal_offsets, str):
+                toks = [t.strip() for t in raw_goal_offsets.split(",") if t.strip()]
+                if toks:
+                    parsed_goal_offsets = tuple(int(t) for t in toks)
+            else:
+                seq = tuple(int(x) for x in raw_goal_offsets)
+                if seq:
+                    parsed_goal_offsets = seq
+            if parsed_goal_offsets is not None and any(x < 0 for x in parsed_goal_offsets):
+                raise ValueError(f"Invalid negative goal_offsets in {ckpt_path}: {parsed_goal_offsets}")
+        goal_steps = len(parsed_goal_offsets) if parsed_goal_offsets is not None else int(cargs.get("goal_steps", 4))
         ori_mode = str(cargs.get("ori_mode", "full6d"))
+        root_anchor_mode = str(cargs.get("root_anchor_mode", cfg.get("root_anchor_mode", "torso")))
+        obs_ori_hist = bool(cargs.get("obs_ori_hist", cfg.get("obs_ori_hist", False)))
+        goal_rel_pos_full6d = bool(cargs.get("goal_rel_pos_full6d", cfg.get("goal_rel_pos_full6d", False)))
         action_range = float(cargs.get("action_range", 2.0))
         residual_action = bool(cargs.get("residual_action", True))
 
-        # Auto-infer architecture directly from state_dict & cfg
-        input_dim = int(sd["embedder.w.w.weight"].shape[1])
-        hidden_dim = int(sd["embedder.w.w.weight"].shape[0])
-        action_dim = int(sd["predictor.mean_bias"].shape[0])
-        block_ids = {
-            int(k.split(".")[1])
-            for k in sd.keys()
-            if k.startswith("encoder.") and k.split(".")[1].isdigit()
-        }
-        num_blocks = (max(block_ids) + 1) if block_ids else int(cfg.get("actor_num_blocks", cargs.get("actor_blocks", 2)))
-        emb_norm = "rms" if "embedder.norm.bias" not in sd else str(cfg.get("norm_type", "ln"))
-        norm_type = str(cfg.get("norm_type", "ln"))
-        algo = str(cfg.get("algo", method))
-        act_fn = str(cfg.get("actor_act", "auto"))
-        if act_fn == "auto":
-            act_fn = "silu" if algo in ("gsac", "symsapo", "sapo") else "relu"
+        # Reconstruct any FlashSACActor (SimBa, Wide, GoalBottleneck, Pyramid) directly from checkpoint
+        cfg_eff = dict(cfg)
+        if isinstance(ck.get("actor_arch"), Mapping):
+            cfg_eff.update(ck["actor_arch"])
+        if isinstance(cfg.get("actor_arch"), Mapping):
+            cfg_eff.update(cfg["actor_arch"])
+        cfg_eff.setdefault("algo", method)
+
+        actor = FlashSACActor.from_checkpoint(sd, cfg=cfg_eff, cargs=cargs, device=device)
+        actor.eval()
+        input_dim = int(actor.input_dim)
+        action_dim = int(actor.action_dim)
+        emb_norm = str(actor.emb_norm_type)
 
         # Strictly verify ZERO privileged observation leakage!
-        expected_deployable_dim = obs_hist * 93 + 6 + goal_steps * 68
+        goal_frame_dim = 73 if goal_rel_pos_full6d else 68
+        hist_total_dim = obs_hist * 99 if obs_ori_hist else (obs_hist * 93 + 6)
+        expected_deployable_dim = hist_total_dim + goal_steps * goal_frame_dim
         if actor_obs_mode != "deployable" or input_dim != expected_deployable_dim:
             if not allow_non_deployable:
                 raise ValueError(
                     f"Privileged observation leakage guard tripped for {ckpt_path}: "
                     f"actor_obs_mode={actor_obs_mode!r}, input_dim={input_dim}, "
                     f"expected deployable dim={expected_deployable_dim} "
-                    f"(obs_hist={obs_hist}, goal_steps={goal_steps}). "
+                    f"(obs_hist={obs_hist}, obs_ori_hist={obs_ori_hist}, "
+                    f"goal_steps={goal_steps}, goal_rel_pos_full6d={goal_rel_pos_full6d}). "
                     f"All benchmarked actors must be 100% deployable!"
                 )
         assert input_dim == expected_deployable_dim, (
-            f"Actor input_dim={input_dim} != obs_hist*93 + 6 + goal_steps*68 = {expected_deployable_dim}"
+            f"Actor input_dim={input_dim} != expected deployable dim={expected_deployable_dim}"
         )
 
         super().__init__(
@@ -1527,6 +2261,10 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
             goal_steps=goal_steps,
             residual_action=residual_action,
             ori_mode=ori_mode,
+            goal_offsets=parsed_goal_offsets,
+            anchor_body=root_anchor_mode,
+            obs_ori_hist=obs_ori_hist,
+            goal_rel_pos_full6d=goal_rel_pos_full6d,
         )
         self.action_range = action_range
         self.action_prior_rho = float(cargs.get("action_prior_rho", cfg.get("action_prior_rho", 0.0)))
@@ -1536,23 +2274,7 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
             device=device,
         )
         self._prior_vel_coeff = (self.action_prior_rho * kd_over_kp) / self.alpha
-        self.actor = FlashSACActor(
-            num_blocks=num_blocks,
-            input_dim=input_dim,
-            hidden_dim=hidden_dim,
-            action_dim=action_dim,
-            norm_type=norm_type,
-            emb_norm_type=emb_norm,
-            act=act_fn,
-            noise_zeta_mu=float(cfg.get("noise_zeta_mu", 2.0)),
-            noise_zeta_max=int(cfg.get("noise_zeta_max", 16)),
-            log_std_min=float(cfg.get("log_std_min", cargs.get("log_std_min", -5.0))),
-            log_std_max=float(cfg.get("log_std_max", cargs.get("log_std_max", 0.5))),
-            mean_scale=float(cfg.get("actor_mean_scale", cargs.get("actor_mean_scale", 0.25))),
-            device=device,
-        ).to(device)
-        self.actor.load_state_dict(sd)
-        self.actor.eval()
+        self.actor = actor
 
         self.obs_norm: FastRunningNorm | None = None
         if nsd is not None:
@@ -1565,7 +2287,12 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
             self.obs_norm.load_state_dict(nsd)
 
         sym_tag = "_sym" if emb_norm == "rms" else ""
-        self.policy_type = f"{method}/flashsac{sym_tag}_h{hidden_dim}b{num_blocks}_{ori_mode}"
+        ge_tag = f"_ge{actor.goal_enc_dim}" if actor.goal_enc_dim > 0 else ""
+        if actor.is_pyramid and actor.hidden_dims is not None:
+            trunk_tag = "pyr" + "x".join(str(d) for d in actor.hidden_dims)
+        else:
+            trunk_tag = f"h{actor.hidden_dim}b{len(actor.encoder)}"
+        self.policy_type = f"{method}/flashsac{sym_tag}{ge_tag}_{trunk_tag}_{ori_mode}"
         self.actor_key = akey
         self.resolved_policy_mode = resolved
         self._action_tanh_buf = torch.empty((self.num_envs, action_dim), dtype=torch.float32, device=device)
@@ -1574,10 +2301,13 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
     def act(self, record: Mapping[str, torch.Tensor]) -> torch.Tensor:
         p, R, v, w_world, q, qd = self.mdp.codec.unflatten(record["s"])
         f = record["f"]
-        hist_flat = self._compute_proprio_and_push(R, w_world, q, qd)
         ori6 = self._compute_anchor_ori6d(p, R, v, w_world, q, qd, f)
-        g_ref = self._compute_goal_ref_68d(f)
-        raw = torch.cat((hist_flat, ori6, g_ref), dim=-1)
+        if self.obs_ori_hist:
+            hist_flat = self._compute_proprio_and_push(R, w_world, q, qd, ori6=ori6)
+        else:
+            hist_flat = self._compute_proprio_and_push(R, w_world, q, qd)
+        g_ref = self._compute_goal_ref_73d(f) if self.goal_rel_pos_full6d else self._compute_goal_ref_68d(f)
+        raw = torch.cat((hist_flat, g_ref), dim=-1) if self.obs_ori_hist else torch.cat((hist_flat, ori6, g_ref), dim=-1)
         aobs = self.obs_norm.apply_fwd_copy(raw) if self.obs_norm is not None else raw
 
         prev_tf32 = torch.backends.cuda.matmul.allow_tf32
@@ -1594,6 +2324,310 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
             ref_qd = self.motion.ref_state(f_next)[5]
             a_nm = a_nm + ref_qd * self._prior_vel_coeff.unsqueeze(0)
         return self._nm_action_to_env_action(a_nm, f)
+
+
+class _BlinkStyleRefSkipAdapter(PolicyAdapter):
+    """Shared deployable adapter for BlinkMimic v2 and InstantTrack (.pt checkpoints).
+
+    Exact 99D obs, hist=10 (oldest first, repeated on reset), exact 730D goal using
+    `_yaw_mat_exact` (eps=1e-9), `_PartyMimicPolicy` with optional `ref_skip`, and
+    FP32 normalizers/tanh/ref_skip + BF16 autocast on enc/dec MLPs when `args["amp"] == "bf16"`.
+    """
+
+    _METHOD_PREFIX = "blinkmimic2"
+
+    def __init__(
+        self,
+        env: SuperMimicManagerBasedRlEnv,
+        ckpt_path: Path,
+        policy_mode: str,
+        device: torch.device,
+    ):
+        super().__init__(env, policy_mode, device)
+        ck = torch.load(ckpt_path, map_location=device, weights_only=False)
+        a_ = ck.get("args", {}) or {}
+
+        if policy_mode == "online":
+            if "pi_live" in ck and ck["pi_live"] is not None:
+                sd = ck["pi_live"]
+                self.actor_key = "pi_live"
+                self.resolved_policy_mode = "online"
+            else:
+                sd = ck["pi"]
+                self.actor_key = "pi"
+                self.resolved_policy_mode = "ema_only_in_ckpt"
+        else:
+            sd = ck["pi"]
+            self.actor_key = "pi"
+            self.resolved_policy_mode = "ema_avg" if ck.get("averaged_from") else "ema"
+
+        self.goal_frames = int(a_.get("goal_frames", int(sd["goal_norm.mean"].shape[0]) // 73))
+        self.hist_len = int(a_.get("hist", 10))
+        obs_dim = int(sd["obs_norm.mean"].shape[0])
+        goal_dim = int(sd["goal_norm.mean"].shape[0])
+        assert obs_dim == 99, f"{self._METHOD_PREFIX} expects obs_dim=99, got {obs_dim}"
+        assert goal_dim == 73 * self.goal_frames, (
+            f"{self._METHOD_PREFIX} goal_dim={goal_dim} != 73 * goal_frames ({73 * self.goal_frames})"
+        )
+
+        enc_h = _parse_hidden_widths(a_, "enc_hidden", (2048, 1024, 512, 256))
+        dec_h = _parse_hidden_widths(a_, "dec_hidden", (2048, 1024, 512, 256))
+        last_enc_bias_key = f"enc.{2 * len(enc_h)}.bias"
+        inferred_z = int(sd[last_enc_bias_key].shape[0]) if last_enc_bias_key in sd else 32
+        z_dim = int(a_.get("z_dim", inferred_z))
+
+        use_ref_skip = bool(a_.get("pi_ref_skip", "ref_q0" in sd))
+        ref_skip = (
+            (15, default_joint_pos_list(), [action_scale(n) for n in G1_JOINT_NAMES])
+            if use_ref_skip
+            else None
+        )
+        amp_mode = str(a_.get("amp", "none"))
+        amp_dtype = torch.bfloat16 if amp_mode == "bf16" else None
+
+        self.policy = _PartyMimicPolicy(
+            obs_dim=obs_dim,
+            goal_dim=goal_dim,
+            act_dim=NUM_JOINTS,
+            hist=self.hist_len,
+            z_dim=z_dim,
+            enc_hidden=enc_h,
+            dec_hidden=dec_h,
+            ref_skip=ref_skip,
+            ref_enc="mlp",
+            goal_frames=self.goal_frames,
+            amp_dtype=amp_dtype,
+        ).to(device)
+        self.policy.load_state_dict(sd, strict=True)
+        self.policy.eval()
+
+        skip_tag = "refskip" if use_ref_skip else "norefskip"
+        self.policy_type = f"{self._METHOD_PREFIX}/mlp_{skip_tag}"
+        self.uses_residual_action = use_ref_skip
+        self.obs_hist = torch.zeros((self.num_envs, self.hist_len, obs_dim), device=device)
+        self.fresh = torch.ones((self.num_envs,), dtype=torch.bool, device=device)
+
+    def restart(self, record: Mapping[str, torch.Tensor]) -> None:
+        del record
+        self.fresh.fill_(True)
+
+    def restart_rows(self, record: Mapping[str, torch.Tensor], env_ids: torch.Tensor) -> None:
+        del record
+        self.fresh[env_ids] = True
+
+    @torch.inference_mode()
+    def act(self, record: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        _, R, _, w_world, q, qd = self.mdp.codec.unflatten(record["s"])
+        f = record["f"]
+        a_prev = record["a_prev"]
+        Rt = R.transpose(-1, -2)
+        g_b = -R[..., 2, :]
+        w_body = matvec(Rt, w_world)
+        ref_R = self.motion.ref_state(f)[1]
+        rel_rot6 = mat_to_6d(matmul(Rt, ref_R))
+        obs = torch.cat((q - self.default_q, qd, w_body, g_b, a_prev, rel_rot6), dim=-1)
+
+        shifted = torch.cat((self.obs_hist[:, 1:], obs.unsqueeze(1)), dim=1)
+        self.obs_hist.copy_(
+            torch.where(self.fresh[:, None, None], obs.unsqueeze(1).expand_as(self.obs_hist), shifted)
+        )
+        self.fresh.zero_()
+
+        goal = _compute_goal_73d_exact(self.motion, f, self.goal_frames)
+        return self.policy(self.obs_hist, goal).float()
+
+
+class BlinkMimic2Adapter(_BlinkStyleRefSkipAdapter):
+    """Adapter 8: BlinkMimic v2 (99D obs + 730D exact goal + ref_skip + bf16 autocast)."""
+
+    _METHOD_PREFIX = "blinkmimic2"
+
+
+class InstantTrackAdapter(_BlinkStyleRefSkipAdapter):
+    """Adapter 9: InstantTrack (99D obs + 730D exact goal + ref_skip + bf16 autocast)."""
+
+    _METHOD_PREFIX = "instanttrack"
+
+
+class XMimicV4Adapter(PolicyAdapter):
+    """Adapter 10: XMimic v4 (.npz JAX->PyTorch, default & tilt obs, settled_starts, golden check)."""
+
+    def __init__(
+        self,
+        env: SuperMimicManagerBasedRlEnv,
+        ckpt_path: Path,
+        policy_mode: str,
+        device: torch.device,
+    ):
+        super().__init__(env, policy_mode, device)
+        with np.load(ckpt_path, allow_pickle=False) as npz:
+            meta = json.loads(str(npz["meta"])) if "meta" in npz else {}
+            cargs = meta.get("args", {}) or {}
+
+            def _extract_layers(prefix: str) -> list[dict[str, np.ndarray]]:
+                layers: list[dict[str, np.ndarray]] = []
+                i = 0
+                while f"{prefix}.{i}.w" in npz:
+                    pfx = f"{prefix}.{i}."
+                    layer = {
+                        k[len(pfx) :]: np.asarray(npz[k], dtype=np.float32)
+                        for k in npz.files
+                        if k.startswith(pfx)
+                    }
+                    layers.append(layer)
+                    i += 1
+                if not layers:
+                    raise ValueError(f"XMimic v4 checkpoint {ckpt_path} missing '{prefix}.0.w'")
+                return layers
+
+            enc_layers = _extract_layers("enc")
+            dec_layers = _extract_layers("dec")
+            obs_mean = np.asarray(npz["obs_norm.mean"], dtype=np.float32)
+            obs_var = np.asarray(npz["obs_norm.var"], dtype=np.float32)
+            goal_mean = np.asarray(npz["goal_norm.mean"], dtype=np.float32)
+            goal_var = np.asarray(npz["goal_norm.var"], dtype=np.float32)
+
+            test_oh_np = np.asarray(npz["test_oh"], dtype=np.float32) if "test_oh" in npz else None
+            test_g_np = np.asarray(npz["test_g"], dtype=np.float32) if "test_g" in npz else None
+            test_a_np = np.asarray(npz["test_a"], dtype=np.float32) if "test_a" in npz else None
+
+        obs_dim = int(obs_mean.shape[0])
+        goal_dim = int(goal_mean.shape[0])
+        assert obs_dim == 99, f"XMimicV4Adapter expects obs_dim=99, got {obs_dim}"
+        assert goal_dim % 73 == 0, f"XMimicV4Adapter goal_dim={goal_dim} must be divisible by 73"
+        self.goal_frames = int(cargs.get("goal_frames", goal_dim // 73))
+        assert self.goal_frames * 73 == goal_dim, (
+            f"XMimicV4Adapter goal_dim={goal_dim} != 73 * goal_frames ({73 * self.goal_frames})"
+        )
+
+        z_dim = int(enc_layers[-1]["b"].shape[0])
+        dec_in = int(dec_layers[0]["w"].shape[0])
+        assert (dec_in - z_dim) % obs_dim == 0, (
+            f"XMimicV4Adapter dec_in={dec_in}, z_dim={z_dim}, obs_dim={obs_dim} inconsistent"
+        )
+        inferred_hist = (dec_in - z_dim) // obs_dim
+        self.hist_len = int(cargs.get("hist", inferred_hist))
+        assert self.hist_len == inferred_hist, (
+            f"XMimicV4Adapter meta hist={self.hist_len} != weight-inferred hist={inferred_hist}"
+        )
+        act_dim = int(dec_layers[-1]["b"].shape[0])
+        assert act_dim == NUM_JOINTS, f"XMimicV4Adapter expects act_dim={NUM_JOINTS}, got {act_dim}"
+
+        sim2real_flag = bool(cargs.get("sim2real", 0))
+        self.obs_mode = str(cargs.get("obs_mode", "tilt" if sim2real_flag else "default"))
+        if self.obs_mode not in ("default", "tilt"):
+            raise ValueError(f"Unsupported XMimic v4 obs_mode={self.obs_mode!r}")
+        self.settled_starts = bool(cargs.get("settled_starts", 1 if sim2real_flag else 0))
+        pi_act = str(cargs.get("pi_act", "elu"))
+        pi_norm = str(cargs.get("pi_norm", "none"))
+
+        # Clean policy_mode metadata from filename / meta
+        fname = ckpt_path.name.lower()
+        meta_source = str(meta.get("policy_mode", meta.get("policy_source", ""))).lower()
+        if fname.endswith("_online.npz") or meta_source == "online":
+            self.resolved_policy_mode = "online"
+            self.actor_key = "npz_online"
+        elif fname.endswith("_ema.npz") or meta_source == "ema":
+            self.resolved_policy_mode = "ema_only_in_ckpt" if policy_mode == "online" else "ema"
+            self.actor_key = "npz_ema"
+        else:
+            self.resolved_policy_mode = "ema_only_in_ckpt" if policy_mode == "online" else "ema"
+            self.actor_key = "npz_ema"
+
+        self.policy = _XMimicV4Policy(
+            enc_layers=enc_layers,
+            dec_layers=dec_layers,
+            obs_mean=obs_mean,
+            obs_var=obs_var,
+            goal_mean=goal_mean,
+            goal_var=goal_var,
+            pi_act=pi_act,
+            ref_offset=15,
+            default_q=default_joint_pos_list(),
+            alpha=[action_scale(n) for n in G1_JOINT_NAMES],
+        ).to(device)
+        self.policy.eval()
+
+        # Golden-vector self-check at load time (verifies JAX->PyTorch weight transpose, norms, ref_skip)
+        self.golden_max_abs_err: float | None = None
+        self.golden_max_rel_err: float | None = None
+        self.golden_fp32_max_abs_err: float | None = None
+        if test_oh_np is not None and test_g_np is not None and test_a_np is not None:
+            with torch.inference_mode():
+                t_oh = torch.as_tensor(test_oh_np, device=device)
+                t_g = torch.as_tensor(test_g_np, device=device)
+                t_a = torch.as_tensor(test_a_np, device=device)
+                pred_bf16 = self.policy(t_oh, t_g, bf16_mm=True)
+                pred_fp32 = self.policy(t_oh, t_g, bf16_mm=False)
+                if not torch.isfinite(pred_bf16).all():
+                    raise AssertionError(
+                        f"XMimicV4 golden-vector check produced non-finite actions for {ckpt_path}"
+                    )
+                abs_bf16 = float((pred_bf16 - t_a).abs().max().item())
+                abs_fp32 = float((pred_fp32 - t_a).abs().max().item())
+                scale = max(1.0, float(t_a.abs().max().item()))
+                rel_bf16 = abs_bf16 / scale
+                rel_fp32 = abs_fp32 / scale
+                self.golden_max_abs_err = abs_bf16
+                self.golden_max_rel_err = rel_bf16
+                self.golden_fp32_max_abs_err = abs_fp32
+                # Real XMimic v4 checkpoints compute test_a via JAX bf16 matmuls (xmimic/nets.py:90,
+                # MM_OUT=bf16 on CPU), where cross-backend XLA:CPU vs cuBLAS bf16 tie flips on trained
+                # 2048-wide weights yield ~1e-3..3e-3 relative error (official xmimic_to_blink.py checks
+                # rel < 5e-2), while FP32/non-tie golden vectors match to < 1e-4.
+                if min(rel_bf16, rel_fp32) >= 5e-2:
+                    raise AssertionError(
+                        f"XMimicV4 golden-vector parity failed for {ckpt_path}: "
+                        f"bf16 abs={abs_bf16:.3e} (rel={rel_bf16:.3e}), "
+                        f"fp32 abs={abs_fp32:.3e} (rel={rel_fp32:.3e}), scale={scale:.3f}"
+                    )
+
+        settled_tag = "_settled" if self.settled_starts else ""
+        norm_tag = f"_{pi_norm}" if pi_norm != "none" else ""
+        act_tag = f"_{pi_act}" if pi_act != "elu" else ""
+        self.policy_type = f"xmimic_v4/mlp_{self.obs_mode}{settled_tag}{norm_tag}{act_tag}"
+        self.uses_residual_action = True
+        self.obs_hist = torch.zeros((self.num_envs, self.hist_len, obs_dim), device=device)
+        self.fresh = torch.ones((self.num_envs,), dtype=torch.bool, device=device)
+
+    def restart(self, record: Mapping[str, torch.Tensor]) -> None:
+        del record
+        self.fresh.fill_(True)
+
+    def restart_rows(self, record: Mapping[str, torch.Tensor], env_ids: torch.Tensor) -> None:
+        del record
+        self.fresh[env_ids] = True
+
+    @torch.inference_mode()
+    def act(self, record: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        _, R, _, w_world, q, qd = self.mdp.codec.unflatten(record["s"])
+        f = record["f"]
+        if self.settled_starts:
+            a_init = (q - self.default_q) * self.inv_alpha
+            a_prev = torch.where(self.fresh.unsqueeze(-1), a_init, record["a_prev"])
+        else:
+            a_prev = record["a_prev"]
+
+        Rt = R.transpose(-1, -2)
+        g_b = -R[..., 2, :]
+        w_body = matvec(Rt, w_world)
+        ref_R = self.motion.ref_state(f)[1]
+        if self.obs_mode == "tilt":
+            R_t = matmul(_yaw_mat_exact(R).transpose(-1, -2), R)
+            ref_R_t = matmul(_yaw_mat_exact(ref_R).transpose(-1, -2), ref_R)
+            rel_rot6 = mat_to_6d(matmul(R_t.transpose(-1, -2), ref_R_t))
+        else:
+            rel_rot6 = mat_to_6d(matmul(Rt, ref_R))
+        obs = torch.cat((q - self.default_q, qd, w_body, g_b, a_prev, rel_rot6), dim=-1)
+
+        shifted = torch.cat((self.obs_hist[:, 1:], obs.unsqueeze(1)), dim=1)
+        self.obs_hist.copy_(
+            torch.where(self.fresh[:, None, None], obs.unsqueeze(1).expand_as(self.obs_hist), shifted)
+        )
+        self.fresh.zero_()
+
+        goal = _compute_goal_73d_exact(self.motion, f, self.goal_frames)
+        return self.policy(self.obs_hist, goal, bf16_mm=True).float()
 
 
 # ============================================================================
@@ -1837,6 +2871,20 @@ def build_adapter(
             policy_mode,
             device,
             allow_non_deployable=allow_non_deployable,
+        )
+    if method == "blinkmimic2":
+        return BlinkMimic2Adapter(env, ckpt_path, policy_mode, device)
+    if method == "instanttrack":
+        return InstantTrackAdapter(env, ckpt_path, policy_mode, device)
+    if method == "xmimic_v4":
+        return XMimicV4Adapter(env, ckpt_path, policy_mode, device)
+    if method == "nablapo_latest":
+        return NablaPOLatestMethodAdapter(
+            env,
+            ckpt_path,
+            policy_mode,
+            device,
+            residual_action_override=residual_action_override,
         )
     raise ValueError(f"Unknown method: {method!r}")
 
@@ -2272,7 +3320,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Unified strict deterministic MuJoCo-Warp evaluator (7 methods x 4 datasets)."
+        description="Unified strict deterministic MuJoCo-Warp evaluator (10 methods x 4 datasets)."
     )
     ap.add_argument("--method", required=True, choices=METHODS)
     ap.add_argument("--ckpt", required=True, type=Path, help="Checkpoint file (.pt, .pkl, or .npz)")
@@ -2339,7 +3387,7 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     t_total = time.perf_counter()
     ckpt_path = args.ckpt.resolve()
-    if not ckpt_path.is_file():
+    if not (ckpt_path.is_file() or (args.method == "nablapo_latest" and ckpt_path.is_dir())):
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
     temp_files: list[Path] = []
