@@ -1,0 +1,131 @@
+{
+  "n_clips": 30,
+  "n_failed": 20,
+  "success_rate_pct": 33.3333,
+  "strict_success_rate_pct": 33.3333,
+  "alive_frac_pct": 59.5966,
+  "self_contact_rate_pct": 3.6128,
+  "self_contact_pairs_per_step": 0.07171,
+  "clips_with_self_contact_pct": 96.6667,
+  "norm_return": 0.455736,
+  "norm_return_framew": 0.480711,
+  "ret_min": 0.193503,
+  "ret_p1": 0.201891,
+  "ret_p5": 0.225916,
+  "ret_p10": 0.231612,
+  "ret_median": 0.299875,
+  "ret_p90": 0.825608,
+  "worst10_clips": [
+    {
+      "name": "high_climb_76__run_right_45_0.6s_step0.8s",
+      "norm_return": 0.193503,
+      "steps": 163,
+      "clip_len": 635,
+      "failed": true,
+      "mean_mpjpe_mm": 48.865
+    },
+    {
+      "name": "high_climb_76__run_forward_1.2s_step0.8s",
+      "norm_return": 0.222425,
+      "steps": 200,
+      "clip_len": 665,
+      "failed": true,
+      "mean_mpjpe_mm": 51.514
+    },
+    {
+      "name": "high_climb_76__run_right_90_1.0s_step0.8s",
+      "norm_return": 0.230182,
+      "steps": 204,
+      "clip_len": 666,
+      "failed": true,
+      "mean_mpjpe_mm": 56.775
+    },
+    {
+      "name": "high_climb_76__run_left_45_1.5s_step0.8s",
+      "norm_return": 0.23177,
+      "steps": 218,
+      "clip_len": 681,
+      "failed": true,
+      "mean_mpjpe_mm": 54.503
+    },
+    {
+      "name": "low_climb_76__right_45_walk0.6s_step0.7s",
+      "norm_return": 0.239316,
+      "steps": 223,
+      "clip_len": 808,
+      "failed": true,
+      "mean_mpjpe_mm": 39.788
+    },
+    {
+      "name": "high_step__run_left_45_0.6s_step1.0s",
+      "norm_return": 0.248744,
+      "steps": 150,
+      "clip_len": 465,
+      "failed": true,
+      "mean_mpjpe_mm": 42.766
+    },
+    {
+      "name": "low_step__forward_walk0.8s_step0s",
+      "norm_return": 0.261494,
+      "steps": 113,
+      "clip_len": 387,
+      "failed": true,
+      "mean_mpjpe_mm": 42.679
+    },
+    {
+      "name": "low_climb_76__right_90_walk0.9s_step0.7s",
+      "norm_return": 0.263673,
+      "steps": 238,
+      "clip_len": 770,
+      "failed": true,
+      "mean_mpjpe_mm": 40.278
+    },
+    {
+      "name": "low_step__left_45_walk0.5s_step1.0s",
+      "norm_return": 0.278416,
+      "steps": 153,
+      "clip_len": 471,
+      "failed": true,
+      "mean_mpjpe_mm": 47.516
+    },
+    {
+      "name": "high_step__run_left_90_0.6s_step0.5s",
+      "norm_return": 0.28247,
+      "steps": 151,
+      "clip_len": 411,
+      "failed": true,
+      "mean_mpjpe_mm": 47.2
+    }
+  ],
+  "E_g_mpjpe_mm": 698.714,
+  "E_mpjpe_mm": 37.591,
+  "jerr_rad": 0.05768,
+  "jerr_l2_rad": 0.07662,
+  "E_ori_body_rad": 0.10069,
+  "E_ori_body_deg": 5.7692,
+  "E_ori_root_deg": 6.8559,
+  "E_vel_mps": 0.42779,
+  "E_acc_mps2": 6.79042,
+  "action_rate": 0.79838,
+  "joint_limit_viol_rate_pct": 11.8511,
+  "torque_sat_rate_pct": 0.0,
+  "eval_s": 41.018,
+  "peak_vram_gb": 0.79,
+  "policy_type": "gsac/flashsac_sym_h512b2_full6d",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "learner.eval_actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 30,
+  "refill_every": 1,
+  "total_active_steps": 10961,
+  "vector_steps": 1213,
+  "method": "gsac",
+  "dataset": "php5",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/gsac_s2/ckpt/wall_60m.pt",
+  "total_s": 53.227
+}

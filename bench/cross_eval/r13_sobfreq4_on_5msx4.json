@@ -1,0 +1,57 @@
+{
+  "ckpt": "runs/gsac_r13_ablation_sobfreq4_25k/ckpt/it_025000.pt",
+  "train_dt": 0.005,
+  "train_substeps": 4,
+  "eval_dt": 0.005,
+  "eval_substeps": 4,
+  "iter": 25000,
+  "env_steps": 51232768,
+  "online": {
+    "eval_return": 0.8151,
+    "eval_alive": 0.9025,
+    "eval_failed": 0.2,
+    "eval_ret_alive": 0.9046,
+    "eval_jerr": 0.0655,
+    "eval_falls": {
+      "height": 5,
+      "tilt": 2,
+      "both": 1,
+      "nonfinite": 0
+    },
+    "eval_terms": {
+      "root_pos": 0.8585,
+      "root_ori": 0.9708,
+      "body_pos": 0.9785,
+      "body_ori": 0.9103,
+      "body_lin_vel": 0.887,
+      "body_ang_vel": 0.9035,
+      "action_rate": -0.6506,
+      "joint_limit": -0.0029
+    },
+    "eval_s": 11.94
+  },
+  "ema": {
+    "eval_return": 0.8178,
+    "eval_alive": 0.9022,
+    "eval_failed": 0.2,
+    "eval_ret_alive": 0.9079,
+    "eval_jerr": 0.0646,
+    "eval_falls": {
+      "height": 5,
+      "tilt": 3,
+      "both": 0,
+      "nonfinite": 0
+    },
+    "eval_terms": {
+      "root_pos": 0.8762,
+      "root_ori": 0.9725,
+      "body_pos": 0.9792,
+      "body_ori": 0.9132,
+      "body_lin_vel": 0.888,
+      "body_ang_vel": 0.9052,
+      "action_rate": -0.6455,
+      "joint_limit": -0.0029
+    },
+    "eval_s": 11.83
+  }
+}

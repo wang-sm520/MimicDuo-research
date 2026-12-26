@@ -1,0 +1,131 @@
+{
+  "n_clips": 2048,
+  "n_failed": 57,
+  "success_rate_pct": 97.2168,
+  "strict_success_rate_pct": 96.9238,
+  "alive_frac_pct": 98.4531,
+  "self_contact_rate_pct": 14.1343,
+  "self_contact_pairs_per_step": 0.39281,
+  "clips_with_self_contact_pct": 59.7168,
+  "norm_return": 0.894092,
+  "norm_return_framew": 0.895359,
+  "ret_min": 0.024455,
+  "ret_p1": 0.283605,
+  "ret_p5": 0.70718,
+  "ret_p10": 0.798816,
+  "ret_median": 0.923689,
+  "ret_p90": 0.984685,
+  "worst10_clips": [
+    {
+      "name": "mayahi_001__A494_M",
+      "norm_return": 0.024455,
+      "steps": 27,
+      "clip_len": 500,
+      "failed": true,
+      "mean_mpjpe_mm": 83.213
+    },
+    {
+      "name": "warm_up_legs_R_001__A360_M",
+      "norm_return": 0.08453,
+      "steps": 143,
+      "clip_len": 1078,
+      "failed": true,
+      "mean_mpjpe_mm": 83.939
+    },
+    {
+      "name": "mohak_backward_loop_001__A029_M",
+      "norm_return": 0.118227,
+      "steps": 130,
+      "clip_len": 674,
+      "failed": true,
+      "mean_mpjpe_mm": 98.106
+    },
+    {
+      "name": "kneeling_stop_001__A036_M",
+      "norm_return": 0.135522,
+      "steps": 74,
+      "clip_len": 202,
+      "failed": true,
+      "mean_mpjpe_mm": 209.845
+    },
+    {
+      "name": "on_all_fours_forward_loop_R_003__A202",
+      "norm_return": 0.148475,
+      "steps": 130,
+      "clip_len": 389,
+      "failed": true,
+      "mean_mpjpe_mm": 165.653
+    },
+    {
+      "name": "on_all_fours_turn_270_R_004__A199",
+      "norm_return": 0.176641,
+      "steps": 76,
+      "clip_len": 243,
+      "failed": true,
+      "mean_mpjpe_mm": 87.285
+    },
+    {
+      "name": "mohak_stop_003__A034",
+      "norm_return": 0.176957,
+      "steps": 92,
+      "clip_len": 276,
+      "failed": true,
+      "mean_mpjpe_mm": 100.482
+    },
+    {
+      "name": "high_jump_R_003__A345",
+      "norm_return": 0.205041,
+      "steps": 67,
+      "clip_len": 280,
+      "failed": true,
+      "mean_mpjpe_mm": 45.023
+    },
+    {
+      "name": "kneeling_stop_003__A036_M",
+      "norm_return": 0.220019,
+      "steps": 67,
+      "clip_len": 124,
+      "failed": true,
+      "mean_mpjpe_mm": 182.845
+    },
+    {
+      "name": "reach_jump_R_002__A416_M",
+      "norm_return": 0.224463,
+      "steps": 50,
+      "clip_len": 158,
+      "failed": true,
+      "mean_mpjpe_mm": 74.979
+    }
+  ],
+  "E_g_mpjpe_mm": 321.209,
+  "E_mpjpe_mm": 24.774,
+  "jerr_rad": 0.0613,
+  "jerr_l2_rad": 0.08028,
+  "E_ori_body_rad": 0.0946,
+  "E_ori_body_deg": 5.42,
+  "E_ori_root_deg": 4.7569,
+  "E_vel_mps": 0.15467,
+  "E_acc_mps2": 2.24539,
+  "action_rate": 0.55699,
+  "joint_limit_viol_rate_pct": 8.3112,
+  "torque_sat_rate_pct": 0.0029,
+  "eval_s": 182.411,
+  "peak_vram_gb": 39.375,
+  "policy_type": "gsac/flashsac_sym_h768b2_full6d",
+  "policy_mode": "online",
+  "resolved_policy_mode": "online",
+  "actor_key": "learner.actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 2048,
+  "refill_every": 10,
+  "total_active_steps": 734837,
+  "vector_steps": 5970,
+  "method": "gsac",
+  "dataset": "/home/user/ws/Uni-SuperMimic/data/library/bones_seed_compact.pt",
+  "subset": 2048,
+  "ckpt": "/home/user/ws/GSAC/runs_boneseed_tune_r2_eval/gsac_T3_rf_a768_prog/wall_12m.pt",
+  "total_s": 186.898
+}

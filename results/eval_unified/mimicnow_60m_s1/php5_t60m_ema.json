@@ -1,0 +1,131 @@
+{
+  "n_clips": 30,
+  "n_failed": 20,
+  "success_rate_pct": 33.3333,
+  "strict_success_rate_pct": 33.3333,
+  "alive_frac_pct": 60.0207,
+  "self_contact_rate_pct": 0.0362,
+  "self_contact_pairs_per_step": 0.00036,
+  "clips_with_self_contact_pct": 6.6667,
+  "norm_return": 0.499642,
+  "norm_return_framew": 0.523415,
+  "ret_min": 0.234085,
+  "ret_p1": 0.240108,
+  "ret_p5": 0.256573,
+  "ret_p10": 0.27002,
+  "ret_median": 0.331981,
+  "ret_p90": 0.892513,
+  "worst10_clips": [
+    {
+      "name": "high_climb_76__run_right_45_0.6s_step0.8s",
+      "norm_return": 0.234085,
+      "steps": 174,
+      "clip_len": 635,
+      "failed": true,
+      "mean_mpjpe_mm": 36.467
+    },
+    {
+      "name": "low_climb_76__right_45_walk0.6s_step0.7s",
+      "norm_return": 0.254856,
+      "steps": 224,
+      "clip_len": 808,
+      "failed": true,
+      "mean_mpjpe_mm": 28.293
+    },
+    {
+      "name": "high_climb_76__run_forward_1.2s_step0.8s",
+      "norm_return": 0.258673,
+      "steps": 203,
+      "clip_len": 665,
+      "failed": true,
+      "mean_mpjpe_mm": 37.601
+    },
+    {
+      "name": "high_climb_76__run_right_90_1.0s_step0.8s",
+      "norm_return": 0.271281,
+      "steps": 208,
+      "clip_len": 666,
+      "failed": true,
+      "mean_mpjpe_mm": 35.827
+    },
+    {
+      "name": "high_climb_76__run_left_45_1.5s_step0.8s",
+      "norm_return": 0.275905,
+      "steps": 223,
+      "clip_len": 681,
+      "failed": true,
+      "mean_mpjpe_mm": 33.749
+    },
+    {
+      "name": "low_step__forward_walk0.8s_step0s",
+      "norm_return": 0.282063,
+      "steps": 118,
+      "clip_len": 387,
+      "failed": true,
+      "mean_mpjpe_mm": 31.885
+    },
+    {
+      "name": "low_climb_76__right_90_walk0.9s_step0.7s",
+      "norm_return": 0.287711,
+      "steps": 239,
+      "clip_len": 770,
+      "failed": true,
+      "mean_mpjpe_mm": 29.275
+    },
+    {
+      "name": "low_climb_76__forward_walk1.2s_step0.7s",
+      "norm_return": 0.296183,
+      "steps": 253,
+      "clip_len": 801,
+      "failed": true,
+      "mean_mpjpe_mm": 27.176
+    },
+    {
+      "name": "high_step__run_left_45_0.6s_step1.0s",
+      "norm_return": 0.296953,
+      "steps": 159,
+      "clip_len": 465,
+      "failed": true,
+      "mean_mpjpe_mm": 37.325
+    },
+    {
+      "name": "low_climb_76__left_45_walk1.5s_step0.7s",
+      "norm_return": 0.306445,
+      "steps": 269,
+      "clip_len": 814,
+      "failed": true,
+      "mean_mpjpe_mm": 27.851
+    }
+  ],
+  "E_g_mpjpe_mm": 199.716,
+  "E_mpjpe_mm": 29.473,
+  "jerr_rad": 0.06773,
+  "jerr_l2_rad": 0.08634,
+  "E_ori_body_rad": 0.09434,
+  "E_ori_body_deg": 5.4051,
+  "E_ori_root_deg": 3.1455,
+  "E_vel_mps": 0.31952,
+  "E_acc_mps2": 6.44586,
+  "action_rate": 0.87516,
+  "joint_limit_viol_rate_pct": 13.9958,
+  "torque_sat_rate_pct": 0.1596,
+  "eval_s": 38.817,
+  "peak_vram_gb": 0.816,
+  "policy_type": "mimicnow/sym_mlp_reference_pd",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema half-life 150",
+  "actor_key": "pi",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 30,
+  "refill_every": 1,
+  "total_active_steps": 11039,
+  "vector_steps": 1213,
+  "method": "mimicnow",
+  "dataset": "php5",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/mimicnow_60m_s1/final.pt",
+  "total_s": 52.516
+}

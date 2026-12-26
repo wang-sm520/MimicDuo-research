@@ -1,0 +1,131 @@
+{
+  "n_clips": 40,
+  "n_failed": 21,
+  "success_rate_pct": 47.5,
+  "strict_success_rate_pct": 47.5,
+  "alive_frac_pct": 70.5761,
+  "self_contact_rate_pct": 22.5376,
+  "self_contact_pairs_per_step": 0.69336,
+  "clips_with_self_contact_pct": 100.0,
+  "norm_return": 0.556427,
+  "norm_return_framew": 0.576976,
+  "ret_min": 0.022242,
+  "ret_p1": 0.029374,
+  "ret_p5": 0.050976,
+  "ret_p10": 0.074034,
+  "ret_median": 0.688657,
+  "ret_p90": 0.85155,
+  "worst10_clips": [
+    {
+      "name": "fightAndSports1_subject1",
+      "norm_return": 0.022242,
+      "steps": 359,
+      "clip_len": 12257,
+      "failed": true,
+      "mean_mpjpe_mm": 81.031
+    },
+    {
+      "name": "fallAndGetUp1_subject1",
+      "norm_return": 0.040529,
+      "steps": 498,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 86.733
+    },
+    {
+      "name": "fallAndGetUp1_subject4",
+      "norm_return": 0.051526,
+      "steps": 504,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 38.897
+    },
+    {
+      "name": "fallAndGetUp1_subject5",
+      "norm_return": 0.062559,
+      "steps": 668,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 51.816
+    },
+    {
+      "name": "fallAndGetUp2_subject2",
+      "norm_return": 0.075309,
+      "steps": 755,
+      "clip_len": 8196,
+      "failed": true,
+      "mean_mpjpe_mm": 59.266
+    },
+    {
+      "name": "fallAndGetUp2_subject3",
+      "norm_return": 0.075685,
+      "steps": 785,
+      "clip_len": 8196,
+      "failed": true,
+      "mean_mpjpe_mm": 58.21
+    },
+    {
+      "name": "jumps1_subject1",
+      "norm_return": 0.100219,
+      "steps": 1701,
+      "clip_len": 12222,
+      "failed": true,
+      "mean_mpjpe_mm": 62.795
+    },
+    {
+      "name": "fightAndSports1_subject4",
+      "norm_return": 0.107156,
+      "steps": 1484,
+      "clip_len": 12257,
+      "failed": true,
+      "mean_mpjpe_mm": 28.013
+    },
+    {
+      "name": "fallAndGetUp3_subject1",
+      "norm_return": 0.118751,
+      "steps": 718,
+      "clip_len": 5109,
+      "failed": true,
+      "mean_mpjpe_mm": 43.506
+    },
+    {
+      "name": "jumps1_subject5",
+      "norm_return": 0.195174,
+      "steps": 3318,
+      "clip_len": 12222,
+      "failed": true,
+      "mean_mpjpe_mm": 54.879
+    }
+  ],
+  "E_g_mpjpe_mm": 2084.338,
+  "E_mpjpe_mm": 31.114,
+  "jerr_rad": 0.0532,
+  "jerr_l2_rad": 0.07001,
+  "E_ori_body_rad": 0.09051,
+  "E_ori_body_deg": 5.1857,
+  "E_ori_root_deg": 5.8229,
+  "E_vel_mps": 0.29654,
+  "E_acc_mps2": 4.44228,
+  "action_rate": 0.78073,
+  "joint_limit_viol_rate_pct": 10.1712,
+  "torque_sat_rate_pct": 0.0014,
+  "eval_s": 294.432,
+  "peak_vram_gb": 1.908,
+  "policy_type": "gsac/flashsac_sym_h512b2_full6d",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "learner.eval_actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 40,
+  "refill_every": 1,
+  "total_active_steps": 311311,
+  "vector_steps": 13655,
+  "method": "gsac",
+  "dataset": "lafan1",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/gsac_s2/ckpt/wall_60m.pt",
+  "total_s": 310.714
+}

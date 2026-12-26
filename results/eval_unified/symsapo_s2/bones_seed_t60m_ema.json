@@ -1,0 +1,131 @@
+{
+  "n_clips": 129487,
+  "n_failed": 224,
+  "success_rate_pct": 99.827,
+  "strict_success_rate_pct": 99.7436,
+  "alive_frac_pct": 99.8996,
+  "self_contact_rate_pct": 22.7128,
+  "self_contact_pairs_per_step": 0.6659,
+  "clips_with_self_contact_pct": 71.3168,
+  "norm_return": 0.962037,
+  "norm_return_framew": 0.964739,
+  "ret_min": 0.007477,
+  "ret_p1": 0.787456,
+  "ret_p5": 0.884359,
+  "ret_p10": 0.915328,
+  "ret_median": 0.97727,
+  "ret_p90": 0.994173,
+  "worst10_clips": [
+    {
+      "name": "kneeling_stop_001__A026",
+      "norm_return": 0.007477,
+      "steps": 9,
+      "clip_len": 540,
+      "failed": true,
+      "mean_mpjpe_mm": 172.141
+    },
+    {
+      "name": "kneeling_stop_001__A026_M",
+      "norm_return": 0.007501,
+      "steps": 9,
+      "clip_len": 539,
+      "failed": true,
+      "mean_mpjpe_mm": 171.872
+    },
+    {
+      "name": "kneeling_stop_002__A032",
+      "norm_return": 0.012767,
+      "steps": 8,
+      "clip_len": 289,
+      "failed": true,
+      "mean_mpjpe_mm": 165.519
+    },
+    {
+      "name": "kneeling_stop_002__A032_M",
+      "norm_return": 0.012813,
+      "steps": 8,
+      "clip_len": 289,
+      "failed": true,
+      "mean_mpjpe_mm": 165.08
+    },
+    {
+      "name": "kneeling_stop_002__A026",
+      "norm_return": 0.019959,
+      "steps": 9,
+      "clip_len": 198,
+      "failed": true,
+      "mean_mpjpe_mm": 167.882
+    },
+    {
+      "name": "kneeling_stop_002__A035_M",
+      "norm_return": 0.020137,
+      "steps": 9,
+      "clip_len": 159,
+      "failed": true,
+      "mean_mpjpe_mm": 167.975
+    },
+    {
+      "name": "kneeling_stop_002__A035",
+      "norm_return": 0.0202,
+      "steps": 9,
+      "clip_len": 159,
+      "failed": true,
+      "mean_mpjpe_mm": 167.819
+    },
+    {
+      "name": "kneeling_stop_002__A026_M",
+      "norm_return": 0.023029,
+      "steps": 10,
+      "clip_len": 198,
+      "failed": true,
+      "mean_mpjpe_mm": 177.391
+    },
+    {
+      "name": "mayahi_001__A493_M",
+      "norm_return": 0.037382,
+      "steps": 74,
+      "clip_len": 549,
+      "failed": true,
+      "mean_mpjpe_mm": 127.673
+    },
+    {
+      "name": "kneeling_loop_002__A038",
+      "norm_return": 0.090424,
+      "steps": 116,
+      "clip_len": 756,
+      "failed": true,
+      "mean_mpjpe_mm": 140.589
+    }
+  ],
+  "E_g_mpjpe_mm": 58.425,
+  "E_mpjpe_mm": 15.855,
+  "jerr_rad": 0.033,
+  "jerr_l2_rad": 0.04367,
+  "E_ori_body_rad": 0.04949,
+  "E_ori_body_deg": 2.8354,
+  "E_ori_root_deg": 2.9233,
+  "E_vel_mps": 0.08419,
+  "E_acc_mps2": 1.58005,
+  "action_rate": 0.43254,
+  "joint_limit_viol_rate_pct": 6.6161,
+  "torque_sat_rate_pct": 0.0008,
+  "eval_s": 579.207,
+  "peak_vram_gb": 12.975,
+  "policy_type": "symsapo/flashsac_sym_h512b2_full6d",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "eval_actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 16384,
+  "refill_every": 10,
+  "total_active_steps": 47167073,
+  "vector_steps": 8980,
+  "method": "symsapo",
+  "dataset": "/dev/shm/yufei_bones_seed_compact.pt",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/symsapo_s2/ckpt/final.pt",
+  "total_s": 597.145
+}

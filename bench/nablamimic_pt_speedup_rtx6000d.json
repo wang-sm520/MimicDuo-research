@@ -1,0 +1,657 @@
+{
+  "meta": {
+    "gpu_name": "NVIDIA RTX 6000D",
+    "sm_count": 156,
+    "vram_gb": 83.05,
+    "torch_version": "2.14.1+cu130",
+    "cuda_version": "13.0",
+    "num_envs": 4096,
+    "horizon": 64,
+    "replay_steps": 400,
+    "n_clips": 40,
+    "n_frames": 441120,
+    "eager_warmup": 2,
+    "eager_iters": 4,
+    "graph_warmup": 16,
+    "graph_iters": 20,
+    "timestamp": "2026-12-25 05:07:22"
+  },
+  "configs": {
+    "5ms4": {
+      "label": "5ms x 4 substeps",
+      "dt": 0.005,
+      "n_substeps": 4,
+      "roofline": {
+        "phys_step_kin_fwd_64_ms": 81.68,
+        "phys_step_kin_bwd_64_ms": 36.67,
+        "phys_step_kin_total_64_ms": 118.35,
+        "nn_exact_tflops_per_iter": 16.32,
+        "nn_165tflops_ideal_ms": 98.92,
+        "nn_153tflops_sustained_ms": 106.68,
+        "sequential_ideal_floor_ms": 217.27
+      },
+      "stages": [
+        {
+          "stage_id": "S1_eager_pt_fp32",
+          "group": "1",
+          "label": "eager + pytorch_task + fp32",
+          "mode": "eager",
+          "task_backend": "pytorch",
+          "precision": "fp32",
+          "unique_hoist": false,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 768.003,
+          "env_steps_per_s": 341331.8,
+          "peak_vram_gb": 15.139,
+          "delta_vram_gb": 14.489,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 9.302,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 121.761,
+            "rollout_fwd_nn": 71.825,
+            "rollout_bwd": 225.143,
+            "pods": 145.116,
+            "critic": 60.917,
+            "total_iter": 765.436
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.60828,
+            "critic_loss": 0.22752,
+            "rew_mean": 0.36016
+          },
+          "speedup_vs_s1": 1.0,
+          "speedup_vs_legacy_graph_multi": 0.41
+        },
+        {
+          "stage_id": "S2_eager_cuda_fp32",
+          "group": "2",
+          "label": "eager + cuda_task + fp32",
+          "mode": "eager",
+          "task_backend": "cuda",
+          "precision": "fp32",
+          "unique_hoist": false,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 599.424,
+          "env_steps_per_s": 437326.8,
+          "peak_vram_gb": 15.259,
+          "delta_vram_gb": 14.547,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 8.972,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 85.821,
+            "rollout_fwd_nn": 70.665,
+            "rollout_bwd": 110.466,
+            "pods": 141.349,
+            "critic": 60.307,
+            "total_iter": 598.442
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.58773,
+            "critic_loss": 0.2255,
+            "rew_mean": 0.35906
+          },
+          "speedup_vs_s1": 1.281,
+          "speedup_vs_legacy_graph_multi": 0.525
+        },
+        {
+          "stage_id": "S3_eager_bf16_hoist",
+          "group": "3",
+          "label": "+ bf16 + unique_hoist + frozen_dec",
+          "mode": "eager",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 332.201,
+          "env_steps_per_s": 789112.7,
+          "peak_vram_gb": 11.627,
+          "delta_vram_gb": 10.915,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 5.454,
+            "hoist_enc": 27.868,
+            "rollout_fwd_phys": 88.096,
+            "rollout_fwd_nn": 25.634,
+            "rollout_bwd": 72.328,
+            "pods": 53.416,
+            "critic": 35.349,
+            "total_iter": 331.561
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.60711,
+            "critic_loss": 0.22826,
+            "rew_mean": 0.3603
+          },
+          "speedup_vs_s1": 2.312,
+          "speedup_vs_legacy_graph_multi": 0.947
+        },
+        {
+          "stage_id": "S4_compiled_bf16_hoist",
+          "group": "4",
+          "label": "+ torch.compile",
+          "mode": "compiled",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 341.886,
+          "env_steps_per_s": 766759.2,
+          "peak_vram_gb": 11.67,
+          "delta_vram_gb": 10.957,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 5.436,
+            "hoist_enc": 27.735,
+            "rollout_fwd_phys": 88.351,
+            "rollout_fwd_nn": 25.427,
+            "rollout_bwd": 70.849,
+            "pods": 53.141,
+            "critic": 35.38,
+            "total_iter": 330.358
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.61007,
+            "critic_loss": 0.22785,
+            "rew_mean": 0.36132
+          },
+          "speedup_vs_s1": 2.246,
+          "speedup_vs_legacy_graph_multi": 0.921
+        },
+        {
+          "stage_id": "S5a_graph_single_legacy",
+          "group": "5",
+          "label": "+ full CUDA graphs (single stream)",
+          "mode": "graph",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 321.529,
+          "env_steps_per_s": 815303.6,
+          "peak_vram_gb": 11.715,
+          "delta_vram_gb": 11.002,
+          "capture_s": 2.45,
+          "stages_ms": {
+            "collect": 5.133,
+            "hoist_enc": 27.766,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 199.747,
+            "pods": 53.163,
+            "critic": 34.783,
+            "total_iter": 320.6
+          },
+          "solo_ms": {
+            "hoist_enc_solo": 28.163,
+            "collect_1step_solo": 2.061,
+            "rollout_bwd_solo": 199.947,
+            "pods_solo": 53.328,
+            "critic_solo": 34.758
+          },
+          "sanity": {
+            "actor_loss": -3.52636,
+            "critic_loss": 0.20063,
+            "rew_mean": 0.47532
+          },
+          "speedup_vs_s1": 2.389,
+          "speedup_vs_legacy_graph_multi": 0.979
+        },
+        {
+          "stage_id": "S5b_graph_multi_legacy",
+          "group": "5b",
+          "label": "+ concurrent streams (legacy baseline)",
+          "mode": "graph_multistream",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 314.717,
+          "env_steps_per_s": 832952.1,
+          "peak_vram_gb": 11.715,
+          "delta_vram_gb": 11.002,
+          "capture_s": 2.27,
+          "stages_ms": {
+            "collect": 5.302,
+            "hoist_enc": 28.003,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 199.365,
+            "pods": 80.881,
+            "critic": 70.132,
+            "total_iter": 313.564
+          },
+          "solo_ms": {
+            "hoist_enc_solo": 28.201,
+            "collect_1step_solo": 2.036,
+            "rollout_bwd_solo": 199.288,
+            "pods_solo": 53.501,
+            "critic_solo": 34.753
+          },
+          "sanity": {
+            "actor_loss": -3.51656,
+            "critic_loss": 0.19947,
+            "rew_mean": 0.47961
+          },
+          "speedup_vs_s1": 2.44,
+          "speedup_vs_legacy_graph_multi": 1.0
+        },
+        {
+          "stage_id": "S6a_graph_single_v3",
+          "group": "6a",
+          "label": "+ V3 fused CUDA/Triton/FlatAdam (1-stream)",
+          "mode": "graph",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": false,
+          "fast_path": true,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 228.26,
+          "env_steps_per_s": 1148443.1,
+          "peak_vram_gb": 9.847,
+          "delta_vram_gb": 9.134,
+          "capture_s": 48.78,
+          "stages_ms": {
+            "collect": 5.038,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 160.125,
+            "pods": 46.401,
+            "critic": 14.924,
+            "total_iter": 226.81
+          },
+          "solo_ms": {
+            "collect_1step_solo": 2.038,
+            "rollout_bwd_solo": 159.089,
+            "pods_solo": 47.076,
+            "critic_solo": 14.456
+          },
+          "sanity": {
+            "actor_loss": -3.48389,
+            "critic_loss": 0.1968,
+            "rew_mean": 0.4719
+          },
+          "speedup_vs_s1": 3.365,
+          "speedup_vs_legacy_graph_multi": 1.379
+        },
+        {
+          "stage_id": "S6b_graph_multi_v3_overlap",
+          "group": "6",
+          "label": "+ concurrent streams + V3 fused + overlap enc/crit",
+          "mode": "graph_multistream",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": false,
+          "fast_path": true,
+          "overlap_enc": true,
+          "overlap_critic": true,
+          "ms_per_iter": 213.786,
+          "env_steps_per_s": 1226199.6,
+          "peak_vram_gb": 9.832,
+          "delta_vram_gb": 9.119,
+          "capture_s": 1.87,
+          "stages_ms": {
+            "collect": 4.914,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 162.157,
+            "pods": 46.409,
+            "critic": 0.0,
+            "total_iter": 213.487
+          },
+          "solo_ms": {
+            "collect_1step_solo": 1.935,
+            "rollout_bwd_solo": 161.888,
+            "pods_solo": 47.05,
+            "critic_hidden_solo": 14.708
+          },
+          "sanity": {
+            "actor_loss": -3.39851,
+            "critic_loss": 0.19686,
+            "rew_mean": 0.46648
+          },
+          "speedup_vs_s1": 3.592,
+          "speedup_vs_legacy_graph_multi": 1.472
+        }
+      ]
+    },
+    "10ms2": {
+      "label": "10ms x 2 substeps",
+      "dt": 0.01,
+      "n_substeps": 2,
+      "roofline": {
+        "phys_step_kin_fwd_64_ms": 45.01,
+        "phys_step_kin_bwd_64_ms": 20.21,
+        "phys_step_kin_total_64_ms": 65.22,
+        "nn_exact_tflops_per_iter": 16.32,
+        "nn_165tflops_ideal_ms": 98.92,
+        "nn_153tflops_sustained_ms": 106.68,
+        "sequential_ideal_floor_ms": 164.14
+      },
+      "stages": [
+        {
+          "stage_id": "S1_eager_pt_fp32",
+          "group": "1",
+          "label": "eager + pytorch_task + fp32",
+          "mode": "eager",
+          "task_backend": "pytorch",
+          "precision": "fp32",
+          "unique_hoist": false,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 835.98,
+          "env_steps_per_s": 313576.8,
+          "peak_vram_gb": 14.912,
+          "delta_vram_gb": 14.168,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 7.904,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 90.275,
+            "rollout_fwd_nn": 76.914,
+            "rollout_bwd": 308.421,
+            "pods": 147.558,
+            "critic": 60.979,
+            "total_iter": 842.922
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.60048,
+            "critic_loss": 0.2291,
+            "rew_mean": 0.36116
+          },
+          "speedup_vs_s1": 1.0,
+          "speedup_vs_legacy_graph_multi": 0.313
+        },
+        {
+          "stage_id": "S2_eager_cuda_fp32",
+          "group": "2",
+          "label": "eager + cuda_task + fp32",
+          "mode": "eager",
+          "task_backend": "cuda",
+          "precision": "fp32",
+          "unique_hoist": false,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 537.416,
+          "env_steps_per_s": 487786.1,
+          "peak_vram_gb": 15.025,
+          "delta_vram_gb": 14.281,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 7.625,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 48.899,
+            "rollout_fwd_nn": 68.777,
+            "rollout_bwd": 90.449,
+            "pods": 139.905,
+            "critic": 60.281,
+            "total_iter": 536.255
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.60534,
+            "critic_loss": 0.22839,
+            "rew_mean": 0.36099
+          },
+          "speedup_vs_s1": 1.556,
+          "speedup_vs_legacy_graph_multi": 0.487
+        },
+        {
+          "stage_id": "S3_eager_bf16_hoist",
+          "group": "3",
+          "label": "+ bf16 + unique_hoist + frozen_dec",
+          "mode": "eager",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 275.813,
+          "env_steps_per_s": 950442.4,
+          "peak_vram_gb": 11.393,
+          "delta_vram_gb": 10.649,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 3.94,
+            "hoist_enc": 27.853,
+            "rollout_fwd_phys": 50.711,
+            "rollout_fwd_nn": 25.653,
+            "rollout_bwd": 55.153,
+            "pods": 53.481,
+            "critic": 35.298,
+            "total_iter": 275.514
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.62069,
+            "critic_loss": 0.2305,
+            "rew_mean": 0.36259
+          },
+          "speedup_vs_s1": 3.031,
+          "speedup_vs_legacy_graph_multi": 0.95
+        },
+        {
+          "stage_id": "S4_compiled_bf16_hoist",
+          "group": "4",
+          "label": "+ torch.compile",
+          "mode": "compiled",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 274.397,
+          "env_steps_per_s": 955344.8,
+          "peak_vram_gb": 11.371,
+          "delta_vram_gb": 10.627,
+          "capture_s": 0.0,
+          "stages_ms": {
+            "collect": 3.924,
+            "hoist_enc": 27.813,
+            "rollout_fwd_phys": 51.74,
+            "rollout_fwd_nn": 27.122,
+            "rollout_bwd": 55.233,
+            "pods": 53.167,
+            "critic": 35.336,
+            "total_iter": 278.585
+          },
+          "solo_ms": {},
+          "sanity": {
+            "actor_loss": -2.59662,
+            "critic_loss": 0.2255,
+            "rew_mean": 0.36055
+          },
+          "speedup_vs_s1": 3.047,
+          "speedup_vs_legacy_graph_multi": 0.954
+        },
+        {
+          "stage_id": "S5a_graph_single_legacy",
+          "group": "5",
+          "label": "+ full CUDA graphs (single stream)",
+          "mode": "graph",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 268.943,
+          "env_steps_per_s": 974719.7,
+          "peak_vram_gb": 11.48,
+          "delta_vram_gb": 10.736,
+          "capture_s": 2.18,
+          "stages_ms": {
+            "collect": 4.117,
+            "hoist_enc": 27.697,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 148.723,
+            "pods": 53.244,
+            "critic": 34.795,
+            "total_iter": 268.584
+          },
+          "solo_ms": {
+            "hoist_enc_solo": 28.119,
+            "collect_1step_solo": 1.514,
+            "rollout_bwd_solo": 148.748,
+            "pods_solo": 53.406,
+            "critic_solo": 34.776
+          },
+          "sanity": {
+            "actor_loss": -3.46093,
+            "critic_loss": 0.19316,
+            "rew_mean": 0.47382
+          },
+          "speedup_vs_s1": 3.108,
+          "speedup_vs_legacy_graph_multi": 0.974
+        },
+        {
+          "stage_id": "S5b_graph_multi_legacy",
+          "group": "5b",
+          "label": "+ concurrent streams (legacy baseline)",
+          "mode": "graph_multistream",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": true,
+          "fast_path": false,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 261.892,
+          "env_steps_per_s": 1000960.4,
+          "peak_vram_gb": 11.48,
+          "delta_vram_gb": 10.736,
+          "capture_s": 2.12,
+          "stages_ms": {
+            "collect": 3.99,
+            "hoist_enc": 28.009,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 148.687,
+            "pods": 80.96,
+            "critic": 68.848,
+            "total_iter": 261.662
+          },
+          "solo_ms": {
+            "hoist_enc_solo": 28.274,
+            "collect_1step_solo": 1.526,
+            "rollout_bwd_solo": 148.679,
+            "pods_solo": 53.313,
+            "critic_solo": 34.772
+          },
+          "sanity": {
+            "actor_loss": -3.50009,
+            "critic_loss": 0.20064,
+            "rew_mean": 0.47179
+          },
+          "speedup_vs_s1": 3.192,
+          "speedup_vs_legacy_graph_multi": 1.0
+        },
+        {
+          "stage_id": "S6a_graph_single_v3",
+          "group": "6a",
+          "label": "+ V3 fused CUDA/Triton/FlatAdam (1-stream)",
+          "mode": "graph",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": false,
+          "fast_path": true,
+          "overlap_enc": false,
+          "overlap_critic": false,
+          "ms_per_iter": 175.075,
+          "env_steps_per_s": 1497322.8,
+          "peak_vram_gb": 9.557,
+          "delta_vram_gb": 8.813,
+          "capture_s": 1.46,
+          "stages_ms": {
+            "collect": 3.748,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 109.143,
+            "pods": 46.405,
+            "critic": 15.266,
+            "total_iter": 174.57
+          },
+          "solo_ms": {
+            "collect_1step_solo": 1.522,
+            "rollout_bwd_solo": 108.893,
+            "pods_solo": 47.19,
+            "critic_solo": 14.49
+          },
+          "sanity": {
+            "actor_loss": -3.4699,
+            "critic_loss": 0.19658,
+            "rew_mean": 0.47369
+          },
+          "speedup_vs_s1": 4.775,
+          "speedup_vs_legacy_graph_multi": 1.496
+        },
+        {
+          "stage_id": "S6b_graph_multi_v3_overlap",
+          "group": "6",
+          "label": "+ concurrent streams + V3 fused + overlap enc/crit",
+          "mode": "graph_multistream",
+          "task_backend": "cuda",
+          "precision": "bf16",
+          "unique_hoist": false,
+          "fast_path": true,
+          "overlap_enc": true,
+          "overlap_critic": true,
+          "ms_per_iter": 161.97,
+          "env_steps_per_s": 1618471.0,
+          "peak_vram_gb": 9.598,
+          "delta_vram_gb": 8.853,
+          "capture_s": 1.27,
+          "stages_ms": {
+            "collect": 3.636,
+            "hoist_enc": 0.0,
+            "rollout_fwd_phys": 0.0,
+            "rollout_fwd_nn": 0.0,
+            "rollout_bwd": 111.797,
+            "pods": 46.397,
+            "critic": 0.0,
+            "total_iter": 161.836
+          },
+          "solo_ms": {
+            "collect_1step_solo": 1.398,
+            "rollout_bwd_solo": 110.155,
+            "pods_solo": 47.077,
+            "critic_hidden_solo": 14.722
+          },
+          "sanity": {
+            "actor_loss": -3.43295,
+            "critic_loss": 0.1958,
+            "rew_mean": 0.46792
+          },
+          "speedup_vs_s1": 5.161,
+          "speedup_vs_legacy_graph_multi": 1.617
+        }
+      ]
+    }
+  }
+}

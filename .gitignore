@@ -1,0 +1,31 @@
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.o
+*.a
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Large training runs, checkpoints, motion libraries & raw logs
+runs/
+runs_*/
+*.pt
+*.pth
+*.pkl
+*.ckpt
+*.npz
+*.npy
+*.bin.tmp
+*.log
+MUJOCO_LOG.TXT
+
+# External dependencies & temporary reference folders
+third_party/
+tmp_*/
+data/

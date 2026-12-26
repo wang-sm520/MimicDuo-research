@@ -1,0 +1,131 @@
+{
+  "n_clips": 2048,
+  "n_failed": 5,
+  "success_rate_pct": 99.7559,
+  "strict_success_rate_pct": 99.707,
+  "alive_frac_pct": 99.7617,
+  "self_contact_rate_pct": 23.5344,
+  "self_contact_pairs_per_step": 0.68904,
+  "clips_with_self_contact_pct": 71.6797,
+  "norm_return": 0.953327,
+  "norm_return_framew": 0.954244,
+  "ret_min": 0.044993,
+  "ret_p1": 0.772414,
+  "ret_p5": 0.857333,
+  "ret_p10": 0.889646,
+  "ret_median": 0.971468,
+  "ret_p90": 0.992437,
+  "worst10_clips": [
+    {
+      "name": "mayahi_001__A494_M",
+      "norm_return": 0.044993,
+      "steps": 61,
+      "clip_len": 500,
+      "failed": true,
+      "mean_mpjpe_mm": 103.591
+    },
+    {
+      "name": "warm_up_legs_R_001__A360_M",
+      "norm_return": 0.148155,
+      "steps": 188,
+      "clip_len": 1078,
+      "failed": true,
+      "mean_mpjpe_mm": 45.858
+    },
+    {
+      "name": "flip_180_R_005__A416_M",
+      "norm_return": 0.360667,
+      "steps": 143,
+      "clip_len": 310,
+      "failed": true,
+      "mean_mpjpe_mm": 49.688
+    },
+    {
+      "name": "faint_stand_up_lying_side_R_001__A493_M",
+      "norm_return": 0.588322,
+      "steps": 399,
+      "clip_len": 573,
+      "failed": true,
+      "mean_mpjpe_mm": 71.935
+    },
+    {
+      "name": "kneeling_start_001__A040",
+      "norm_return": 0.673024,
+      "steps": 705,
+      "clip_len": 706,
+      "failed": false,
+      "mean_mpjpe_mm": 159.159
+    },
+    {
+      "name": "turn_run_270_R_002__A348_M",
+      "norm_return": 0.678927,
+      "steps": 115,
+      "clip_len": 116,
+      "failed": false,
+      "mean_mpjpe_mm": 39.421
+    },
+    {
+      "name": "run_fall_R_001__A533_M",
+      "norm_return": 0.691824,
+      "steps": 282,
+      "clip_len": 283,
+      "failed": false,
+      "mean_mpjpe_mm": 64.748
+    },
+    {
+      "name": "mohak_backward_start_003__A030",
+      "norm_return": 0.694352,
+      "steps": 312,
+      "clip_len": 313,
+      "failed": false,
+      "mean_mpjpe_mm": 75.055
+    },
+    {
+      "name": "mohak_turn_270_002__A128_M",
+      "norm_return": 0.714069,
+      "steps": 213,
+      "clip_len": 214,
+      "failed": false,
+      "mean_mpjpe_mm": 71.84
+    },
+    {
+      "name": "mohak_turn_360_003__A121_M",
+      "norm_return": 0.725139,
+      "steps": 328,
+      "clip_len": 329,
+      "failed": false,
+      "mean_mpjpe_mm": 63.681
+    }
+  ],
+  "E_g_mpjpe_mm": 88.795,
+  "E_mpjpe_mm": 18.64,
+  "jerr_rad": 0.03777,
+  "jerr_l2_rad": 0.04887,
+  "E_ori_body_rad": 0.05749,
+  "E_ori_body_deg": 3.2939,
+  "E_ori_root_deg": 3.3088,
+  "E_vel_mps": 0.09328,
+  "E_acc_mps2": 1.6812,
+  "action_rate": 0.46949,
+  "joint_limit_viol_rate_pct": 6.0102,
+  "torque_sat_rate_pct": 0.0011,
+  "eval_s": 94.876,
+  "peak_vram_gb": 2.164,
+  "policy_type": "symsapo/flashsac_sym_h512b2_full6d",
+  "policy_mode": "online",
+  "resolved_policy_mode": "online",
+  "actor_key": "actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 2048,
+  "refill_every": 10,
+  "total_active_steps": 744604,
+  "vector_steps": 5970,
+  "method": "symsapo",
+  "dataset": "bones_seed",
+  "subset": 2048,
+  "ckpt": "/tmp/tune_r1_sync/sapo_T1_h512_w2048_H24/wall_20m.pt",
+  "total_s": 98.908
+}

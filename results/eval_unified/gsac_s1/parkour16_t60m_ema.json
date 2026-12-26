@@ -1,0 +1,131 @@
+{
+  "n_clips": 296,
+  "n_failed": 185,
+  "success_rate_pct": 37.5,
+  "strict_success_rate_pct": 37.5,
+  "alive_frac_pct": 50.5082,
+  "self_contact_rate_pct": 2.6057,
+  "self_contact_pairs_per_step": 0.05629,
+  "clips_with_self_contact_pct": 85.8108,
+  "norm_return": 0.4521,
+  "norm_return_framew": 0.410215,
+  "ret_min": 0.086597,
+  "ret_p1": 0.109972,
+  "ret_p5": 0.122408,
+  "ret_p10": 0.140049,
+  "ret_median": 0.320653,
+  "ret_p90": 0.849461,
+  "worst10_clips": [
+    {
+      "name": "course__397_highroll134-lowclimb94-highstep",
+      "norm_return": 0.086597,
+      "steps": 166,
+      "clip_len": 1450,
+      "failed": true,
+      "mean_mpjpe_mm": 56.094
+    },
+    {
+      "name": "course__557_highclimb94-highroll134-lowroll78",
+      "norm_return": 0.086979,
+      "steps": 195,
+      "clip_len": 1664,
+      "failed": true,
+      "mean_mpjpe_mm": 48.617
+    },
+    {
+      "name": "course__208_catvault-lowroll78",
+      "norm_return": 0.109902,
+      "steps": 162,
+      "clip_len": 1050,
+      "failed": true,
+      "mean_mpjpe_mm": 57.134
+    },
+    {
+      "name": "course__017_highstep-highclimb-lowstep",
+      "norm_return": 0.109976,
+      "steps": 153,
+      "clip_len": 1053,
+      "failed": true,
+      "mean_mpjpe_mm": 57.27
+    },
+    {
+      "name": "course__093_highclimb-highstep-lowclimb",
+      "norm_return": 0.112628,
+      "steps": 212,
+      "clip_len": 1450,
+      "failed": true,
+      "mean_mpjpe_mm": 50.392
+    },
+    {
+      "name": "course__103_lowclimb-highclimb-lowclimb",
+      "norm_return": 0.113095,
+      "steps": 222,
+      "clip_len": 1735,
+      "failed": true,
+      "mean_mpjpe_mm": 28.97
+    },
+    {
+      "name": "course__269_lowroll90-highclimb-lowclimb58",
+      "norm_return": 0.113545,
+      "steps": 198,
+      "clip_len": 1576,
+      "failed": true,
+      "mean_mpjpe_mm": 31.499
+    },
+    {
+      "name": "course__591_catvault-lowstep-highroll134",
+      "norm_return": 0.113989,
+      "steps": 157,
+      "clip_len": 1042,
+      "failed": true,
+      "mean_mpjpe_mm": 49.699
+    },
+    {
+      "name": "course__308_highroll134-jump35",
+      "norm_return": 0.115243,
+      "steps": 147,
+      "clip_len": 1002,
+      "failed": true,
+      "mean_mpjpe_mm": 49.56
+    },
+    {
+      "name": "course__419_lowclimb94-highroll134-highroll134",
+      "norm_return": 0.115903,
+      "steps": 214,
+      "clip_len": 1631,
+      "failed": true,
+      "mean_mpjpe_mm": 32.706
+    }
+  ],
+  "E_g_mpjpe_mm": 497.166,
+  "E_mpjpe_mm": 36.535,
+  "jerr_rad": 0.06645,
+  "jerr_l2_rad": 0.08626,
+  "E_ori_body_rad": 0.11086,
+  "E_ori_body_deg": 6.3517,
+  "E_ori_root_deg": 6.57,
+  "E_vel_mps": 0.40947,
+  "E_acc_mps2": 6.76494,
+  "action_rate": 0.82461,
+  "joint_limit_viol_rate_pct": 12.9443,
+  "torque_sat_rate_pct": 0.0012,
+  "eval_s": 139.995,
+  "peak_vram_gb": 0.986,
+  "policy_type": "gsac/flashsac_sym_h512b2_full6d",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "learner.eval_actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 296,
+  "refill_every": 10,
+  "total_active_steps": 113903,
+  "vector_steps": 1330,
+  "method": "gsac",
+  "dataset": "parkour16",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/gsac_s1/ckpt/wall_60m.pt",
+  "total_s": 162.072
+}

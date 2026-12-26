@@ -1,0 +1,131 @@
+{
+  "n_clips": 2048,
+  "n_failed": 9,
+  "success_rate_pct": 99.5605,
+  "strict_success_rate_pct": 99.5605,
+  "alive_frac_pct": 99.622,
+  "self_contact_rate_pct": 22.8421,
+  "self_contact_pairs_per_step": 0.66589,
+  "clips_with_self_contact_pct": 69.9707,
+  "norm_return": 0.950434,
+  "norm_return_framew": 0.950757,
+  "ret_min": 0.035446,
+  "ret_p1": 0.757194,
+  "ret_p5": 0.849711,
+  "ret_p10": 0.890415,
+  "ret_median": 0.967728,
+  "ret_p90": 0.990926,
+  "worst10_clips": [
+    {
+      "name": "mayahi_001__A494_M",
+      "norm_return": 0.035446,
+      "steps": 32,
+      "clip_len": 500,
+      "failed": true,
+      "mean_mpjpe_mm": 102.437
+    },
+    {
+      "name": "warm_up_legs_R_001__A360_M",
+      "norm_return": 0.161375,
+      "steps": 197,
+      "clip_len": 1078,
+      "failed": true,
+      "mean_mpjpe_mm": 43.552
+    },
+    {
+      "name": "mohak_stop_003__A034",
+      "norm_return": 0.193005,
+      "steps": 92,
+      "clip_len": 276,
+      "failed": true,
+      "mean_mpjpe_mm": 100.479
+    },
+    {
+      "name": "idle_one_foot_right_003__A036_M",
+      "norm_return": 0.297785,
+      "steps": 275,
+      "clip_len": 764,
+      "failed": true,
+      "mean_mpjpe_mm": 65.581
+    },
+    {
+      "name": "idle_crawl_stop_001__A232_M",
+      "norm_return": 0.308944,
+      "steps": 155,
+      "clip_len": 396,
+      "failed": true,
+      "mean_mpjpe_mm": 71.922
+    },
+    {
+      "name": "flip_180_R_005__A416_M",
+      "norm_return": 0.347591,
+      "steps": 142,
+      "clip_len": 310,
+      "failed": true,
+      "mean_mpjpe_mm": 55.352
+    },
+    {
+      "name": "faint_stand_up_lying_side_R_001__A494",
+      "norm_return": 0.506274,
+      "steps": 404,
+      "clip_len": 585,
+      "failed": true,
+      "mean_mpjpe_mm": 69.227
+    },
+    {
+      "name": "faint_stand_up_lying_side_R_001__A493_M",
+      "norm_return": 0.611669,
+      "steps": 419,
+      "clip_len": 573,
+      "failed": true,
+      "mean_mpjpe_mm": 69.452
+    },
+    {
+      "name": "inchworm_003__A360_M",
+      "norm_return": 0.644127,
+      "steps": 379,
+      "clip_len": 443,
+      "failed": true,
+      "mean_mpjpe_mm": 93.076
+    },
+    {
+      "name": "turn_run_270_R_002__A348_M",
+      "norm_return": 0.670248,
+      "steps": 115,
+      "clip_len": 116,
+      "failed": false,
+      "mean_mpjpe_mm": 43.266
+    }
+  ],
+  "E_g_mpjpe_mm": 91.183,
+  "E_mpjpe_mm": 19.318,
+  "jerr_rad": 0.03491,
+  "jerr_l2_rad": 0.04735,
+  "E_ori_body_rad": 0.05676,
+  "E_ori_body_deg": 3.2524,
+  "E_ori_root_deg": 3.5517,
+  "E_vel_mps": 0.09509,
+  "E_acc_mps2": 1.70338,
+  "action_rate": 0.46085,
+  "joint_limit_viol_rate_pct": 5.0935,
+  "torque_sat_rate_pct": 0.0015,
+  "eval_s": 94.808,
+  "peak_vram_gb": 2.164,
+  "policy_type": "symsapo/flashsac_sym_h512b2_full6d",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "eval_actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 2048,
+  "refill_every": 10,
+  "total_active_steps": 743562,
+  "vector_steps": 5970,
+  "method": "symsapo",
+  "dataset": "bones_seed",
+  "subset": 2048,
+  "ckpt": "/tmp/tune_r1_sync/sapo_T3_h512_w4096_H16/wall_10m.pt",
+  "total_s": 98.851
+}

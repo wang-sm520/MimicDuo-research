@@ -1,0 +1,131 @@
+{
+  "n_clips": 40,
+  "n_failed": 17,
+  "success_rate_pct": 57.5,
+  "strict_success_rate_pct": 52.5,
+  "alive_frac_pct": 75.5448,
+  "self_contact_rate_pct": 16.3372,
+  "self_contact_pairs_per_step": 0.45749,
+  "clips_with_self_contact_pct": 100.0,
+  "norm_return": 0.601633,
+  "norm_return_framew": 0.624949,
+  "ret_min": 0.016221,
+  "ret_p1": 0.025255,
+  "ret_p5": 0.045015,
+  "ret_p10": 0.050798,
+  "ret_median": 0.765839,
+  "ret_p90": 0.872014,
+  "worst10_clips": [
+    {
+      "name": "jumps1_subject5",
+      "norm_return": 0.016221,
+      "steps": 234,
+      "clip_len": 12222,
+      "failed": true,
+      "mean_mpjpe_mm": 38.842
+    },
+    {
+      "name": "fallAndGetUp1_subject1",
+      "norm_return": 0.039384,
+      "steps": 496,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 88.927
+    },
+    {
+      "name": "fallAndGetUp1_subject5",
+      "norm_return": 0.045311,
+      "steps": 439,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 37.737
+    },
+    {
+      "name": "fallAndGetUp1_subject4",
+      "norm_return": 0.047156,
+      "steps": 494,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 39.663
+    },
+    {
+      "name": "sprint1_subject4",
+      "norm_return": 0.051203,
+      "steps": 772,
+      "clip_len": 13656,
+      "failed": true,
+      "mean_mpjpe_mm": 21.074
+    },
+    {
+      "name": "fallAndGetUp2_subject3",
+      "norm_return": 0.065313,
+      "steps": 760,
+      "clip_len": 8196,
+      "failed": true,
+      "mean_mpjpe_mm": 83.021
+    },
+    {
+      "name": "fallAndGetUp2_subject2",
+      "norm_return": 0.066144,
+      "steps": 769,
+      "clip_len": 8196,
+      "failed": true,
+      "mean_mpjpe_mm": 82.148
+    },
+    {
+      "name": "fallAndGetUp3_subject1",
+      "norm_return": 0.085979,
+      "steps": 505,
+      "clip_len": 5109,
+      "failed": true,
+      "mean_mpjpe_mm": 36.643
+    },
+    {
+      "name": "jumps1_subject1",
+      "norm_return": 0.161382,
+      "steps": 2571,
+      "clip_len": 12222,
+      "failed": true,
+      "mean_mpjpe_mm": 42.066
+    },
+    {
+      "name": "dance2_subject4",
+      "norm_return": 0.207397,
+      "steps": 2975,
+      "clip_len": 11284,
+      "failed": true,
+      "mean_mpjpe_mm": 32.919
+    }
+  ],
+  "E_g_mpjpe_mm": 1171.761,
+  "E_mpjpe_mm": 27.998,
+  "jerr_rad": 0.06092,
+  "jerr_l2_rad": 0.07738,
+  "E_ori_body_rad": 0.10011,
+  "E_ori_body_deg": 5.7356,
+  "E_ori_root_deg": 5.9869,
+  "E_vel_mps": 0.24344,
+  "E_acc_mps2": 4.16062,
+  "action_rate": 0.89998,
+  "joint_limit_viol_rate_pct": 7.8112,
+  "torque_sat_rate_pct": 0.0453,
+  "eval_s": 285.886,
+  "peak_vram_gb": 1.908,
+  "policy_type": "nablamimic_g1cuda/enc_dec",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "actor_ema",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 40,
+  "refill_every": 1,
+  "total_active_steps": 333228,
+  "vector_steps": 13655,
+  "method": "nablamimic_g1cuda",
+  "dataset": "lafan1",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/nablamimic_g1cuda_s2/ckpt/wall_60m.pt",
+  "total_s": 300.306
+}

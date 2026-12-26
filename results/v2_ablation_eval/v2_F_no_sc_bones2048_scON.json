@@ -1,0 +1,131 @@
+{
+  "n_clips": 2048,
+  "n_failed": 11,
+  "success_rate_pct": 99.4629,
+  "strict_success_rate_pct": 99.4629,
+  "alive_frac_pct": 99.7693,
+  "self_contact_rate_pct": 17.1379,
+  "self_contact_pairs_per_step": 0.22462,
+  "clips_with_self_contact_pct": 72.3145,
+  "norm_return": 0.951099,
+  "norm_return_framew": 0.952373,
+  "ret_min": 0.114272,
+  "ret_p1": 0.751229,
+  "ret_p5": 0.857612,
+  "ret_p10": 0.894582,
+  "ret_median": 0.967822,
+  "ret_p90": 0.991745,
+  "worst10_clips": [
+    {
+      "name": "jog_ff_loop_315_003__A052_M",
+      "norm_return": 0.114272,
+      "steps": 42,
+      "clip_len": 203,
+      "failed": true,
+      "mean_mpjpe_mm": 127.18
+    },
+    {
+      "name": "medium_light_two_hands_right_side_low_to_right_side_low_R_001__A527",
+      "norm_return": 0.315746,
+      "steps": 148,
+      "clip_len": 375,
+      "failed": true,
+      "mean_mpjpe_mm": 67.238
+    },
+    {
+      "name": "turn_start_walk_0045_002__A021_M",
+      "norm_return": 0.358388,
+      "steps": 86,
+      "clip_len": 190,
+      "failed": true,
+      "mean_mpjpe_mm": 57.692
+    },
+    {
+      "name": "medium_heavy_two_hands_pick_up_right_side_low_R_001__A505_M",
+      "norm_return": 0.366561,
+      "steps": 148,
+      "clip_len": 312,
+      "failed": true,
+      "mean_mpjpe_mm": 80.479
+    },
+    {
+      "name": "painful_stand_on_jog_ff_270_R_001__A460_M",
+      "norm_return": 0.375766,
+      "steps": 263,
+      "clip_len": 603,
+      "failed": true,
+      "mean_mpjpe_mm": 40.872
+    },
+    {
+      "name": "flip_180_R_005__A416_M",
+      "norm_return": 0.386846,
+      "steps": 145,
+      "clip_len": 310,
+      "failed": true,
+      "mean_mpjpe_mm": 42.312
+    },
+    {
+      "name": "faint_stand_up_lying_side_R_001__A494",
+      "norm_return": 0.508753,
+      "steps": 371,
+      "clip_len": 585,
+      "failed": true,
+      "mean_mpjpe_mm": 62.569
+    },
+    {
+      "name": "dance_retro_jackson_jump_on_R_002__A309_M",
+      "norm_return": 0.527125,
+      "steps": 73,
+      "clip_len": 91,
+      "failed": true,
+      "mean_mpjpe_mm": 95.912
+    },
+    {
+      "name": "faint_stand_up_lying_side_R_001__A493_M",
+      "norm_return": 0.597774,
+      "steps": 408,
+      "clip_len": 573,
+      "failed": true,
+      "mean_mpjpe_mm": 72.926
+    },
+    {
+      "name": "mohak_backward_start_003__A030",
+      "norm_return": 0.644752,
+      "steps": 312,
+      "clip_len": 313,
+      "failed": false,
+      "mean_mpjpe_mm": 82.408
+    }
+  ],
+  "E_g_mpjpe_mm": 92.379,
+  "E_mpjpe_mm": 18.733,
+  "jerr_rad": 0.0353,
+  "jerr_l2_rad": 0.0472,
+  "E_ori_body_rad": 0.05872,
+  "E_ori_body_deg": 3.3646,
+  "E_ori_root_deg": 3.2551,
+  "E_vel_mps": 0.09391,
+  "E_acc_mps2": 1.69713,
+  "action_rate": 0.48249,
+  "joint_limit_viol_rate_pct": 8.216,
+  "torque_sat_rate_pct": 0.0011,
+  "eval_s": 210.744,
+  "peak_vram_gb": 5.235,
+  "policy_type": "symsapo/flashsac_sym_h512b2_full6d",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "eval_actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": true,
+  "self_contact_probe_enabled": true,
+  "num_envs": 2048,
+  "refill_every": 10,
+  "total_active_steps": 744661,
+  "vector_steps": 5970,
+  "method": "symsapo",
+  "dataset": "/dev/shm/yufei_bones_seed_compact.pt",
+  "subset": 2048,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_v2_ablation/v2_F_no_sc/ckpt/wall_15m.pt",
+  "total_s": 238.47
+}

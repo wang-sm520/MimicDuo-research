@@ -1,0 +1,131 @@
+{
+  "n_clips": 40,
+  "n_failed": 20,
+  "success_rate_pct": 50.0,
+  "strict_success_rate_pct": 47.5,
+  "alive_frac_pct": 76.7406,
+  "self_contact_rate_pct": 17.549,
+  "self_contact_pairs_per_step": 0.48674,
+  "clips_with_self_contact_pct": 100.0,
+  "norm_return": 0.617292,
+  "norm_return_framew": 0.641568,
+  "ret_min": 0.043501,
+  "ret_p1": 0.044137,
+  "ret_p5": 0.048618,
+  "ret_p10": 0.068557,
+  "ret_median": 0.758649,
+  "ret_p90": 0.893165,
+  "worst10_clips": [
+    {
+      "name": "fallAndGetUp1_subject1",
+      "norm_return": 0.043501,
+      "steps": 475,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 87.285
+    },
+    {
+      "name": "fallAndGetUp1_subject5",
+      "norm_return": 0.045132,
+      "steps": 447,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 51.526
+    },
+    {
+      "name": "fallAndGetUp1_subject4",
+      "norm_return": 0.048802,
+      "steps": 492,
+      "clip_len": 8411,
+      "failed": true,
+      "mean_mpjpe_mm": 34.484
+    },
+    {
+      "name": "fallAndGetUp2_subject3",
+      "norm_return": 0.065384,
+      "steps": 819,
+      "clip_len": 8196,
+      "failed": true,
+      "mean_mpjpe_mm": 99.471
+    },
+    {
+      "name": "fallAndGetUp2_subject2",
+      "norm_return": 0.06891,
+      "steps": 715,
+      "clip_len": 8196,
+      "failed": true,
+      "mean_mpjpe_mm": 47.31
+    },
+    {
+      "name": "fallAndGetUp3_subject1",
+      "norm_return": 0.160284,
+      "steps": 1101,
+      "clip_len": 5109,
+      "failed": true,
+      "mean_mpjpe_mm": 54.122
+    },
+    {
+      "name": "jumps1_subject5",
+      "norm_return": 0.197716,
+      "steps": 3210,
+      "clip_len": 12222,
+      "failed": true,
+      "mean_mpjpe_mm": 40.746
+    },
+    {
+      "name": "dance2_subject4",
+      "norm_return": 0.209318,
+      "steps": 2974,
+      "clip_len": 11284,
+      "failed": true,
+      "mean_mpjpe_mm": 31.473
+    },
+    {
+      "name": "sprint1_subject2",
+      "norm_return": 0.230947,
+      "steps": 3847,
+      "clip_len": 13656,
+      "failed": true,
+      "mean_mpjpe_mm": 26.429
+    },
+    {
+      "name": "fightAndSports1_subject4",
+      "norm_return": 0.388158,
+      "steps": 5817,
+      "clip_len": 12257,
+      "failed": true,
+      "mean_mpjpe_mm": 30.647
+    }
+  ],
+  "E_g_mpjpe_mm": 1481.425,
+  "E_mpjpe_mm": 27.596,
+  "jerr_rad": 0.051,
+  "jerr_l2_rad": 0.06695,
+  "E_ori_body_rad": 0.09315,
+  "E_ori_body_deg": 5.3369,
+  "E_ori_root_deg": 5.671,
+  "E_vel_mps": 0.24307,
+  "E_acc_mps2": 3.99712,
+  "action_rate": 0.86242,
+  "joint_limit_viol_rate_pct": 6.3447,
+  "torque_sat_rate_pct": 0.0515,
+  "eval_s": 320.607,
+  "peak_vram_gb": 1.943,
+  "policy_type": "nablamimic_g1cuda/enc_dec",
+  "policy_mode": "ema",
+  "resolved_policy_mode": "ema",
+  "actor_key": "actor_ema",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 40,
+  "refill_every": 1,
+  "total_active_steps": 338503,
+  "vector_steps": 13655,
+  "method": "nablamimic_g1cuda",
+  "dataset": "lafan1",
+  "subset": 0,
+  "ckpt": "/mnt/gfs/home/yufei/ws/GSAC/runs_boneseed/nablamimic_g1cuda_s1/ckpt/wall_60m.pt",
+  "total_s": 343.867
+}

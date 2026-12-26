@@ -1,0 +1,131 @@
+{
+  "n_clips": 2048,
+  "n_failed": 22,
+  "success_rate_pct": 98.9258,
+  "strict_success_rate_pct": 98.877,
+  "alive_frac_pct": 99.3708,
+  "self_contact_rate_pct": 22.6356,
+  "self_contact_pairs_per_step": 0.65132,
+  "clips_with_self_contact_pct": 74.1211,
+  "norm_return": 0.890988,
+  "norm_return_framew": 0.883275,
+  "ret_min": 0.030385,
+  "ret_p1": 0.568612,
+  "ret_p5": 0.781279,
+  "ret_p10": 0.825534,
+  "ret_median": 0.89971,
+  "ret_p90": 0.968287,
+  "worst10_clips": [
+    {
+      "name": "mayahi_001__A494_M",
+      "norm_return": 0.030385,
+      "steps": 35,
+      "clip_len": 500,
+      "failed": true,
+      "mean_mpjpe_mm": 81.707
+    },
+    {
+      "name": "warm_up_legs_R_001__A360_M",
+      "norm_return": 0.085902,
+      "steps": 152,
+      "clip_len": 1078,
+      "failed": true,
+      "mean_mpjpe_mm": 89.226
+    },
+    {
+      "name": "burpee_002__A359",
+      "norm_return": 0.208884,
+      "steps": 155,
+      "clip_len": 518,
+      "failed": true,
+      "mean_mpjpe_mm": 78.685
+    },
+    {
+      "name": "high_jump_R_003__A345",
+      "norm_return": 0.215364,
+      "steps": 70,
+      "clip_len": 280,
+      "failed": true,
+      "mean_mpjpe_mm": 45.132
+    },
+    {
+      "name": "itching_right_calf_R_002__A046_M",
+      "norm_return": 0.258852,
+      "steps": 81,
+      "clip_len": 269,
+      "failed": true,
+      "mean_mpjpe_mm": 43.065
+    },
+    {
+      "name": "dance_vouge_the_duck_walk_180_R_002__A317",
+      "norm_return": 0.272919,
+      "steps": 157,
+      "clip_len": 294,
+      "failed": true,
+      "mean_mpjpe_mm": 113.439
+    },
+    {
+      "name": "inj_right_leg_stoop_down_R_max_002__A091",
+      "norm_return": 0.300633,
+      "steps": 214,
+      "clip_len": 440,
+      "failed": true,
+      "mean_mpjpe_mm": 72.192
+    },
+    {
+      "name": "flip_180_R_005__A416_M",
+      "norm_return": 0.31728,
+      "steps": 145,
+      "clip_len": 310,
+      "failed": true,
+      "mean_mpjpe_mm": 64.511
+    },
+    {
+      "name": "crouch_ff_stop_315_003__A145",
+      "norm_return": 0.323499,
+      "steps": 336,
+      "clip_len": 337,
+      "failed": false,
+      "mean_mpjpe_mm": 122.419
+    },
+    {
+      "name": "high_jump_R_003__A374_M",
+      "norm_return": 0.328984,
+      "steps": 52,
+      "clip_len": 129,
+      "failed": true,
+      "mean_mpjpe_mm": 59.303
+    }
+  ],
+  "E_g_mpjpe_mm": 594.295,
+  "E_mpjpe_mm": 23.78,
+  "jerr_rad": 0.06205,
+  "jerr_l2_rad": 0.081,
+  "E_ori_body_rad": 0.08767,
+  "E_ori_body_deg": 5.0234,
+  "E_ori_root_deg": 6.9915,
+  "E_vel_mps": 0.19218,
+  "E_acc_mps2": 2.56505,
+  "action_rate": 0.55466,
+  "joint_limit_viol_rate_pct": 10.3314,
+  "torque_sat_rate_pct": 0.0016,
+  "eval_s": 95.941,
+  "peak_vram_gb": 2.164,
+  "policy_type": "gsac/flashsac_sym_h512b2_full6d",
+  "policy_mode": "online",
+  "resolved_policy_mode": "online",
+  "actor_key": "learner.actor",
+  "deployable_verified": true,
+  "uses_residual_action": true,
+  "self_collision_physics": false,
+  "self_contact_probe_enabled": true,
+  "num_envs": 2048,
+  "refill_every": 10,
+  "total_active_steps": 741687,
+  "vector_steps": 5970,
+  "method": "gsac",
+  "dataset": "bones_seed",
+  "subset": 2048,
+  "ckpt": "/tmp/tune_r1_sync/gsac_T1_h512_w2048/wall_20m.pt",
+  "total_s": 100.053
+}
