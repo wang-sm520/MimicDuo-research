@@ -1,3 +1,4 @@
+#include <type_traits>
 // G1Cuda Exact SPD Tree-Packed Analytical IFT Adjoint (B0-B5) & Differentiable 32-Link Kinematics VJP.
 // Architecture: 1 World = 1 Warp (32 lanes), ultra-compact 544 B L2-resident substep tape,
 // World-Frame CRBA into 341-NNZ tree-packed K_nz (1,376 B!) + 6x6 Per-Body Spatial Stiffness Reduction +
@@ -1149,11 +1150,9 @@ k_g1_adjoint_t(
     const float c_v_lim = g1_rcp_nr(1.0f + h * lfm.d * g1_rcp_nr(lfm.dmax));
     const float c_p_lim = c_v_lim * (h * lfm.k) * g1_rcp_nr(lfm.dmax * lfm.dmax);
 
-    // Load incoming cotangents & DR params (qbar in 2 regs, vbar in SMEM!)
-    float my_qbar0 = gq_out_buf[q_base + lane];
-    float my_qbar1 = (lane + 32 < G1_NQ) ? gq_out_buf[q_base + lane + 32] : 0.0f;
-    s.vbar[lane] = gv_out_buf[v_base + lane];
-    if (lane < 3) s.vbar[lane + 32] = gv_out_buf[v_base + lane + 32];
+    // Defer gq_out_buf/gv_out_buf load + B1 to right before B2e (on sub==substeps-1) so B0..B2d overlaps vjp via PDL!
+    float my_qbar0 = 0.0f;
+    float my_qbar1 = 0.0f;
     float my_ubar = 0.0f;
 
     float my_ctrl = (lane < G1_NU && ctrl_buf != nullptr) ? ctrl_buf[u_base + lane] : 0.0f;
@@ -1188,13 +1187,10 @@ k_g1_adjoint_t(
         const uint32_t lim_act_mask   = tp.lim_active_mask;
         const uint32_t lim_sgn_mask   = tp.lim_sign_mask;
 
-        // B0: Aligned coalesced warp load of tape state into SMEM (q_in & qbar staged in dead K_nz[0..71]!)
-        float* q_tmp    = s.u.b2.K_nz;
-        float* qbar_tmp = s.u.b2.K_nz + 36;
+        // B0: Aligned coalesced warp load of tape state into SMEM (q_in staged in dead K_nz[0..35]!)
+        float* q_tmp = s.u.b2.K_nz;
         q_tmp[lane] = tp.q_in[lane];
         if (lane + 32 < G1_NQ) q_tmp[lane + 32] = tp.q_in[lane + 32];
-        qbar_tmp[lane] = my_qbar0;
-        if (lane + 32 < G1_NQ) qbar_tmp[lane + 32] = my_qbar1;
         float v_in_reg = tp.v_in[lane];
         if (lane < 3) s.v_pack[lane] = v_in_reg;
         else if (lane >= 6) s.v_pack[lane - 3] = v_in_reg;
@@ -1202,11 +1198,6 @@ k_g1_adjoint_t(
         s.vstar[lane] = tp.v_star[lane];
         if (lane < 3) s.vstar[lane + 32] = tp.v_star[lane + 32];
         adj_syncwarp();
-
-        // B1: Semi-Implicit Euler Integrator VJP -> vbar_tot in s.vbar, qbar_dir in my_qbar0/1
-        if (lane < 3) s.vbar[lane] += h * qbar_tmp[lane];
-        else if (lane >= 6) s.vbar[lane] += h * qbar_tmp[lane + 1];
-        if (lane < 3) s.vbar[lane + 32] += h * qbar_tmp[lane + 33];
 
         // B2a: Exact left-to-right Q+X + 30-Lane Kogge-Stone Register Prefix (W, AL, A)
         float v3_in, v4_in, v5_in;
@@ -1221,34 +1212,6 @@ k_g1_adjoint_t(
         int my_ax = 0;
         if (lane == 0) {
             float4 q = make_float4(q_tmp[3], q_tmp[4], q_tmp[5], q_tmp[6]);
-            float3 w_star = v3_make(s.vstar[3], s.vstar[4], s.vstar[5]);
-            float4 wq = make_float4(w_star.x, w_star.y, w_star.z, 0.0f);
-            float4 dq = q4_mul(q, wq);
-            float4 u = make_float4(
-                fmaf(dq.x, 0.5f * h, q.x), fmaf(dq.y, 0.5f * h, q.y),
-                fmaf(dq.z, 0.5f * h, q.z), fmaf(dq.w, 0.5f * h, q.w)
-            );
-            float u2 = fmaf(u.x, u.x, fmaf(u.y, u.y, fmaf(u.z, u.z, u.w * u.w)));
-            float inv_nu = g1_rsqrt_nr(fmaxf(u2, 1e-24f));
-            float4 u_hat = make_float4(u.x * inv_nu, u.y * inv_nu, u.z * inv_nu, u.w * inv_nu);
-            float4 gq = make_float4(qbar_tmp[3], qbar_tmp[4], qbar_tmp[5], qbar_tmp[6]);
-            float dot_ug = fmaf(u_hat.x, gq.x, fmaf(u_hat.y, gq.y, fmaf(u_hat.z, gq.z, u_hat.w * gq.w)));
-            float4 gu = make_float4(
-                (gq.x - u_hat.x * dot_ug) * inv_nu,
-                (gq.y - u_hat.y * dot_ug) * inv_nu,
-                (gq.z - u_hat.z * dot_ug) * inv_nu,
-                (gq.w - u_hat.w * dot_ug) * inv_nu
-            );
-            float4 gu_nw = q4_mul(gu, make_float4(-w_star.x, -w_star.y, -w_star.z, 0.0f));
-            qbar_tmp[3] = fmaf(gu_nw.x, 0.5f * h, gu.x);
-            qbar_tmp[4] = fmaf(gu_nw.y, 0.5f * h, gu.y);
-            qbar_tmp[5] = fmaf(gu_nw.z, 0.5f * h, gu.z);
-            qbar_tmp[6] = fmaf(gu_nw.w, 0.5f * h, gu.w);
-            float4 gw = q4_mul(q4_conj(q), gu);
-            s.vbar[3] += 0.5f * h * gw.x;
-            s.vbar[4] += 0.5f * h * gw.y;
-            s.vbar[5] += 0.5f * h * gw.z;
-
             my_Q = q4_norm(q);
             *reinterpret_cast<float4*>(s.Q_bWl[0]) = my_Q;
             s.X[0][0] = q_tmp[0]; s.X[0][1] = q_tmp[1]; s.X[0][2] = q_tmp[2];
@@ -1272,7 +1235,6 @@ k_g1_adjoint_t(
             my_p2jp = v3_make(p2jp.x, p2jp.y, p2jp.z);
         }
         adj_syncwarp();
-        if (lane >= 3 && lane <= 6) my_qbar0 = qbar_tmp[lane];
 
         // 1. Exact left-to-right Q[0..29]-ONLY chain (NO q4_rot or X inside serial chain!)
         if (lane < 3) {
@@ -1886,6 +1848,59 @@ k_g1_adjoint_t(
             }
         }
 
+        // B1 (deferred for PDL overlap of B0..B2d with vjp!): load gq/gv on first substep, then Euler VJP
+        {
+            if (sub == acfg.substeps - 1) {
+#if __CUDA_ARCH__ >= 900
+                cudaGridDependencySynchronize();
+#endif
+                my_qbar0 = gq_out_buf[q_base + lane];
+                my_qbar1 = (lane + 32 < G1_NQ) ? gq_out_buf[q_base + lane + 32] : 0.0f;
+                s.vbar[lane] = gv_out_buf[v_base + lane];
+                if (lane < 3) s.vbar[lane + 32] = gv_out_buf[v_base + lane + 32];
+            }
+            float* qbar_tmp = &s.u.b2.js.J[0][0]; // J is DEAD after B2d; scale overwrites it in B2e!
+            qbar_tmp[lane] = my_qbar0;
+            if (lane + 32 < G1_NQ) qbar_tmp[lane + 32] = my_qbar1;
+            adj_syncwarp();
+
+            if (lane < 3) s.vbar[lane] += h * qbar_tmp[lane];
+            else if (lane >= 6) s.vbar[lane] += h * qbar_tmp[lane + 1];
+            if (lane < 3) s.vbar[lane + 32] += h * qbar_tmp[lane + 33];
+            if (lane == 0) {
+                float4 q = make_float4(tp.q_in[3], tp.q_in[4], tp.q_in[5], tp.q_in[6]);
+                float3 w_star = v3_make(s.vstar[3], s.vstar[4], s.vstar[5]);
+                float4 wq = make_float4(w_star.x, w_star.y, w_star.z, 0.0f);
+                float4 dq = q4_mul(q, wq);
+                float4 u = make_float4(
+                    fmaf(dq.x, 0.5f * h, q.x), fmaf(dq.y, 0.5f * h, q.y),
+                    fmaf(dq.z, 0.5f * h, q.z), fmaf(dq.w, 0.5f * h, q.w)
+                );
+                float u2 = fmaf(u.x, u.x, fmaf(u.y, u.y, fmaf(u.z, u.z, u.w * u.w)));
+                float inv_nu = g1_rsqrt_nr(fmaxf(u2, 1e-24f));
+                float4 u_hat = make_float4(u.x * inv_nu, u.y * inv_nu, u.z * inv_nu, u.w * inv_nu);
+                float4 gq = make_float4(qbar_tmp[3], qbar_tmp[4], qbar_tmp[5], qbar_tmp[6]);
+                float dot_ug = fmaf(u_hat.x, gq.x, fmaf(u_hat.y, gq.y, fmaf(u_hat.z, gq.z, u_hat.w * gq.w)));
+                float4 gu = make_float4(
+                    (gq.x - u_hat.x * dot_ug) * inv_nu,
+                    (gq.y - u_hat.y * dot_ug) * inv_nu,
+                    (gq.z - u_hat.z * dot_ug) * inv_nu,
+                    (gq.w - u_hat.w * dot_ug) * inv_nu
+                );
+                float4 gu_nw = q4_mul(gu, make_float4(-w_star.x, -w_star.y, -w_star.z, 0.0f));
+                qbar_tmp[3] = fmaf(gu_nw.x, 0.5f * h, gu.x);
+                qbar_tmp[4] = fmaf(gu_nw.y, 0.5f * h, gu.y);
+                qbar_tmp[5] = fmaf(gu_nw.z, 0.5f * h, gu.z);
+                qbar_tmp[6] = fmaf(gu_nw.w, 0.5f * h, gu.w);
+                float4 gw = q4_mul(q4_conj(q), gu);
+                s.vbar[3] += 0.5f * h * gw.x;
+                s.vbar[4] += 0.5f * h * gw.y;
+                s.vbar[5] += 0.5f * h * gw.z;
+            }
+            adj_syncwarp();
+            if (lane >= 3 && lane <= 6) my_qbar0 = qbar_tmp[lane];
+        }
+
         // B2e: Exact SPD Equilibrated Tree-Packed Cholesky Solve: K * mu = s.vbar -> s.mu!
         adj_tree_chol_solve(s.u.b2.K_nz, s.vbar, s.mu, s.u.b2.js.scale, lane);
 
@@ -2375,6 +2390,11 @@ k_g1_adjoint_t(
         }
     } // end reverse substeps
 
+    if (any_failed) {
+#if __CUDA_ARCH__ >= 900
+        cudaGridDependencySynchronize();
+#endif
+    }
     // Per-control-step grad_decay + bit-level IEEE non-finite guard
     float gd = acfg.grad_decay;
     float q0 = my_qbar0 * gd;
@@ -2693,34 +2713,36 @@ extern "C" int g1_launch_adjoint(
     if (acfg->num_worlds <= 0) return 0;
     int dev = 0;
     cudaGetDevice(&dev);
+    auto launch_adj_pdl = [&](auto wpb_tag, std::atomic<uint64_t>& mask) -> cudaError_t {
+        constexpr int WPB = decltype(wpb_tag)::value;
+        size_t smem = sizeof(AdjSmem) * WPB;
+        g1_ensure_adj_smem_configured<WPB>(mask, dev);
+        int grid = (acfg->num_worlds + WPB - 1) / WPB;
+        cudaLaunchConfig_t lcfg = {};
+        lcfg.gridDim = dim3((unsigned)grid, 1u, 1u);
+        lcfg.blockDim = dim3((unsigned)(32 * WPB), 1u, 1u);
+        lcfg.dynamicSmemBytes = smem;
+        lcfg.stream = stream;
+        cudaLaunchAttribute attr[1];
+        attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+        attr[0].val.programmaticStreamSerializationAllowed = 1;
+        lcfg.attrs = attr;
+        lcfg.numAttrs = 1;
+        return cudaLaunchKernelEx(
+            &lcfg, k_g1_adjoint_t<WPB>,
+            *acfg, tape_buf, ctrl_buf, mu_robot_buf, com_off_buf,
+            gq_out_buf, gv_out_buf, gq_in_buf, gv_in_buf, gctrl_out_buf, adj_failed_buf
+        );
+    };
+    cudaError_t lerr = cudaSuccess;
     if (wpb_mode == 1) {
-        constexpr int WPB = 1;
-        size_t smem = sizeof(AdjSmem) * WPB;
-        g1_ensure_adj_smem_configured<WPB>(g_adj_cfg_mask_1, dev);
-        int grid = (acfg->num_worlds + WPB - 1) / WPB;
-        k_g1_adjoint_t<WPB><<<grid, 32 * WPB, smem, stream>>>(
-            *acfg, tape_buf, ctrl_buf, mu_robot_buf, com_off_buf,
-            gq_out_buf, gv_out_buf, gq_in_buf, gv_in_buf, gctrl_out_buf, adj_failed_buf
-        );
+        lerr = launch_adj_pdl(std::integral_constant<int, 1>{}, g_adj_cfg_mask_1);
     } else if (wpb_mode == 4) {
-        constexpr int WPB = 4;
-        size_t smem = sizeof(AdjSmem) * WPB;
-        g1_ensure_adj_smem_configured<WPB>(g_adj_cfg_mask_4, dev);
-        int grid = (acfg->num_worlds + WPB - 1) / WPB;
-        k_g1_adjoint_t<WPB><<<grid, 32 * WPB, smem, stream>>>(
-            *acfg, tape_buf, ctrl_buf, mu_robot_buf, com_off_buf,
-            gq_out_buf, gv_out_buf, gq_in_buf, gv_in_buf, gctrl_out_buf, adj_failed_buf
-        );
+        lerr = launch_adj_pdl(std::integral_constant<int, 4>{}, g_adj_cfg_mask_4);
     } else {
-        constexpr int WPB = 2;
-        size_t smem = sizeof(AdjSmem) * WPB;
-        g1_ensure_adj_smem_configured<WPB>(g_adj_cfg_mask_2, dev);
-        int grid = (acfg->num_worlds + WPB - 1) / WPB;
-        k_g1_adjoint_t<WPB><<<grid, 32 * WPB, smem, stream>>>(
-            *acfg, tape_buf, ctrl_buf, mu_robot_buf, com_off_buf,
-            gq_out_buf, gv_out_buf, gq_in_buf, gv_in_buf, gctrl_out_buf, adj_failed_buf
-        );
+        lerr = launch_adj_pdl(std::integral_constant<int, 2>{}, g_adj_cfg_mask_2);
     }
+    if (lerr != cudaSuccess) return (int)lerr;
     return (int)cudaGetLastError();
 }
 

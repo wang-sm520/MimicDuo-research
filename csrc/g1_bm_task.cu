@@ -2347,33 +2347,33 @@ extern "C" int g1_launch_hist_update_vjp(
 // ============================================================================
 namespace bm_task {
 
-__global__ void __launch_bounds__(128)
-k_kin_bm_obs_rew_indexed_fwd(
+template <int WPB>
+__device__ __forceinline__ void
+kin_bm_obs_rew_indexed_fwd_impl(
     BMTaskCfg cfg,
     int32_t   num_worlds,
     int32_t   with_term_penalty,
-    const float*   __restrict__ q_next,              // [W, 36] xyzw
-    const float*   __restrict__ v_next,              // [W, 35]
-    const float*   __restrict__ action,              // [W, 29]
-    const float*   __restrict__ prev_action,         // [W, 29]
-    const float*   __restrict__ enc_bias,            // [W, 29] or nullptr
-    const float*   __restrict__ ref_qpos_table,      // [F, 36]
-    const float*   __restrict__ ref_body_pos_table,  // [F, 14, 3]
-    const float*   __restrict__ ref_body_quat_table, // [F, 14, 4] wxyz
-    const float*   __restrict__ ref_body_lin_table,  // [F, 14, 3]
-    const float*   __restrict__ ref_body_ang_table,  // [F, 14, 3]
-    const int32_t* __restrict__ ref_idx_cur,         // [W]
-    const int32_t* __restrict__ ref_idx_prev,        // [W]
-    const uint8_t* __restrict__ is_fresh,            // [W] or nullptr
-    float*         __restrict__ out_reward,          // [W] (includes tp when with_term_penalty!=0)
-    float*         __restrict__ out_terminated,      // [W]
-    float*         __restrict__ out_proprio,         // [W, 93]
-    float*         __restrict__ out_anchor_rel,      // [W, 9]
-    float*         __restrict__ out_root_err,        // [W, 4]
-    float*         __restrict__ out_terms_sum,       // [9] or nullptr
-    float*         __restrict__ out_mberr = nullptr  // [W, 239] or nullptr
+    const float*   __restrict__ q_next,
+    const float*   __restrict__ v_next,
+    const float*   __restrict__ action,
+    const float*   __restrict__ prev_action,
+    const float*   __restrict__ enc_bias,
+    const float*   __restrict__ ref_qpos_table,
+    const float*   __restrict__ ref_body_pos_table,
+    const float*   __restrict__ ref_body_quat_table,
+    const float*   __restrict__ ref_body_lin_table,
+    const float*   __restrict__ ref_body_ang_table,
+    const int32_t* __restrict__ ref_idx_cur,
+    const int32_t* __restrict__ ref_idx_prev,
+    const uint8_t* __restrict__ is_fresh,
+    float*         __restrict__ out_reward,
+    float*         __restrict__ out_terminated,
+    float*         __restrict__ out_proprio,
+    float*         __restrict__ out_anchor_rel,
+    float*         __restrict__ out_root_err,
+    float*         __restrict__ out_terms_sum,
+    float*         __restrict__ out_mberr
 ) {
-    constexpr int WPB = 4;
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     const int w    = blockIdx.x * WPB + warp;
@@ -2394,7 +2394,9 @@ k_kin_bm_obs_rew_indexed_fwd(
         if (out_terms_sum != nullptr) {
             __syncthreads();
             if (warp == 0 && lane < 9) {
-                float s = s_tsum[0][lane] + s_tsum[1][lane] + s_tsum[2][lane] + s_tsum[3][lane];
+                float s = 0.0f;
+    #pragma unroll
+                for (int r = 0; r < WPB; ++r) s += s_tsum[r][lane];
                 atomicAdd(out_terms_sum + lane, s);
             }
         }
@@ -2502,8 +2504,10 @@ k_kin_bm_obs_rew_indexed_fwd(
     QuatW  ma_q = qw_from_wxyz(ref_body_quat_table + rbq_base + anc_k * 4);
 
     float3 d_pos = v3_make(ra_p.x, ra_p.y, ma_p.z);
-    QuatW  d_ori = qw_yaw(qw_mul(ra_q, qw_inv(ma_q)));
-    QuatW  q_yaw_rob = qw_yaw(ra_q);
+    QuatW  yaw_in  = (lane == 0) ? qw_mul(ra_q, qw_inv(ma_q)) : ra_q;
+    QuatW  yaw_res = (lane < 2) ? qw_yaw(yaw_in) : qw_zero();
+    QuatW  d_ori     = qw_make(__shfl_sync(G1_FULL_MASK, yaw_res.w, 0), 0.0f, 0.0f, __shfl_sync(G1_FULL_MASK, yaw_res.z, 0));
+    QuatW  q_yaw_rob = qw_make(__shfl_sync(G1_FULL_MASK, yaw_res.w, 1), 0.0f, 0.0f, __shfl_sync(G1_FULL_MASK, yaw_res.z, 1));
 
     float my_bpos = 0.0f, my_bori = 0.0f, my_blin = 0.0f, my_bang = 0.0f;
     if (lane < BM_NUM_BODIES) {
@@ -2607,19 +2611,29 @@ k_kin_bm_obs_rew_indexed_fwd(
     float acc_sq   = use_acc ? g1_warp_sum(my_acc_sq) : 0.0f;
     float jlim_pen = g1_warp_sum(my_jlim);
 
+    constexpr float inv14 = 1.0f / 14.0f;
+    const float dt = cfg.dt;
+    float3 drp = v3_sub(ma_p, ra_p);
+    float e_rpos = v3_dot(drp, drp);
+    float e_rori = (lane == 1) ? qw_angle_sq(ma_q, ra_q) : 0.0f;
+    float my_exp_t = 0.0f;
+    if (lane < 6) {
+        float arg = 0.0f, wcoef = 1.0f;
+        if (lane == 0)      { arg = -e_rpos / (0.3f * 0.3f);                 wcoef = 0.5f; }
+        else if (lane == 1) { arg = -e_rori / (0.4f * 0.4f);                 wcoef = 0.5f; }
+        else if (lane == 2) { arg = -(sum_bpos * inv14) / (0.3f * 0.3f);     wcoef = 1.0f; }
+        else if (lane == 3) { arg = -(sum_bori * inv14) / (0.4f * 0.4f);     wcoef = 1.0f; }
+        else if (lane == 4) { arg = -(sum_blin * inv14) / (1.0f * 1.0f);     wcoef = 1.0f; }
+        else                { arg = -(sum_bang * inv14) / (3.14f * 3.14f);   wcoef = 1.0f; }
+        my_exp_t = dt * wcoef * expf(arg);
+    }
+    float t_rpos = __shfl_sync(G1_FULL_MASK, my_exp_t, 0);
+    float t_rori = __shfl_sync(G1_FULL_MASK, my_exp_t, 1);
+    float t_bpos = __shfl_sync(G1_FULL_MASK, my_exp_t, 2);
+    float t_bori = __shfl_sync(G1_FULL_MASK, my_exp_t, 3);
+    float t_blin = __shfl_sync(G1_FULL_MASK, my_exp_t, 4);
+    float t_bang = __shfl_sync(G1_FULL_MASK, my_exp_t, 5);
     if (lane == 0) {
-        constexpr float inv14 = 1.0f / 14.0f;
-        const float dt = cfg.dt;
-        float3 drp = v3_sub(ma_p, ra_p);
-        float e_rpos = v3_dot(drp, drp);
-        float e_rori = qw_angle_sq(ma_q, ra_q);
-
-        float t_rpos = dt * 0.5f * expf(-e_rpos / (0.3f * 0.3f));
-        float t_rori = dt * 0.5f * expf(-e_rori / (0.4f * 0.4f));
-        float t_bpos = dt * 1.0f * expf(-(sum_bpos * inv14) / (0.3f * 0.3f));
-        float t_bori = dt * 1.0f * expf(-(sum_bori * inv14) / (0.4f * 0.4f));
-        float t_blin = dt * 1.0f * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
-        float t_bang = dt * 1.0f * expf(-(sum_bang * inv14) / (3.14f * 3.14f));
         float t_arat = dt * cfg.w_action_rate * act_sq;
         if (use_acc) {
             t_arat += dt * cfg.w_action_acc * acc_sq;
@@ -2692,13 +2706,64 @@ k_kin_bm_obs_rew_indexed_fwd(
     if (out_terms_sum != nullptr) {
         __syncthreads();
         if (warp == 0 && lane < 9) {
-            float s = s_tsum[0][lane] + s_tsum[1][lane] + s_tsum[2][lane] + s_tsum[3][lane];
+            float s = 0.0f;
+    #pragma unroll
+                for (int r = 0; r < WPB; ++r) s += s_tsum[r][lane];
             atomicAdd(out_terms_sum + lane, s);
         }
     }
 }
 
-__global__ void __launch_bounds__(64, 8)
+template <int WPB>
+__global__ void __launch_bounds__(32 * WPB)
+k_kin_bm_obs_rew_indexed_fwd_t(
+    BMTaskCfg cfg, int32_t num_worlds, int32_t with_term_penalty,
+    const float* __restrict__ q_next, const float* __restrict__ v_next,
+    const float* __restrict__ action, const float* __restrict__ prev_action,
+    const float* __restrict__ enc_bias,
+    const float* __restrict__ ref_qpos_table, const float* __restrict__ ref_body_pos_table,
+    const float* __restrict__ ref_body_quat_table, const float* __restrict__ ref_body_lin_table,
+    const float* __restrict__ ref_body_ang_table,
+    const int32_t* __restrict__ ref_idx_cur, const int32_t* __restrict__ ref_idx_prev,
+    const uint8_t* __restrict__ is_fresh,
+    float* __restrict__ out_reward, float* __restrict__ out_terminated,
+    float* __restrict__ out_proprio, float* __restrict__ out_anchor_rel,
+    float* __restrict__ out_root_err, float* __restrict__ out_terms_sum,
+    float* __restrict__ out_mberr = nullptr
+) {
+    kin_bm_obs_rew_indexed_fwd_impl<WPB>(
+        cfg, num_worlds, with_term_penalty, q_next, v_next, action, prev_action, enc_bias,
+        ref_qpos_table, ref_body_pos_table, ref_body_quat_table, ref_body_lin_table, ref_body_ang_table,
+        ref_idx_cur, ref_idx_prev, is_fresh,
+        out_reward, out_terminated, out_proprio, out_anchor_rel, out_root_err, out_terms_sum, out_mberr
+    );
+}
+
+__global__ void __launch_bounds__(128)
+k_kin_bm_obs_rew_indexed_fwd(
+    BMTaskCfg cfg, int32_t num_worlds, int32_t with_term_penalty,
+    const float* __restrict__ q_next, const float* __restrict__ v_next,
+    const float* __restrict__ action, const float* __restrict__ prev_action,
+    const float* __restrict__ enc_bias,
+    const float* __restrict__ ref_qpos_table, const float* __restrict__ ref_body_pos_table,
+    const float* __restrict__ ref_body_quat_table, const float* __restrict__ ref_body_lin_table,
+    const float* __restrict__ ref_body_ang_table,
+    const int32_t* __restrict__ ref_idx_cur, const int32_t* __restrict__ ref_idx_prev,
+    const uint8_t* __restrict__ is_fresh,
+    float* __restrict__ out_reward, float* __restrict__ out_terminated,
+    float* __restrict__ out_proprio, float* __restrict__ out_anchor_rel,
+    float* __restrict__ out_root_err, float* __restrict__ out_terms_sum,
+    float* __restrict__ out_mberr = nullptr
+) {
+    kin_bm_obs_rew_indexed_fwd_impl<4>(
+        cfg, num_worlds, with_term_penalty, q_next, v_next, action, prev_action, enc_bias,
+        ref_qpos_table, ref_body_pos_table, ref_body_quat_table, ref_body_lin_table, ref_body_ang_table,
+        ref_idx_cur, ref_idx_prev, is_fresh,
+        out_reward, out_terminated, out_proprio, out_anchor_rel, out_root_err, out_terms_sum, out_mberr
+    );
+}
+
+__global__ void __launch_bounds__(64, 12)
 k_kin_bm_obs_rew_indexed_vjp(
     BMTaskCfg cfg,
     int32_t   num_worlds,
@@ -2729,6 +2794,9 @@ k_kin_bm_obs_rew_indexed_vjp(
     float*         __restrict__ gprev_action,        // [W, 29] or nullptr
     const float*   __restrict__ g_mberr = nullptr    // [W, 239] or nullptr
 ) {
+#if __CUDA_ARCH__ >= 900
+    cudaTriggerProgrammaticLaunchCompletion();
+#endif
     constexpr int WPB = 2;
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
@@ -2873,8 +2941,10 @@ k_kin_bm_obs_rew_indexed_vjp(
 
     QuatW  q_rel_anc = qw_mul(ra_q, qw_inv(ma_q));
     float3 d_pos     = v3_make(ra_p.x, ra_p.y, ma_p.z);
-    QuatW  d_ori     = qw_yaw(q_rel_anc);
-    QuatW  q_yaw_rob = qw_yaw(ra_q);
+    QuatW  yaw_in    = (lane == 0) ? q_rel_anc : ra_q;
+    QuatW  yaw_res   = (lane < 2) ? qw_yaw(yaw_in) : qw_zero();
+    QuatW  d_ori     = qw_make(__shfl_sync(G1_FULL_MASK, yaw_res.w, 0), 0.0f, 0.0f, __shfl_sync(G1_FULL_MASK, yaw_res.z, 0));
+    QuatW  q_yaw_rob = qw_make(__shfl_sync(G1_FULL_MASK, yaw_res.w, 1), 0.0f, 0.0f, __shfl_sync(G1_FULL_MASK, yaw_res.z, 1));
 
     int    bm_b = 0;
     QuatW  bq = qw_zero(), rq = qw_zero(), rel_q = qw_zero();
@@ -2920,38 +2990,55 @@ k_kin_bm_obs_rew_indexed_vjp(
 
     float3 drp    = v3_sub(ma_p, ra_p);
     float  e_rpos = v3_dot(drp, drp);
-    float  e_rori = qw_angle_sq(ma_q, ra_q);
+    float  e_rori = (lane == 0) ? qw_angle_sq(ma_q, ra_q) : 0.0f;
+    e_rori = __shfl_sync(G1_FULL_MASK, e_rori, 0);
 
-    float gr = (g_reward != nullptr) ? g_reward[w] : 0.0f;
+    float gr = (g_reward != nullptr) ? __ldg(&g_reward[w]) : 0.0f;
     if (g1_is_nonfinite(sum_bpos + sum_bori + sum_blin + sum_bang + e_rpos + e_rori) || g1_is_nonfinite(gr)) {
         gr = 0.0f;
     }
 
     constexpr float inv14 = 1.0f / 14.0f;
     const float dt = cfg.dt;
-    float c_bpos = gr * dt * (-1.0f / (0.3f * 0.3f))   * inv14 * expf(-(sum_bpos * inv14) / (0.3f * 0.3f));
-    float c_bori = gr * dt * (-1.0f / (0.4f * 0.4f))   * inv14 * expf(-(sum_bori * inv14) / (0.4f * 0.4f));
-    float c_blin = gr * dt * (-1.0f / (1.0f * 1.0f))   * inv14 * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
-    float c_bang = gr * dt * (-1.0f / (3.14f * 3.14f)) * inv14 * expf(-(sum_bang * inv14) / (3.14f * 3.14f));
-    float c_rpos = gr * dt * (-0.5f / (0.3f * 0.3f))   * expf(-e_rpos / (0.3f * 0.3f));
-    float c_rori = gr * dt * (-0.5f / (0.4f * 0.4f))   * expf(-e_rori / (0.4f * 0.4f));
+    float my_c = 0.0f;
+    if (lane < 6) {
+        float arg = 0.0f, mul = 0.0f;
+        if (lane == 0)      { arg = -(sum_bpos * inv14) / (0.3f * 0.3f);   mul = (-1.0f / (0.3f * 0.3f))   * inv14; }
+        else if (lane == 1) { arg = -(sum_bori * inv14) / (0.4f * 0.4f);   mul = (-1.0f / (0.4f * 0.4f))   * inv14; }
+        else if (lane == 2) { arg = -(sum_blin * inv14) / (1.0f * 1.0f);   mul = (-1.0f / (1.0f * 1.0f))   * inv14; }
+        else if (lane == 3) { arg = -(sum_bang * inv14) / (3.14f * 3.14f); mul = (-1.0f / (3.14f * 3.14f)) * inv14; }
+        else if (lane == 4) { arg = -e_rpos / (0.3f * 0.3f);               mul = (-0.5f / (0.3f * 0.3f)); }
+        else                { arg = -e_rori / (0.4f * 0.4f);               mul = (-0.5f / (0.4f * 0.4f)); }
+        my_c = gr * dt * mul * expf(arg);
+    }
+    float c_bpos = __shfl_sync(G1_FULL_MASK, my_c, 0);
+    float c_bori = __shfl_sync(G1_FULL_MASK, my_c, 1);
+    float c_blin = __shfl_sync(G1_FULL_MASK, my_c, 2);
+    float c_bang = __shfl_sync(G1_FULL_MASK, my_c, 3);
+    float c_rpos = __shfl_sync(G1_FULL_MASK, my_c, 4);
+    float c_rori = __shfl_sync(G1_FULL_MASK, my_c, 5);
 
     // 3. Populate body cotangents directly into s_F, s_N, s_bW, s_bV (ZERO HBM writes!)
+    //    Fast zero-skip for g_mberr (zero on 23/24 rollout steps!) skips 3x qw_rot_inv_vjp + qw_rot6d_vjp + qw_yaw_vjp!
     float3 my_gdpos = v3_zero();
     QuatW  my_gdori = qw_zero();
     QuatW  my_gqyaw_rob = qw_zero();
+    bool   my_has_mberr_yaw = false;
     if (lane < BM_NUM_BODIES) {
+        const size_t mbb = (size_t)w * BM_MBERR_DIM;
         float3 g_rel_p = v3_scale(dp, 2.0f * c_bpos);
         if (g_mberr != nullptr) {
-            const size_t mbb = (size_t)w * BM_MBERR_DIM;
             float3 g_ebpos = v3_make(
-                g_mberr[mbb + lane * 3 + 0],
-                g_mberr[mbb + lane * 3 + 1],
-                g_mberr[mbb + lane * 3 + 2]
+                __ldg(&g_mberr[mbb + lane * 3 + 0]),
+                __ldg(&g_mberr[mbb + lane * 3 + 1]),
+                __ldg(&g_mberr[mbb + lane * 3 + 2])
             );
-            float3 g_dp_mb = v3_zero();
-            qw_rot_inv_vjp(q_yaw_rob, dp, g_ebpos, my_gqyaw_rob, g_dp_mb);
-            g_rel_p = v3_add(g_rel_p, g_dp_mb);
+            if ((g_ebpos.x != 0.0f) | (g_ebpos.y != 0.0f) | (g_ebpos.z != 0.0f)) {
+                float3 g_dp_mb = v3_zero();
+                qw_rot_inv_vjp(q_yaw_rob, dp, g_ebpos, my_gqyaw_rob, g_dp_mb);
+                g_rel_p = v3_add(g_rel_p, g_dp_mb);
+                my_has_mberr_yaw = true;
+            }
         }
         s_F[warp][bm_b][0] = -g_rel_p.x;
         s_F[warp][bm_b][1] = -g_rel_p.y;
@@ -2963,19 +3050,18 @@ k_kin_bm_obs_rew_indexed_vjp(
         QuatW g_rel_q = qw_zero(), g_bq = qw_zero();
         qw_angle_sq_vjp(rel_q, bq, c_bori, g_rel_q, g_bq);
         if (g_mberr != nullptr) {
-            const size_t mbb = (size_t)w * BM_MBERR_DIM;
-            QuatW q_eb = qw_mul(qw_inv(bq), rel_q);
-            QuatW g_qeb = qw_rot6d_vjp(
-                q_eb,
-                g_mberr[mbb + 42 + lane * 6 + 0],
-                g_mberr[mbb + 42 + lane * 6 + 1],
-                g_mberr[mbb + 42 + lane * 6 + 2],
-                g_mberr[mbb + 42 + lane * 6 + 3],
-                g_mberr[mbb + 42 + lane * 6 + 4],
-                g_mberr[mbb + 42 + lane * 6 + 5]
-            );
-            g_rel_q = qw_add(g_rel_q, qw_mul(bq, g_qeb));
-            g_bq    = qw_add(g_bq, qw_inv(qw_mul(g_qeb, qw_inv(rel_q))));
+            float g0 = __ldg(&g_mberr[mbb + 42 + lane * 6 + 0]);
+            float g1 = __ldg(&g_mberr[mbb + 42 + lane * 6 + 1]);
+            float g2 = __ldg(&g_mberr[mbb + 42 + lane * 6 + 2]);
+            float g3 = __ldg(&g_mberr[mbb + 42 + lane * 6 + 3]);
+            float g4 = __ldg(&g_mberr[mbb + 42 + lane * 6 + 4]);
+            float g5 = __ldg(&g_mberr[mbb + 42 + lane * 6 + 5]);
+            if ((g0 != 0.0f) | (g1 != 0.0f) | (g2 != 0.0f) | (g3 != 0.0f) | (g4 != 0.0f) | (g5 != 0.0f)) {
+                QuatW q_eb = qw_mul(qw_inv(bq), rel_q);
+                QuatW g_qeb = qw_rot6d_vjp(q_eb, g0, g1, g2, g3, g4, g5);
+                g_rel_q = qw_add(g_rel_q, qw_mul(bq, g_qeb));
+                g_bq    = qw_add(g_bq, qw_inv(qw_mul(g_qeb, qw_inv(rel_q))));
+            }
         }
         float4 Qb_xyzw = make_float4(s_Q[warp][bm_b][0], s_Q[warp][bm_b][1], s_Q[warp][bm_b][2], s_Q[warp][bm_b][3]);
         float4 gQ_xyzw = make_float4(g_bq.x, g_bq.y, g_bq.z, g_bq.w);
@@ -2988,24 +3074,29 @@ k_kin_bm_obs_rew_indexed_vjp(
         float3 g_ba = v3_scale(da, -2.0f * c_bang);
         float3 g_bl = v3_scale(dl, -2.0f * c_blin);
         if (g_mberr != nullptr) {
-            const size_t mbb = (size_t)w * BM_MBERR_DIM;
             float3 g_eblin = v3_make(
-                g_mberr[mbb + 126 + lane * 3 + 0],
-                g_mberr[mbb + 126 + lane * 3 + 1],
-                g_mberr[mbb + 126 + lane * 3 + 2]
+                __ldg(&g_mberr[mbb + 126 + lane * 3 + 0]),
+                __ldg(&g_mberr[mbb + 126 + lane * 3 + 1]),
+                __ldg(&g_mberr[mbb + 126 + lane * 3 + 2])
             );
-            float3 g_dl_mb = v3_zero();
-            qw_rot_inv_vjp(q_yaw_rob, dl, g_eblin, my_gqyaw_rob, g_dl_mb);
-            g_bl = v3_sub(g_bl, g_dl_mb);
+            if ((g_eblin.x != 0.0f) | (g_eblin.y != 0.0f) | (g_eblin.z != 0.0f)) {
+                float3 g_dl_mb = v3_zero();
+                qw_rot_inv_vjp(q_yaw_rob, dl, g_eblin, my_gqyaw_rob, g_dl_mb);
+                g_bl = v3_sub(g_bl, g_dl_mb);
+                my_has_mberr_yaw = true;
+            }
 
             float3 g_ebang = v3_make(
-                g_mberr[mbb + 168 + lane * 3 + 0],
-                g_mberr[mbb + 168 + lane * 3 + 1],
-                g_mberr[mbb + 168 + lane * 3 + 2]
+                __ldg(&g_mberr[mbb + 168 + lane * 3 + 0]),
+                __ldg(&g_mberr[mbb + 168 + lane * 3 + 1]),
+                __ldg(&g_mberr[mbb + 168 + lane * 3 + 2])
             );
-            float3 g_da_mb = v3_zero();
-            qw_rot_inv_vjp(q_yaw_rob, da, g_ebang, my_gqyaw_rob, g_da_mb);
-            g_ba = v3_sub(g_ba, g_da_mb);
+            if ((g_ebang.x != 0.0f) | (g_ebang.y != 0.0f) | (g_ebang.z != 0.0f)) {
+                float3 g_da_mb = v3_zero();
+                qw_rot_inv_vjp(q_yaw_rob, da, g_ebang, my_gqyaw_rob, g_da_mb);
+                g_ba = v3_sub(g_ba, g_da_mb);
+                my_has_mberr_yaw = true;
+            }
         }
         s_bW[warp][bm_b][0] = g_ba.x; s_bW[warp][bm_b][1] = g_ba.y; s_bW[warp][bm_b][2] = g_ba.z;
         s_bV[warp][bm_b][0] = g_bl.x; s_bV[warp][bm_b][1] = g_bl.y; s_bV[warp][bm_b][2] = g_bl.z;
@@ -3017,10 +3108,14 @@ k_kin_bm_obs_rew_indexed_vjp(
         g1_warp_sum16(my_gdori.w), g1_warp_sum16(my_gdori.x),
         g1_warp_sum16(my_gdori.y), g1_warp_sum16(my_gdori.z)
     );
-    QuatW g_qyaw_rob = qw_make(
-        g1_warp_sum16(my_gqyaw_rob.w), g1_warp_sum16(my_gqyaw_rob.x),
-        g1_warp_sum16(my_gqyaw_rob.y), g1_warp_sum16(my_gqyaw_rob.z)
-    );
+    const bool any_mberr_yaw = __any_sync(G1_FULL_MASK, my_has_mberr_yaw);
+    QuatW g_qyaw_rob = qw_zero();
+    if (any_mberr_yaw) {
+        g_qyaw_rob = qw_make(
+            g1_warp_sum16(my_gqyaw_rob.w), g1_warp_sum16(my_gqyaw_rob.x),
+            g1_warp_sum16(my_gqyaw_rob.y), g1_warp_sum16(my_gqyaw_rob.z)
+        );
+    }
     __syncwarp();
 
     if (lane == 0) {
@@ -3029,7 +3124,7 @@ k_kin_bm_obs_rew_indexed_vjp(
 
         QuatW g_qrel_anc = qw_yaw_vjp(q_rel_anc, g_dori);
         g_raq = qw_add(g_raq, qw_mul(g_qrel_anc, ma_q));
-        if (g_mberr != nullptr) {
+        if (any_mberr_yaw) {
             g_raq = qw_add(g_raq, qw_yaw_vjp(ra_q, g_qyaw_rob));
         }
 

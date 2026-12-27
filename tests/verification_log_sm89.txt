@@ -1,37 +1,38 @@
-# MimicDuo G1CUDA Verification Log (sm_89 / RTX 4090)
-# Date (UTC): 2026-12-27T05:23:57Z
+# MimicDuo G1CUDA Verification Log (sm_89 / RTX 4090, KDA-v2)
+# Date (UTC): 2026-12-27T07:57:45Z
 # GPU: NVIDIA GeForce RTX 4090, 580.178.04
 # Python: Python 3.12.3
 # PyTorch/CUDA: 2.14.1+cu130 13.0
 
-## Part 1: Clean-Checkout Test Run (without licensed hardtail_regression_bones.pt)
-# Expected: test_5_empirical_frequency_gate_hardtail2471 SKIPPED; all other tests including test_6 PASSED.
+## Clean-Checkout Test Run (without licensed hardtail_regression_bones.pt)
+# Expected: test_5_empirical_frequency_gate_hardtail2471 SKIPPED; all other 25 tests (including test_6 & test_sym_eigenspace_exact_parity) PASSED.
 
 ============================= test session starts ==============================
 platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.7.0 -- /home/user/ws/locomotion/mbrl/Uni-SuperMimic/.venv/bin/python
 cachedir: .pytest_cache
 rootdir: /home/user/ws/locomotion/mbrl/GSAC_release_clean
 plugins: hydra-core-1.3.7, anyio-4.15.1
-collecting ... collected 25 items
+collecting ... collected 26 items
 
-tests/test_adjoint_grad.py::test_kinematics_vjp PASSED                   [  4%]
-tests/test_adjoint_grad.py::test_adjoint_regimes PASSED                  [  8%]
-tests/test_engine_correctness.py::test_1_cross_instance_isolation PASSED [ 12%]
-tests/test_engine_correctness.py::test_2_fwd_bwd_params_fd_and_pelvis_mdp PASSED [ 16%]
-tests/test_engine_correctness.py::test_3_contact_capacity_64_and_overflow_flag PASSED [ 20%]
-tests/test_engine_correctness.py::test_4_bit8_nonconv_and_adj_failed_masking PASSED [ 24%]
-tests/test_engine_correctness.py::test_5_empirical_frequency_gate_hardtail2471 SKIPPED [ 28%]
-tests/test_engine_correctness.py::test_6_failed_row_output_and_recovery_semantics PASSED [ 32%]
-tests/test_forward_parity.py::test_1_fk_and_crba_rne PASSED              [ 36%]
-tests/test_forward_parity.py::test_2_free_floating_dynamics PASSED       [ 40%]
-tests/test_forward_parity.py::test_3_joint_limits PASSED                 [ 44%]
-tests/test_forward_parity.py::test_4_standing_and_sliding_contacts PASSED [ 48%]
-tests/test_forward_parity.py::test_5_multi_substep_equivalence PASSED    [ 52%]
-tests/test_mimicduo_kda_equiv.py::test_actor_critic_grad_parity PASSED   [ 56%]
-tests/test_mimicduo_kda_equiv.py::test_normuon_optimizer_parity PASSED   [ 60%]
-tests/test_mimicduo_kda_equiv.py::test_sc_failpen_parity PASSED          [ 64%]
-tests/test_mimicduo_kda_equiv.py::test_rollout_graph_emastream_exam_parity PASSED [ 68%]
-tests/test_mimicduo_kda_equiv.py::test_deterministic_20iter_trajectory_parity PASSED [ 72%]
+tests/test_adjoint_grad.py::test_kinematics_vjp PASSED                   [  3%]
+tests/test_adjoint_grad.py::test_adjoint_regimes PASSED                  [  7%]
+tests/test_engine_correctness.py::test_1_cross_instance_isolation PASSED [ 11%]
+tests/test_engine_correctness.py::test_2_fwd_bwd_params_fd_and_pelvis_mdp PASSED [ 15%]
+tests/test_engine_correctness.py::test_3_contact_capacity_64_and_overflow_flag PASSED [ 19%]
+tests/test_engine_correctness.py::test_4_bit8_nonconv_and_adj_failed_masking PASSED [ 23%]
+tests/test_engine_correctness.py::test_5_empirical_frequency_gate_hardtail2471 SKIPPED [ 26%]
+tests/test_engine_correctness.py::test_6_failed_row_output_and_recovery_semantics PASSED [ 30%]
+tests/test_forward_parity.py::test_1_fk_and_crba_rne PASSED              [ 34%]
+tests/test_forward_parity.py::test_2_free_floating_dynamics PASSED       [ 38%]
+tests/test_forward_parity.py::test_3_joint_limits PASSED                 [ 42%]
+tests/test_forward_parity.py::test_4_standing_and_sliding_contacts PASSED [ 46%]
+tests/test_forward_parity.py::test_5_multi_substep_equivalence PASSED    [ 50%]
+tests/test_mimicduo_kda_equiv.py::test_actor_critic_grad_parity PASSED   [ 53%]
+tests/test_mimicduo_kda_equiv.py::test_normuon_optimizer_parity PASSED   [ 57%]
+tests/test_mimicduo_kda_equiv.py::test_sc_failpen_parity PASSED          [ 61%]
+tests/test_mimicduo_kda_equiv.py::test_rollout_graph_emastream_exam_parity PASSED [ 65%]
+tests/test_mimicduo_kda_equiv.py::test_deterministic_20iter_trajectory_parity PASSED [ 69%]
+tests/test_mimicduo_kda_equiv.py::test_sym_eigenspace_exact_parity PASSED [ 73%]
 tests/test_native_capsule_sc.py::test_mujoco_distance_parity PASSED      [ 76%]
 tests/test_native_capsule_sc.py::test_vjp_q_leg_body_and_combined PASSED [ 80%]
 tests/test_native_capsule_sc.py::test_vjp_leg_gap_grad PASSED            [ 84%]
@@ -40,23 +41,4 @@ tests/test_native_capsule_sc.py::test_vjp_xpose_xyzw_and_wxyz[True-2-32] PASSED 
 tests/test_native_capsule_sc.py::test_pinit_leg_separator_and_cuda_graph PASSED [ 96%]
 tests/test_native_capsule_sc.py::test_cuda_graph_capture_and_general_baker PASSED [100%]
 
-======================== 24 passed, 1 skipped in 34.94s ========================
-
-## Part 2: Full-Dataset Test Run (with hardtail_regression_bones.pt built via scripts/build_hardtail_subset.py)
-# Expected: ALL tests including test_5 (hardtail2471 W=4096) and test_6 (failed-row sentinel & recovery) PASSED (0 skipped).
-
-============================= test session starts ==============================
-platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.7.0 -- /home/user/ws/locomotion/mbrl/Uni-SuperMimic/.venv/bin/python
-cachedir: .pytest_cache
-rootdir: /home/user/ws/locomotion/mbrl/GSAC_release_clean
-plugins: hydra-core-1.3.7, anyio-4.15.1
-collecting ... collected 6 items
-
-tests/test_engine_correctness.py::test_1_cross_instance_isolation PASSED [ 16%]
-tests/test_engine_correctness.py::test_2_fwd_bwd_params_fd_and_pelvis_mdp PASSED [ 33%]
-tests/test_engine_correctness.py::test_3_contact_capacity_64_and_overflow_flag PASSED [ 50%]
-tests/test_engine_correctness.py::test_4_bit8_nonconv_and_adj_failed_masking PASSED [ 66%]
-tests/test_engine_correctness.py::test_5_empirical_frequency_gate_hardtail2471 PASSED [ 83%]
-tests/test_engine_correctness.py::test_6_failed_row_output_and_recovery_semantics PASSED [100%]
-
-============================== 6 passed in 1.63s ===============================
+======================== 25 passed, 1 skipped in 32.75s ========================

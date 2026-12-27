@@ -122,7 +122,7 @@ __device__ __forceinline__ float goal_feat_elem_scalar(
 // 1. GENERAL BATCHED MATERIALIZER (qpos, qvel, 14-body FK, goal_ref, ref_grav_z)
 // ============================================================================
 template <typename RefT>
-__global__ void __launch_bounds__(128)
+__global__ void __launch_bounds__(64)
 k_bones_materialize_ref(
     const G1CudaModel*  __restrict__ model,
     const BMTaskConsts* __restrict__ bm,
@@ -144,7 +144,7 @@ k_bones_materialize_ref(
     __nv_bfloat16* __restrict__ out_goal_ref_bf16,  // [W, goal_out_dim] or nullptr
     float*         __restrict__ out_ref_grav_z      // [W] or nullptr
 ) {
-    constexpr int WPB = 4;
+    constexpr int WPB = 2;
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     const int w = blockIdx.x * WPB + warp;
@@ -438,6 +438,159 @@ k_bones_act_to_ctrl_indexed_fwd(
         : __ldg(&bm->q0[j]);
     const float raw = fmaf(__ldg(&bm->action_scale[j]), a_nm, b);
     out_ctrl[idx] = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[j])), __ldg(&bm->ctrl_hi[j]));
+}
+
+// Fused act_to_ctrl + ref_materialize (qpos_2w + 14-body FK) for BONES-SEED rollout step!
+template <typename RefT, int WPB = 2>
+__global__ void __launch_bounds__(32 * WPB)
+k_bones_step_prep_v5(
+    const G1CudaModel*  __restrict__ model,
+    const BMTaskConsts* __restrict__ bm,
+    int32_t        num_worlds,
+    int32_t        residual_action,
+    float          action_range,
+    int32_t        use_link_origin_vel,
+    const float*   __restrict__ act_raw,
+    const int32_t* __restrict__ frame_in,
+    const int32_t* __restrict__ ref_last,
+    const RefT*    __restrict__ ref_table,
+    float*         __restrict__ out_a_nm,
+    float*         __restrict__ out_ctrl,
+    int32_t*       __restrict__ out_f_next,
+    float*         __restrict__ step_qpos_2w,
+    float*         __restrict__ step_bpos,
+    float*         __restrict__ step_bquat,
+    float*         __restrict__ step_blin,
+    float*         __restrict__ step_bang
+) {
+    const int lane = threadIdx.x & 31;
+    const int warp = (WPB > 1) ? (threadIdx.x >> 5) : 0;
+    const int w = blockIdx.x * WPB + warp;
+    if (w >= num_worlds) return;
+
+    __shared__ float s_Q[WPB][G1_NB][4];
+    __shared__ float s_X[WPB][G1_NB][3];
+    __shared__ float s_W[WPB][G1_NB][3];
+    __shared__ float s_V[WPB][G1_NB][3];
+    __shared__ float s_sc[WPB][G1_NB][2];
+    __shared__ float s_qd[WPB][G1_NB];
+
+    const int32_t f0 = __ldg(&frame_in[w]);
+    const int32_t fl = __ldg(&ref_last[f0]);
+    const int32_t fn = (f0 + 1 < fl) ? (f0 + 1) : fl;
+    const RefT* row  = ref_table + (size_t)fn * BONES_REF_STRIDE;
+    const RefT* prow = ref_table + (size_t)f0 * BONES_REF_STRIDE;
+
+    if (lane == 0) {
+        if (out_f_next != nullptr) out_f_next[w] = fn;
+        bm_task::QuatW q = load_root_quat_unit(row);
+        float3 rp = v3_make(ref_load(row, 0), ref_load(row, 1), ref_load(row, 2));
+        float3 rv = v3_make(ref_load(row, 36), ref_load(row, 37), ref_load(row, 38));
+        float3 rw = v3_make(ref_load(row, 39), ref_load(row, 40), ref_load(row, 41));
+        float* qp = step_qpos_2w + (size_t)w * G1_NQ;
+        qp[0] = rp.x; qp[1] = rp.y; qp[2] = rp.z;
+        qp[3] = q.x;  qp[4] = q.y;  qp[5] = q.z;  qp[6] = q.w;
+        s_Q[warp][0][0] = q.x;  s_Q[warp][0][1] = q.y;
+        s_Q[warp][0][2] = q.z;  s_Q[warp][0][3] = q.w;
+        s_X[warp][0][0] = rp.x; s_X[warp][0][1] = rp.y; s_X[warp][0][2] = rp.z;
+        s_W[warp][0][0] = rw.x; s_W[warp][0][1] = rw.y; s_W[warp][0][2] = rw.z;
+        s_V[warp][0][0] = rv.x; s_V[warp][0][1] = rv.y; s_V[warp][0][2] = rv.z;
+        s_qd[warp][0]   = 0.0f;
+    } else if (lane == 1) {
+        bm_task::QuatW pq = load_root_quat_unit(prow);
+        float* pqp = step_qpos_2w + (size_t)(num_worlds + w) * G1_NQ;
+        pqp[0] = ref_load(prow, 0);
+        pqp[1] = ref_load(prow, 1);
+        pqp[2] = ref_load(prow, 2);
+        pqp[3] = pq.x; pqp[4] = pq.y; pqp[5] = pq.z; pqp[6] = pq.w;
+    }
+
+    if (lane < G1_NU) {
+        const float qj = ref_load(row, 7 + lane);
+        const size_t ab = (size_t)w * G1_NU + lane;
+        const float a_nm = __ldg(&act_raw[ab]) * action_range;
+        out_a_nm[ab] = a_nm;
+        const float b = (residual_action != 0) ? qj : __ldg(&bm->q0[lane]);
+        const float raw = fmaf(__ldg(&bm->action_scale[lane]), a_nm, b);
+        out_ctrl[ab] = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[lane])), __ldg(&bm->ctrl_hi[lane]));
+
+        step_qpos_2w[(size_t)w * G1_NQ + 7 + lane] = qj;
+        step_qpos_2w[(size_t)(num_worlds + w) * G1_NQ + 7 + lane] = ref_load(prow, 7 + lane);
+        s_qd[warp][lane + 1] = ref_load(row, 42 + lane);
+        float s_ang, c_ang;
+        g1_sincos_exact(0.5f * qj, s_ang, c_ang);
+        s_sc[warp][lane + 1][0] = s_ang;
+        s_sc[warp][lane + 1][1] = c_ang;
+    }
+    __syncwarp();
+
+    if (lane < 4) {
+        float4 Qp = make_float4(s_Q[warp][0][0], s_Q[warp][0][1], s_Q[warp][0][2], s_Q[warp][0][3]);
+        float3 Xp = v3_make(s_X[warp][0][0], s_X[warp][0][1], s_X[warp][0][2]);
+        float3 Wp = v3_make(s_W[warp][0][0], s_W[warp][0][1], s_W[warp][0][2]);
+        float3 Vp = v3_make(s_V[warp][0][0], s_V[warp][0][1], s_V[warp][0][2]);
+        const int chain_len = (lane < 2) ? 6 : 10;
+        for (int k = 0; k < chain_len; ++k) {
+            int b = (lane == 0) ? (1 + k)
+                  : ((lane == 1) ? (7 + k)
+                  : ((lane == 2) ? (13 + k)
+                  : ((k < 3) ? (13 + k) : (20 + k))));
+            bool do_write = !(lane == 3 && k < 3);
+
+            float4 p2jq = g1_ldg_f4(&model->p2j_quat[b]);
+            float4 p2jp = g1_ldg_f4(&model->p2j_pos[b]);
+            int ax = __ldg(&model->axis_id[b]);
+            float sb = s_sc[warp][b][0];
+            float cb = s_sc[warp][b][1];
+            float4 Qj = (p2jq.w == 1.0f) ? Qp : q4_mul(Qp, p2jq);
+            float4 Qb = q4_mul_cardinal(Qj, ax, sb, cb);
+            float3 r  = q4_rot(Qp, v3_make(p2jp.x, p2jp.y, p2jp.z));
+            float3 Xb = v3_add(Xp, r);
+            float3 zw = q4_col(Qb, ax);
+            float3 Wb = v3_fma(zw, s_qd[warp][b], Wp);
+            float3 Vb = v3_add(Vp, v3_cross(Wp, r));
+            if (do_write) {
+                s_Q[warp][b][0] = Qb.x; s_Q[warp][b][1] = Qb.y;
+                s_Q[warp][b][2] = Qb.z; s_Q[warp][b][3] = Qb.w;
+                s_X[warp][b][0] = Xb.x; s_X[warp][b][1] = Xb.y; s_X[warp][b][2] = Xb.z;
+                s_W[warp][b][0] = Wb.x; s_W[warp][b][1] = Wb.y; s_W[warp][b][2] = Wb.z;
+                s_V[warp][b][0] = Vb.x; s_V[warp][b][1] = Vb.y; s_V[warp][b][2] = Vb.z;
+            }
+            Qp = Qb; Xp = Xb; Wp = Wb; Vp = Vb;
+        }
+    }
+    __syncwarp();
+
+    if (lane < BM_NUM_BODIES) {
+        int b = k_bm_link_ids[lane] - 2;
+        const size_t b3 = ((size_t)w * BM_NUM_BODIES + lane) * 3;
+        const size_t b4 = ((size_t)w * BM_NUM_BODIES + lane) * 4;
+        float4 Qb = make_float4(s_Q[warp][b][0], s_Q[warp][b][1], s_Q[warp][b][2], s_Q[warp][b][3]);
+        step_bpos[b3 + 0] = s_X[warp][b][0];
+        step_bpos[b3 + 1] = s_X[warp][b][1];
+        step_bpos[b3 + 2] = s_X[warp][b][2];
+        step_bquat[b4 + 0] = Qb.w;
+        step_bquat[b4 + 1] = Qb.x;
+        step_bquat[b4 + 2] = Qb.y;
+        step_bquat[b4 + 3] = Qb.z;
+        float3 Wb = v3_make(s_W[warp][b][0], s_W[warp][b][1], s_W[warp][b][2]);
+        step_bang[b3 + 0] = Wb.x;
+        step_bang[b3 + 1] = Wb.y;
+        step_bang[b3 + 2] = Wb.z;
+        float3 Vb = v3_make(s_V[warp][b][0], s_V[warp][b][1], s_V[warp][b][2]);
+        if (use_link_origin_vel != 0) {
+            step_blin[b3 + 0] = Vb.x;
+            step_blin[b3 + 1] = Vb.y;
+            step_blin[b3 + 2] = Vb.z;
+        } else {
+            float4 cl = g1_ldg_f4(&model->com_local[b]);
+            float3 r_com = q4_rot(Qb, v3_make(cl.x, cl.y, cl.z));
+            float3 Vcom = v3_add(Vb, v3_cross(Wb, r_com));
+            step_blin[b3 + 0] = Vcom.x;
+            step_blin[b3 + 1] = Vcom.y;
+            step_blin[b3 + 2] = Vcom.z;
+        }
+    }
 }
 
 template <typename RefT>
@@ -929,7 +1082,7 @@ extern "C" int g1_launch_bones_materialize_ref(
         return (int)cudaErrorInvalidValue;
     }
     if (num_worlds <= 0) return 0;
-    constexpr int WPB = 4;
+    constexpr int WPB = 2;
     int grid = (num_worlds + WPB - 1) / WPB;
     if (is_fp16 != 0) {
         bones_fk::k_bones_materialize_ref<__half><<<grid, 32 * WPB, 0, stream>>>(
@@ -1361,35 +1514,27 @@ extern "C" int g1_launch_bones_step_kin_bm_v5_fwd(
     const int32_t W = scfg->num_worlds;
     if (W <= 0) return 0;
 
-    int total = W * G1_NU;
-    int grid_a = (total + 255) / 256;
+    constexpr int PREP_WPB = 2;
+    const int prep_grid = (W + PREP_WPB - 1) / PREP_WPB;
     if (is_fp16 != 0) {
-        bones_fk::k_bones_act_to_ctrl_indexed_fwd<__half><<<grid_a, 256, 0, stream>>>(
-            tcfg->bm, W, residual_action, action_range, act_raw, frame_in, ref_last,
-            reinterpret_cast<const __half*>(bones_ref_table),
-            out_a_nm, out_ctrl, out_f_next
+        bones_fk::k_bones_step_prep_v5<__half, PREP_WPB><<<prep_grid, 32 * PREP_WPB, 0, stream>>>(
+            scfg->model, tcfg->bm, W, residual_action, action_range, tcfg->anchor_pelvis,
+            act_raw, frame_in, ref_last, reinterpret_cast<const __half*>(bones_ref_table),
+            out_a_nm, out_ctrl, out_f_next,
+            step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang
         );
     } else {
-        bones_fk::k_bones_act_to_ctrl_indexed_fwd<float><<<grid_a, 256, 0, stream>>>(
-            tcfg->bm, W, residual_action, action_range, act_raw, frame_in, ref_last,
-            reinterpret_cast<const float*>(bones_ref_table),
-            out_a_nm, out_ctrl, out_f_next
+        bones_fk::k_bones_step_prep_v5<float, PREP_WPB><<<prep_grid, 32 * PREP_WPB, 0, stream>>>(
+            scfg->model, tcfg->bm, W, residual_action, action_range, tcfg->anchor_pelvis,
+            act_raw, frame_in, ref_last, reinterpret_cast<const float*>(bones_ref_table),
+            out_a_nm, out_ctrl, out_f_next,
+            step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang
         );
     }
     cudaError_t ce = cudaGetLastError();
     if (ce != cudaSuccess) return (int)ce;
 
-    int rc = g1_launch_bones_materialize_ref(
-        scfg->model, tcfg->bm, W, is_fp16, 0, 0, tcfg->anchor_pelvis,
-        bones_ref_table, nullptr,
-        out_f_next, frame_in,
-        step_qpos_2w, nullptr,
-        step_bpos, step_bquat, step_blin, step_bang,
-        nullptr, nullptr, nullptr, stream
-    );
-    if (rc != 0) return rc;
-
-    rc = g1_launch_forward_pure(
+    int rc = g1_launch_forward_pure(
         scfg, q_in, v_in, out_ctrl,
         mu_robot, com_off, nullptr,
         q_out, v_out, ws_in, ws_out,
@@ -1398,9 +1543,9 @@ extern "C" int g1_launch_bones_step_kin_bm_v5_fwd(
     );
     if (rc != 0) return rc;
 
-    constexpr int WPB = 4;
-    int grid = (W + WPB - 1) / WPB;
-    bm_task::k_kin_bm_obs_rew_indexed_fwd<<<grid, 32 * WPB, 0, stream>>>(
+    constexpr int FWD_WPB = 2;
+    const int grid = (W + FWD_WPB - 1) / FWD_WPB;
+    bm_task::k_kin_bm_obs_rew_indexed_fwd_t<FWD_WPB><<<grid, 32 * FWD_WPB, 0, stream>>>(
         *tcfg, W, with_term_penalty,
         q_out, v_out, out_a_nm, prev_action, enc_bias,
         step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang,

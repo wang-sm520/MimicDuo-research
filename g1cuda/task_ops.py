@@ -2541,8 +2541,8 @@ class G1TaskEngine:
         grad_decay: float = 1.0,
         impulse_clip: float = 0.0,
         allow_nonconv: bool = False,
-        fwd_wpb: int = 1,
-        adj_wpb: int = 1,
+        fwd_wpb: int = 2,
+        adj_wpb: int = 2,
         # Task hyperparameters (matching NablaMimic defaults)
         control_dt: float = 0.02,
         term_height: float = 0.25,

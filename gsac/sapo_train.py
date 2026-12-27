@@ -650,6 +650,8 @@ class SAPOTrainer:
             muon_steps=args.muon_steps,
             obs_norm=self.actor_obs_norm,
             sym_in_map=aobs_sym,
+            use_sym_fast_gemm=bool(args.sym),
+            hoist_goal_bwd=bool(args.sym),
         )
         self.fast_actor.pack.boost_mult = self.lr_boost_mult
         self.fast_actor.pack.boost_hold = self.lr_boost_hold
@@ -699,6 +701,7 @@ class SAPOTrainer:
             muon_steps=args.muon_steps,
             obs_norm=self.critic_obs_norm,
             sym_cobs_map=cobs_sym,
+            use_sym_fast_gemm=bool(args.sym),
         )
         self.fast_v.pack.boost_mult = self.lr_boost_mult
         self.fast_v.pack.boost_hold = self.lr_boost_hold * crit_step_mult
@@ -1135,8 +1138,13 @@ class SAPOTrainer:
 
         self.v_batch = min(int(args.v_batch_size), h * w)
         self.v_ws_H = self.fast_v.get_workspace(w, slot=40)
-        self.v_ws_mid = self.fast_v.get_workspace(max((h - 1) * w, 1), slot=41) if h > 1 else None
-        self.v_ws_pre = self.fast_v.get_workspace(h * w, slot=42) if self.clip_end_pre else None
+        self.v_ws_mid: Any = None
+        self.v_ws_mid_a: Any = None
+        self.v_ws_mid_b: Any = None
+        self.v_mid_pair_buf: torch.Tensor | None = None
+        self._vmid_h_split: int = 0
+        self.v_ws_pre: Any = None
+        self._init_vmid_workspaces(h)
         self.v_ws_train = self.fast_v.get_workspace(self.v_batch, slot=0)
         self.v_cobs_all_mb = torch.empty((self.v_updates, self.v_batch, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
         self.v_targ_all_mb = torch.empty((self.v_updates, self.v_batch), dtype=torch.float32, device=dev)
@@ -1153,11 +1161,31 @@ class SAPOTrainer:
         else:
             self.v_ring_cobs = None
 
-        # Multi-stream async Critic & EMAStream hiding resources (K3.4 + K3.7)
-        self.stream_crit = torch.cuda.Stream(device=dev)
-        self.stream_ema = torch.cuda.Stream(device=dev)
+        # Multi-stream async Critic, Aux & EMAStream hiding resources (K3.4 + K3.7 + KDA-v2)
+        # 3-level hardware priority hierarchy: main (highest) > aux (medium) > crit/ema (lowest)
+        if dev.type == "cuda":
+            lo_p, hi_p = torch.cuda.Stream.priority_range()
+            self._main_stream_prio = int(hi_p)
+            aux_p = max(int(hi_p), -1) if hi_p < lo_p else int(lo_p)
+            bg_p = int(lo_p)
+            self._cap_stream = torch.cuda.Stream(device=dev, priority=self._main_stream_prio)
+            self.stream_crit = torch.cuda.Stream(device=dev, priority=bg_p)
+            self.stream_ema = torch.cuda.Stream(device=dev, priority=bg_p)
+            self.stream_aux = torch.cuda.Stream(device=dev, priority=aux_p)
+        else:
+            self._main_stream_prio = 0
+            self._cap_stream = None
+            self.stream_crit = torch.cuda.Stream(device=dev)
+            self.stream_ema = torch.cuda.Stream(device=dev)
+            self.stream_aux = torch.cuda.Stream(device=dev)
         self.ev_fork = torch.cuda.Event()
+        self.ev_rst_fork = torch.cuda.Event()
+        self.ev_rst_done = torch.cuda.Event()
+        self.ev_vmid_a_ready = torch.cuda.Event()
         self.ev_fwd_done = torch.cuda.Event()
+        self.ev_vH_done = torch.cuda.Event()
+        self.ev_sc_done = torch.cuda.Event()
+        self.ev_aux_done = torch.cuda.Event()
         self.ev_ema_fork = torch.cuda.Event()
         self.ev_crit_done = torch.cuda.Event()
         self.ev_ema_done = torch.cuda.Event()
@@ -1245,6 +1273,39 @@ class SAPOTrainer:
         self.actor_updates = 0
         self.critic_updates = 0
         self.reset_all()
+
+    def _init_vmid_workspaces(self, h_cur: int) -> None:
+        """Allocate zero-extra-VRAM split Target-V mid workspaces (`n_a + n_b == (H-1)*W`)."""
+        w = self.w
+        if self.clip_end_pre:
+            self.v_ws_pre = self.fast_v.get_workspace(h_cur * w, slot=42)
+            self.v_ws_mid = None
+            self.v_ws_mid_a = None
+            self.v_ws_mid_b = None
+            self.v_mid_pair_buf = None
+            self._vmid_h_split = 0
+        elif h_cur > 3:
+            h_split = (h_cur // 2) + 1  # H=24 -> 13 (12*W + 11*W), H=8 -> 5 (4*W + 3*W)
+            self._vmid_h_split = h_split
+            self.v_ws_mid_a = self.fast_v.get_workspace((h_split - 1) * w, slot=43)
+            self.v_ws_mid_b = self.fast_v.get_workspace((h_cur - h_split) * w, slot=44)
+            self.v_mid_pair_buf = torch.empty((2, (h_cur - 1) * w), dtype=torch.float32, device=self.device)
+            self.v_ws_mid = None
+            self.v_ws_pre = None
+        elif h_cur > 1:
+            self._vmid_h_split = 0
+            self.v_ws_mid = self.fast_v.get_workspace((h_cur - 1) * w, slot=41)
+            self.v_ws_mid_a = None
+            self.v_ws_mid_b = None
+            self.v_mid_pair_buf = None
+            self.v_ws_pre = None
+        else:
+            self._vmid_h_split = 0
+            self.v_ws_mid = None
+            self.v_ws_mid_a = None
+            self.v_ws_mid_b = None
+            self.v_mid_pair_buf = None
+            self.v_ws_pre = None
 
     def _init_v_ring(self, h_cur: int) -> None:
         hw = h_cur * self.w
@@ -1740,11 +1801,24 @@ class SAPOTrainer:
         tcfg = sim._make_task_cfg()
         with_tp = int(self.with_term_penalty)
 
-        # K3.7: Overlap Target-V mid-trajectory forward on stream_crit during physics bwd
+        # K3.7 + KDA-v2: Overlap split Target-V mid-trajectory forward on low-priority stream_crit
+        _vmid_split = (
+            self._vmid_h_split
+            if (not (self.clip_end_pre and self.cend_all is not None) and self._vmid_h_split > 1 and self._vmid_h_split < h and self.v_ws_mid_a is not None and self.v_ws_mid_b is not None)
+            else 0
+        )
         v_mid_overlapped = bool(
             overlap_critic
             and apply_critic_step
-            and ((self.clip_end_pre and self.cend_all is not None and self.v_ws_pre is not None) or (h > 1 and self.v_ws_mid is not None))
+            and (
+                (self.clip_end_pre and self.cend_all is not None and self.v_ws_pre is not None)
+                or (_vmid_split > 0)
+                or (h > 1 and self.v_ws_mid is not None)
+            )
+        )
+        aux_async_active = bool(
+            (dev.type == "cuda")
+            and (overlap_critic or torch.cuda.is_current_stream_capturing())
         )
 
         # Dual-stream async Critic hiding: BEFORE fork, snapshot V_target, update critic_obs_norm, push prev window
@@ -1929,23 +2003,41 @@ class SAPOTrainer:
                             torch.where(ema_over, self._neg1_w, self.failure_curr.env_rev_target, out=self.failure_curr.env_rev_target)
                         torch.where(em_d.unsqueeze(-1), self.rst_cobs[:n_dirty], self.cobs_all[0][sl_d], out=self.cobs_all[0][sl_d])
 
-        # 0b. Pre-sample 1 reset pool per rollout
-        rst = self._sample_reset_pool()
-        self._obs_from_reset(
-            rst["q"], rst["v"], rst["prev_a"], self.rst_frames,
-            rst["friction"], rst["enc_bias"], rst["com"],
-            self.rst_prop_noisy, self.rst_anc_a_noisy, self.rst_hist_prop,
-            self.rst_aobs, self.rst_cobs,
-            mid_hist_mask=self._mid_hist_mask if self.mid_hist_from_ref else None,
-        )
-        rst_q, rst_v, rst_pa = rst["q"], rst["v"], rst["prev_a"]
-        rst_ep_i32 = rst["ep"].to(torch.int32)
-        rst_fresh_u8 = rst["is_fresh"].to(torch.uint8)
-        rst_fric, rst_enc, rst_com = rst["friction"], rst["enc_bias"], rst["com"]
-
-        # 1. Forward Differentiable Rollout (k = 0 .. H-1) with current online Actor
+        # 0b. Pre-sample 1 reset pool per rollout (overlapped on stream_aux with k=0 forward)
         use_fwd_fuse = bool(self.use_v5_fwd_fuse)
         use_bwd_fuse = bool(self.use_v5_bwd_fuse)
+        if aux_async_active:
+            self.ev_rst_fork.record(main_stream)
+            with torch.cuda.stream(self.stream_aux):
+                self.stream_aux.wait_event(self.ev_rst_fork)
+                rst = self._sample_reset_pool()
+                self._obs_from_reset(
+                    rst["q"], rst["v"], rst["prev_a"], self.rst_frames,
+                    rst["friction"], rst["enc_bias"], rst["com"],
+                    self.rst_prop_noisy, self.rst_anc_a_noisy, self.rst_hist_prop,
+                    self.rst_aobs, self.rst_cobs,
+                    mid_hist_mask=self._mid_hist_mask if self.mid_hist_from_ref else None,
+                )
+                rst_q, rst_v, rst_pa = rst["q"], rst["v"], rst["prev_a"]
+                rst_ep_i32 = rst["ep"].to(torch.int32)
+                rst_fresh_u8 = rst["is_fresh"].to(torch.uint8)
+                rst_fric, rst_enc, rst_com = rst["friction"], rst["enc_bias"], rst["com"]
+                self.ev_rst_done.record(self.stream_aux)
+        else:
+            rst = self._sample_reset_pool()
+            self._obs_from_reset(
+                rst["q"], rst["v"], rst["prev_a"], self.rst_frames,
+                rst["friction"], rst["enc_bias"], rst["com"],
+                self.rst_prop_noisy, self.rst_anc_a_noisy, self.rst_hist_prop,
+                self.rst_aobs, self.rst_cobs,
+                mid_hist_mask=self._mid_hist_mask if self.mid_hist_from_ref else None,
+            )
+            rst_q, rst_v, rst_pa = rst["q"], rst["v"], rst["prev_a"]
+            rst_ep_i32 = rst["ep"].to(torch.int32)
+            rst_fresh_u8 = rst["is_fresh"].to(torch.uint8)
+            rst_fric, rst_enc, rst_com = rst["friction"], rst["enc_bias"], rst["com"]
+
+        # 1. Forward Differentiable Rollout (k = 0 .. H-1) with current online Actor
         k24_sparse_goals = bool(
             use_fwd_fuse and self._has_k24_pack_mux and self.task.has_sparse_goal_offsets
         )
@@ -1956,7 +2048,7 @@ class SAPOTrainer:
             and (overlap_critic or torch.cuda.is_current_stream_capturing())
         )
         ema_fork_k = ((h - 1) // self.norm_stride) * self.norm_stride if update_norms else 0
-        if use_fwd_fuse:
+        if use_fwd_fuse and (not aux_async_active):
             self._v5_rng_counter.add_(1)
         for k in range(h):
             if update_norms and (k % self.norm_stride) == 0:
@@ -2054,6 +2146,9 @@ class SAPOTrainer:
                     if rc != 0:
                         raise RuntimeError(f"sapo step_kin_bm_indexed_v5_fwd failed ({rc})")
 
+                if aux_async_active and k == 0:
+                    main_stream.wait_event(self.ev_rst_done)
+                    self._v5_rng_counter.add_(1)
                 pargs = _StepPackMuxArgs(
                     num_worlds=w, obs_hist=self.obs_hist, goal_steps=self.task.goal_steps,
                     aobs_dim=self.task.actor_obs_dim, cobs_dim=self.task.critic_obs_dim,
@@ -2083,8 +2178,8 @@ class SAPOTrainer:
                     out_rew=_ptr(self.rew_all[k]), out_rew_pure=_ptr(self.rew_pure_all[k]),
                     out_term=_ptr(self.term_all[k]), out_done=_ptr(self.done_all[k]),
                     out_trunc=_ptr(self.trunc_all[k]), out_bad=_ptr(self.bad_all[k]),
-                    out_cobs_post=_ptr(self.cobs_H_raw if k == h - 1 else self.cobs_post),
-                    out_aobs_post=_ptr(self.aobs_post),
+                    out_cobs_post=_ptr(self.cobs_H_raw) if k == h - 1 else ctypes.c_void_p(0),
+                    out_aobs_post=ctypes.c_void_p(0),
                     out_prop_noisy_post=ctypes.c_void_p(0), out_anc_noisy_post=ctypes.c_void_p(0),
                     next_q=_ptr(self.q_buf[k + 1]), next_v=_ptr(self.v_buf[k + 1]),
                     next_ws=_ptr(self.ws_buf[k + 1]), next_pa=_ptr(self.pa_buf[k + 1]),
@@ -2228,6 +2323,8 @@ class SAPOTrainer:
                 d1 = done_k
                 d2 = done_k.unsqueeze(-1)
                 d3 = d2.unsqueeze(-1)
+                if aux_async_active and k == 0:
+                    main_stream.wait_event(self.ev_rst_done)
                 torch.where(d2, rst_q, self.q_post[k], out=self.q_buf[k + 1])
                 torch.where(d2, rst_v, self.v_post[k], out=self.v_buf[k + 1])
                 torch.where(d2, torch.zeros_like(self.ws_post), self.ws_post, out=self.ws_buf[k + 1])
@@ -2245,6 +2342,20 @@ class SAPOTrainer:
             if self.pa2_buf is not None:
                 torch.where(self.done_all[k].unsqueeze(-1), rst_pa, self.pa_buf[k], out=self.pa2_buf[k + 1])
 
+            # KDA-v2: Fork Target-V mid Chunk A (cobs_all[1:_vmid_split]) onto stream_crit
+            # immediately once ready so stream_crit fills the t=11..16ms idle gap!
+            if v_mid_overlapped and _vmid_split > 0 and k == (_vmid_split - 2):
+                assert self.v_ws_mid_a is not None and self.v_mid_pair_buf is not None
+                n_a = (_vmid_split - 1) * w
+                self.ev_vmid_a_ready.record(main_stream)
+                with torch.cuda.stream(self.stream_crit):
+                    self.stream_crit.wait_event(self.ev_vmid_a_ready)
+                    self.fast_v.forward_values(
+                        self.cobs_all[1:_vmid_split].reshape(n_a, -1),
+                        None, self.v_ws_mid_a, use_target=True, use_snapshot=True,
+                    )
+                    self.v_mid_pair_buf[:, :n_a].copy_(self.v_ws_mid_a.v_out)
+
         if update_norms:
             self.reward_normalizer.update_from_transitions(
                 self.rew_all[:h], self.done_all[:h].view(torch.uint8)
@@ -2255,118 +2366,112 @@ class SAPOTrainer:
                 self.frame_post_all[:h] >= self.ref_last_i32[self.frame_post_all[:h].long()]
             )
 
-        # K3.7: Fork async Target-V mid-rollout on stream_crit right after Fwd
-        if v_mid_overlapped:
-            self.ev_fwd_done.record(main_stream)
-            with torch.cuda.stream(self.stream_crit):
-                self.stream_crit.wait_event(self.ev_fwd_done)
-                if self.clip_end_pre and self.cend_all is not None:
-                    assert self.v_ws_pre is not None
-                    cobs_pre_ov = self.cobs_all[:h].reshape(h * w, -1)
-                    self.fast_v.forward_values(
-                        cobs_pre_ov, None, self.v_ws_pre, use_target=True, use_snapshot=True
+        def _run_curr_and_oracle() -> None:
+            if update_norms and self.is_bones:
+                if self.failure_curr is not None:
+                    assert self._bones_qpos is not None
+                    self.failure_curr.observe_rollout_graph(
+                        self.frame_pre_all[:h],
+                        self.frame_post_all[:h],
+                        self.q_post[:h],
+                        self.v_post[:h],
+                        self.a_nm_buf[:h],
+                        self._bones_qpos[:h],
+                        self.rew_pure_all[:h],
+                        self.term_all[:h],
+                        self.done_all[:h],
+                        self.max_ep_per_env,
+                        self.rst_from_start,
+                        self.rst_rv_target,
+                        self.rst_rev_target,
+                        self.rst_rev_lead,
+                        self.rst_max_ep,
                     )
-                elif h > 1:
-                    assert self.v_ws_mid is not None
-                    cobs_mid_ov = self.cobs_all[1:h].reshape((h - 1) * w, -1)
-                    self.fast_v.forward_values(
-                        cobs_mid_ov, None, self.v_ws_mid, use_target=True, use_snapshot=True
-                    )
-                self.ev_crit_done.record(self.stream_crit)
-
-        if update_norms and self.is_bones:
-            if self.failure_curr is not None:
-                assert self._bones_qpos is not None
-                self.failure_curr.observe_rollout_graph(
+                else:
+                    scores_h = (self.rew_pure_all[:h] / self.task.max_reward) * (~self.term_all[:h]).float()
+                    self.sampler.update(self.frame_post_all[:h], scores_h, self.term_all[:h])
+            if update_norms and self.oracle_mgr is not None:
+                self.oracle_mgr.observe_online_rollout(
+                    self.q_buf[:h],
+                    self.v_buf[:h],
+                    self.pa_buf[:h],
                     self.frame_pre_all[:h],
-                    self.frame_post_all[:h],
-                    self.q_post[:h],
-                    self.v_post[:h],
-                    self.a_nm_buf[:h],
-                    self._bones_qpos[:h],
-                    self.rew_pure_all[:h],
                     self.term_all[:h],
                     self.done_all[:h],
-                    self.max_ep_per_env,
-                    self.rst_from_start,
-                    self.rst_rv_target,
-                    self.rst_rev_target,
-                    self.rst_rev_lead,
-                    self.rst_max_ep,
+                    hist_pre_h=self.hist_buf[:h],
+                    frame_post_h=self.frame_post_all[:h],
+                    q_post_h=self.q_post[:h],
+                    v_post_h=self.v_post[:h],
+                    pa_post_h=self.a_nm_buf[:h],
+                    hist_post_h=self.hist_buf[1 : h + 1],
+                    bones_lib=self.bones_lib,
                 )
-            else:
-                scores_h = (self.rew_pure_all[:h] / self.task.max_reward) * (~self.term_all[:h]).float()
-                self.sampler.update(self.frame_post_all[:h], scores_h, self.term_all[:h])
 
-        if update_norms and self.oracle_mgr is not None:
-            self.oracle_mgr.observe_online_rollout(
-                self.q_buf[:h],
-                self.v_buf[:h],
-                self.pa_buf[:h],
-                self.frame_pre_all[:h],
-                self.term_all[:h],
-                self.done_all[:h],
-                hist_pre_h=self.hist_buf[:h],
-                frame_post_h=self.frame_post_all[:h],
-                q_post_h=self.q_post[:h],
-                v_post_h=self.v_post[:h],
-                pa_post_h=self.a_nm_buf[:h],
-                hist_post_h=self.hist_buf[1 : h + 1],
-                bones_lib=self.bones_lib,
-            )
-
-        # Native CUDA Capsule Self-Collision cost + dq gradient (K2.5a strided zero-copy fast path)
-        if self.sc_cost is not None:
-            assert self._sc_cost_all is not None and self._sc_dq_all is not None
-            if self._sc_strided_fn is not None and dev.type == "cuda":
-                if self.is_bones and self._bones_qpos is not None and self._sc_bones_qr_idx is not None:
-                    qr_base_p = _ptr(self._bones_qpos)
-                    qr_idx_p = _ptr(self._sc_bones_qr_idx[:h])
+        def _run_sc(sc_stream_ptr: ctypes.c_void_p) -> None:
+            if self.sc_cost is not None:
+                assert self._sc_cost_all is not None and self._sc_dq_all is not None
+                if self._sc_strided_fn is not None and dev.type == "cuda":
+                    if self.is_bones and self._bones_qpos is not None and self._sc_bones_qr_idx is not None:
+                        qr_base_p = _ptr(self._bones_qpos)
+                        qr_idx_p = _ptr(self._sc_bones_qr_idx[:h])
+                    else:
+                        assert self.ref_qpos_xyzw is not None
+                        qr_base_p = _ptr(self.ref_qpos_xyzw)
+                        qr_idx_p = _ptr(self.frame_post_all[:h])
+                    rc = self._sc_strided_fn(
+                        ctypes.c_void_p(self.sc_cost._handle),
+                        int(h * w),
+                        _ptr(self.q_post_all[:h]),
+                        int(G1_NQ),
+                        7,
+                        qr_base_p,
+                        int(G1_NQ),
+                        7,
+                        qr_idx_p,
+                        ctypes.byref(self.sc_cost._cfg),
+                        _ptr(self._sc_cost_all[:h]),
+                        _ptr(self._sc_dq_all[:h]),
+                        sc_stream_ptr,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"sapo capsule_sc_q_strided_fwd_bwd failed ({rc})")
                 else:
-                    assert self.ref_qpos_xyzw is not None
-                    qr_base_p = _ptr(self.ref_qpos_xyzw)
-                    qr_idx_p = _ptr(self.frame_post_all[:h])
-                rc = self._sc_strided_fn(
-                    ctypes.c_void_p(self.sc_cost._handle),
-                    int(h * w),
-                    _ptr(self.q_post_all[:h]),
-                    int(G1_NQ),
-                    7,
-                    qr_base_p,
-                    int(G1_NQ),
-                    7,
-                    qr_idx_p,
-                    ctypes.byref(self.sc_cost._cfg),
-                    _ptr(self._sc_cost_all[:h]),
-                    _ptr(self._sc_dq_all[:h]),
-                    st,
-                )
-                if rc != 0:
-                    raise RuntimeError(f"sapo capsule_sc_q_strided_fwd_bwd failed ({rc})")
-            else:
-                assert self._sc_q_stack is not None and self._sc_qr_stack is not None
-                self._sc_q_stack[:h].copy_(self.q_post_all[:h, :, 7:36])
-                if self.is_bones and self._bones_qpos is not None:
-                    self._sc_qr_stack[:h].copy_(self._bones_qpos[:h, :w, 7:36])
-                else:
-                    assert self.ref_qpos_xyzw is not None
-                    self._sc_qr_stack[:h].copy_(self.ref_qpos_xyzw[self.frame_post_all[:h].long(), 7:36])
-                self.sc_cost.cost_and_grad(
-                    self._sc_q_stack[:h].view(h * w, G1_NU),
-                    self._sc_qr_stack[:h].view(h * w, G1_NU),
-                    out_cost=self._sc_cost_all[:h].view(h * w),
-                    out_dq=self._sc_dq_all[:h].view(h * w, G1_NU),
-                )
-            self.sc_cost_mean_out.copy_(self._sc_cost_all[:h].mean() / self.task.max_reward)
+                    assert self._sc_q_stack is not None and self._sc_qr_stack is not None
+                    self._sc_q_stack[:h].copy_(self.q_post_all[:h, :, 7:36])
+                    if self.is_bones and self._bones_qpos is not None:
+                        self._sc_qr_stack[:h].copy_(self._bones_qpos[:h, :w, 7:36])
+                    else:
+                        assert self.ref_qpos_xyzw is not None
+                        self._sc_qr_stack[:h].copy_(self.ref_qpos_xyzw[self.frame_post_all[:h].long(), 7:36])
+                    self.sc_cost.cost_and_grad(
+                        self._sc_q_stack[:h].view(h * w, G1_NU),
+                        self._sc_qr_stack[:h].view(h * w, G1_NU),
+                        out_cost=self._sc_cost_all[:h].view(h * w),
+                        out_dq=self._sc_dq_all[:h].view(h * w, G1_NU),
+                    )
 
-        self.rew_mean_out.copy_(self.rew_pure_all[:h].mean() / self.task.max_reward)
-        self.term_rate_out.copy_(self.term_all[:h].float().mean())
+        # KDA-v2: Run Capsule SC concurrently with v_H on stream_aux; defer curriculum/oracle & v_mid Chunk B until ev_vH_done!
+        if aux_async_active:
+            if self.sc_cost is not None:
+                self.ev_fwd_done.record(main_stream)
+                with torch.cuda.stream(self.stream_aux):
+                    self.stream_aux.wait_event(self.ev_fwd_done)
+                    _run_sc(ctypes.c_void_p(self.stream_aux.cuda_stream))
+                    self.ev_sc_done.record(self.stream_aux)
+        else:
+            _run_curr_and_oracle()
+            _run_sc(st)
+            if self.sc_cost is not None:
+                self.sc_cost_mean_out.copy_(self._sc_cost_all[:h].mean() / self.task.max_reward)
+            self.rew_mean_out.copy_(self.rew_pure_all[:h].mean() / self.task.max_reward)
+            self.term_rate_out.copy_(self.term_all[:h].float().mean())
+
         alpha_f = self.alpha_t[0]
         rscale_f = self.reward_normalizer.get_scale() if update_norms else torch.ones((), device=dev)
         if not update_norms and hasattr(self, "_rscale_override") and self._rscale_override is not None:
             rscale_f = self._rscale_override
 
-        # 2. Terminal State Value V_target(s_H) & exact state gradient dV/ds_H
+        # 2. Terminal State Value V_target(s_H) & exact state gradient dV/ds_H (uncontended by v_mid!)
         boot_H = (~self.term_all[h - 1]) & (~self.bad_all[h - 1])
         if self.clip_end_pre and self.cend_all is not None:
             boot_H = boot_H & (~self.cend_all[h - 1])
@@ -2380,6 +2485,50 @@ class SAPOTrainer:
         dc_sum = d_cobs_H.sum(dim=0)
         if self.v_bound is not None:
             v_H_min = v_H_min.clamp(-self.v_bound, self.v_bound)
+
+        if v_mid_overlapped or aux_async_active:
+            self.ev_vH_done.record(main_stream)
+
+        # KDA-v2: Fork Target-V mid Chunk B (or full v_mid) AFTER v_H so v_H is never starved,
+        # overlapping with FP32 ALU physics adjoint k=H-1..0!
+        if v_mid_overlapped:
+            with torch.cuda.stream(self.stream_crit):
+                self.stream_crit.wait_event(self.ev_vH_done)
+                if _vmid_split > 0:
+                    assert self.v_ws_mid_b is not None and self.v_mid_pair_buf is not None
+                    n_a = (_vmid_split - 1) * w
+                    n_b = (h - _vmid_split) * w
+                    self.fast_v.forward_values(
+                        self.cobs_all[_vmid_split:h].reshape(n_b, -1),
+                        None, self.v_ws_mid_b, use_target=True, use_snapshot=True,
+                    )
+                    self.v_mid_pair_buf[:, n_a:].copy_(self.v_ws_mid_b.v_out)
+                elif self.clip_end_pre and self.cend_all is not None:
+                    assert self.v_ws_pre is not None
+                    cobs_pre_ov = self.cobs_all[:h].reshape(h * w, -1)
+                    self.fast_v.forward_values(
+                        cobs_pre_ov, None, self.v_ws_pre, use_target=True, use_snapshot=True
+                    )
+                elif h > 1:
+                    assert self.v_ws_mid is not None
+                    cobs_mid_ov = self.cobs_all[1:h].reshape((h - 1) * w, -1)
+                    self.fast_v.forward_values(
+                        cobs_mid_ov, None, self.v_ws_mid, use_target=True, use_snapshot=True
+                    )
+                self.ev_crit_done.record(self.stream_crit)
+
+        # KDA-v2: Offload curriculum, oracle rollout stats & scalar metric reductions onto stream_aux
+        if aux_async_active:
+            with torch.cuda.stream(self.stream_aux):
+                self.stream_aux.wait_event(self.ev_vH_done)
+                if self.sc_cost is not None:
+                    self.sc_cost_mean_out.copy_(self._sc_cost_all[:h].mean() / self.task.max_reward)
+                self.rew_mean_out.copy_(self.rew_pure_all[:h].mean() / self.task.max_reward)
+                self.term_rate_out.copy_(self.term_all[:h].float().mean())
+                _run_curr_and_oracle()
+                self.ev_aux_done.record(self.stream_aux)
+            if self.sc_cost is not None:
+                main_stream.wait_event(self.ev_sc_done)
 
         # 3. Direct First-Order Analytic Max-Ent Policy Gradient (Horner-discounted, k = H-1 .. 0)
         gam = self.gamma
@@ -2453,7 +2602,7 @@ class SAPOTrainer:
                 )
 
             tape_k = sim._get_tape_buf(w, k, dev)
-            gmb_ptr = _ptr(self.g_mberr) if self.g_mberr is not None else ctypes.c_void_p(0)
+            gmb_ptr = _ptr(self.g_mberr) if (self.g_mberr is not None and k == h - 1) else ctypes.c_void_p(0)
             tcfg_bwd = (
                 sim._make_task_cfg(prev2_action=self.pa2_buf[k], gprev2_action=self.gpa2_bm)
                 if (self.pa2_buf is not None and self.gpa2_bm is not None)
@@ -2546,13 +2695,13 @@ class SAPOTrainer:
                 if k > 0:
                     rc = sim._lib.g1_launch_bwd_prop_cotangents_v5(
                         w, self.obs_hist, self.task.actor_obs_dim, int(self.deployable),
-                        int(self.g_mberr is not None), float(gam),
+                        0, float(gam),
                         _ptr(self.done_all[k - 1]),
                         _ptr(self.gq_in), _ptr(self.gv_in), _ptr(self.gpa_bm), _ptr(self.d_aobs_k),
                         _ptr(self.gq), _ptr(self.gv), _ptr(self.gpa_next),
                         _ptr(self.d_hist) if self.d_hist is not None else ctypes.c_void_p(0),
                         _ptr(self.g_prop), _ptr(self.g_anc), _ptr(self.g_rerr),
-                        _ptr(self.g_mberr) if self.g_mberr is not None else ctypes.c_void_p(0),
+                        ctypes.c_void_p(0),
                         st,
                     )
                     if rc != 0:
@@ -2684,15 +2833,33 @@ class SAPOTrainer:
                 (dev.type == "cuda")
                 and (not (self.clip_end_pre and self.cend_all is not None))
                 and (h > 1)
-                and (self.v_ws_mid is not None)
+                and ((_vmid_split > 0 and self.v_mid_pair_buf is not None) or (self.v_ws_mid is not None))
             )
             if use_fused_vmid_pair:
-                assert self.v_ws_mid is not None
-                if not v_mid_overlapped:
-                    cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
-                    self.fast_v.forward_values(
-                        cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
-                    )
+                if _vmid_split > 0:
+                    assert self.v_ws_mid_a is not None and self.v_ws_mid_b is not None and self.v_mid_pair_buf is not None
+                    if not v_mid_overlapped:
+                        n_a = (_vmid_split - 1) * w
+                        n_b = (h - _vmid_split) * w
+                        self.fast_v.forward_values(
+                            self.cobs_all[1:_vmid_split].reshape(n_a, -1),
+                            None, self.v_ws_mid_a, use_target=True, use_snapshot=overlap_critic,
+                        )
+                        self.v_mid_pair_buf[:, :n_a].copy_(self.v_ws_mid_a.v_out)
+                        self.fast_v.forward_values(
+                            self.cobs_all[_vmid_split:h].reshape(n_b, -1),
+                            None, self.v_ws_mid_b, use_target=True, use_snapshot=overlap_critic,
+                        )
+                        self.v_mid_pair_buf[:, n_a:].copy_(self.v_ws_mid_b.v_out)
+                    vmid_pair_t = self.v_mid_pair_buf
+                else:
+                    assert self.v_ws_mid is not None
+                    if not v_mid_overlapped:
+                        cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
+                        self.fast_v.forward_values(
+                            cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
+                        )
+                    vmid_pair_t = self.v_ws_mid.v_out
                 fused_td_lambda_scan(
                     self.rew_all[:h],
                     self.term_all[:h].view(torch.uint8),
@@ -2706,7 +2873,7 @@ class SAPOTrainer:
                     alpha=self.alpha_t,
                     logp_all=self.logp_all[:h],
                     cend_all=None,
-                    v_mid_pair=self.v_ws_mid.v_out,
+                    v_mid_pair=vmid_pair_t,
                     v_H_min=v_H_min,
                     gamma=float(gam),
                     td_lambda=float(lam),
@@ -2731,11 +2898,27 @@ class SAPOTrainer:
                         self.v_next_all[: h - 1].copy_(v_pre_min[1:h])
                     self.v_next_all[:h].copy_(torch.where(self.cend_all[:h], v_pre_min, self.v_next_all[:h]))
                 elif h > 1 and (not v_mid_overlapped):
-                    assert self.v_ws_mid is not None
-                    cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
-                    v_mid_pair = self.fast_v.forward_values(
-                        cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
-                    )
+                    if _vmid_split > 0:
+                        assert self.v_ws_mid_a is not None and self.v_ws_mid_b is not None and self.v_mid_pair_buf is not None
+                        n_a = (_vmid_split - 1) * w
+                        n_b = (h - _vmid_split) * w
+                        self.fast_v.forward_values(
+                            self.cobs_all[1:_vmid_split].reshape(n_a, -1),
+                            None, self.v_ws_mid_a, use_target=True, use_snapshot=overlap_critic,
+                        )
+                        self.v_mid_pair_buf[:, :n_a].copy_(self.v_ws_mid_a.v_out)
+                        self.fast_v.forward_values(
+                            self.cobs_all[_vmid_split:h].reshape(n_b, -1),
+                            None, self.v_ws_mid_b, use_target=True, use_snapshot=overlap_critic,
+                        )
+                        self.v_mid_pair_buf[:, n_a:].copy_(self.v_ws_mid_b.v_out)
+                        v_mid_pair = self.v_mid_pair_buf
+                    else:
+                        assert self.v_ws_mid is not None
+                        cobs_mid = self.cobs_all[1:h].reshape((h - 1) * w, -1)
+                        v_mid_pair = self.fast_v.forward_values(
+                            cobs_mid, None, self.v_ws_mid, use_target=True, use_snapshot=overlap_critic
+                        )
                     v_mid_min = torch.minimum(v_mid_pair[0], v_mid_pair[1]).view(h - 1, w)
                     if self.v_bound is not None:
                         v_mid_min = v_mid_min.clamp(-self.v_bound, self.v_bound)
@@ -2800,6 +2983,9 @@ class SAPOTrainer:
                         cur_n=hw,
                     )
 
+        if aux_async_active:
+            main_stream.wait_event(self.ev_aux_done)
+
     def _capture_all_graphs(self, use_ov: bool, *, warmup_iters: int = 2) -> None:
         """Capture main (+ shared-pool EMAStream) CUDA graphs cleanly without perturbing ema_stream state."""
         dev = self.device
@@ -2821,23 +3007,23 @@ class SAPOTrainer:
         torch.cuda.synchronize(dev)
 
         self._graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self._graph):
+        with torch.cuda.graph(self._graph, stream=self._cap_stream):
             self.rollout_and_bwd(overlap_critic=use_ov, run_ema_stream=False)
         shared_pool = self._graph.pool()
         if has_ema:
             self._graph_with_ema = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph_with_ema, pool=shared_pool):
+            with torch.cuda.graph(self._graph_with_ema, pool=shared_pool, stream=self._cap_stream):
                 self.rollout_and_bwd(overlap_critic=use_ov, run_ema_stream=True)
         else:
             self._graph_with_ema = None
 
         if self.critic_every > 1:
             self._graph_no_critic = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph_no_critic, pool=shared_pool):
+            with torch.cuda.graph(self._graph_no_critic, pool=shared_pool, stream=self._cap_stream):
                 self.rollout_and_bwd(apply_critic_step=False, overlap_critic=False, run_ema_stream=False)
             if has_ema:
                 self._graph_no_critic_with_ema = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(self._graph_no_critic_with_ema, pool=shared_pool):
+                with torch.cuda.graph(self._graph_no_critic_with_ema, pool=shared_pool, stream=self._cap_stream):
                     self.rollout_and_bwd(apply_critic_step=False, overlap_critic=False, run_ema_stream=True)
             else:
                 self._graph_no_critic_with_ema = None
@@ -2889,9 +3075,7 @@ class SAPOTrainer:
             self.cobs_all[new_h].copy_(self.cobs_all[old_h])
             self.h = new_h
             self.norm_stride = max(self.h // 4, 1)
-            self.v_ws_mid = self.fast_v.get_workspace(max((self.h - 1) * self.w, 1), slot=41) if self.h > 1 else None
-            if self.clip_end_pre:
-                self.v_ws_pre = self.fast_v.get_workspace(self.h * self.w, slot=42)
+            self._init_vmid_workspaces(self.h)
             if self.v_ring_cobs is not None:
                 self._init_v_ring(self.h)
 

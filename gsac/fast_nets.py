@@ -46,7 +46,38 @@ from .fast_kernels import (
 from .layers import EnsembleCategoricalValue, EnsembleScalarValue, RowRenormalizer, fused_explore_step
 from .networks import FlashSACActor, FlashSACDoubleCritic
 from .startup_align import hybrid_policy_head_bwd, hybrid_policy_head_fwd  # noqa: F401
-from .sym import FlatSymProjector, SymMap, build_actor_sym_specs, build_critic_sym_specs
+from .sym import (
+    FlatSymProjector,
+    SymMap,
+    build_actor_sym_specs,
+    build_critic_sym_specs,
+    cat_maps,
+    split_sym_map,
+    swap_map,
+)
+from .sym_fast_ops import (
+    SymEigenBasis,
+    actor_emb_rms_bwd_sym_hoist,
+    add_sym_dw_gen,
+    add_sym_dw_swap,
+    fused_goal_tanh_emb_rms_sym_fwd,
+    fused_obs_norm_ens_rms_sym_fp8_fwd,
+    fused_obs_norm_ens_rms_sym_fwd,
+    fused_obs_norm_split_ge_rms_sym_fwd,
+    fused_post_rms_scalar_head_sym_bwd,
+    fused_post_rms_scalar_head_sym_fwd,
+    goal_tanh_bwd_sym_batched,
+    pack_sym_weight_gen,
+    pack_sym_weight_swap,
+    quant_rows_to_fp8,
+    reduce_partial_dw_db_sym,
+    unit_ln_bwd_sym,
+    unit_ln_fwd_sym,
+    unit_ln_fwd_sym_fp8,
+    unit_rms_bwd_primal_to_sym,
+    unit_rms_bwd_sym_gen,
+    unit_rms_fwd_sym_to_primal,
+)
 
 _LOG_2PI = tl.constexpr(math.log(2.0 * math.pi))
 _LOG_2 = tl.constexpr(math.log(2.0))
@@ -752,11 +783,14 @@ class _ActorWorkspace:
         goal_enc_dim: int = 0,
         goal_enc_hidden: tuple[int, ...] = (),
         hidden_dims: tuple[int, ...] | None = None,
+        sym_trunk_basis: SymEigenBasis | None = None,
+        sym_goal_basis: SymEigenBasis | None = None,
         _skip_alloc: bool = False,
     ):
         self.batch = batch
         self.has_goal_enc = goal_enc_dim > 0
         self.is_pyramid = hidden_dims is not None
+        self.use_sym_fast = sym_trunk_basis is not None
         self.a_dim_pad = ((a_dim + 7) // 8) * 8
         self._defer_slab: _ActorDeferredSlab | None = None
         self._defer_step_idx: int = -1
@@ -854,6 +888,40 @@ class _ActorWorkspace:
             if trunk_in_dim_pad != trunk_in_dim
             else self.gx_ln
         )
+        if sym_trunk_basis is not None:
+            self.x_p = torch.empty((batch, sym_trunk_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            self.x_m = torch.empty((batch, sym_trunk_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            self.gx_p = torch.empty((batch, sym_trunk_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            self.gx_m = torch.empty((batch, sym_trunk_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            self.gh_pm = torch.empty((2, batch, out_h_dim // 2), dtype=torch.bfloat16, device=dev)
+            self.gh_tmp_pm = torch.empty((2, batch, out_h_dim // 2), dtype=torch.bfloat16, device=dev)
+            if self.has_goal_enc:
+                assert sym_goal_basis is not None
+                self.g_in_p = torch.empty((batch, sym_goal_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+                self.g_in_m = torch.empty((batch, sym_goal_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+                self.dg_in_p = torch.empty((batch, sym_goal_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+                self.dg_in_m = torch.empty((batch, sym_goal_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+                self.g_z_pm = [torch.empty((2, batch, eh // 2), dtype=torch.bfloat16, device=dev) for eh in goal_enc_hidden]
+                self.g_a_pm = [torch.empty((2, batch, eh // 2), dtype=torch.bfloat16, device=dev) for eh in goal_enc_hidden]
+                self.dg_a_pm = [torch.empty((2, batch, eh // 2), dtype=torch.bfloat16, device=dev) for eh in goal_enc_hidden]
+                self.dg_z_pm = [torch.empty((2, batch, eh // 2), dtype=torch.bfloat16, device=dev) for eh in goal_enc_hidden]
+                self.z_raw_pm = torch.empty((2, batch, goal_enc_dim // 2), dtype=torch.bfloat16, device=dev)
+                self.dz_pre_pm = torch.empty((2, batch, goal_enc_dim // 2), dtype=torch.bfloat16, device=dev)
+                self.gz_post = torch.empty((batch, goal_enc_dim), dtype=torch.float32, device=dev)
+            if self.is_pyramid:
+                assert hidden_dims is not None
+                self.p_z_pm = [torch.empty((2, batch, d // 2), dtype=torch.bfloat16, device=dev) for d in hidden_dims]
+                self.p_a_pm = [torch.empty((2, batch, d // 2), dtype=torch.bfloat16, device=dev) for d in hidden_dims]
+                self.gp_a_pm = [torch.empty((2, batch, d // 2), dtype=torch.bfloat16, device=dev) for d in hidden_dims]
+                self.gp_z_pm = [torch.empty((2, batch, d // 2), dtype=torch.bfloat16, device=dev) for d in hidden_dims]
+            else:
+                self.h_in_pm = [torch.empty((2, batch, h_dim // 2), dtype=torch.bfloat16, device=dev) for _ in range(n_blocks + 1)]
+                self.z1_pm = [torch.empty((2, batch, 2 * h_dim), dtype=torch.bfloat16, device=dev) for _ in range(n_blocks)]
+                self.a1_pm = [torch.empty((2, batch, 2 * h_dim), dtype=torch.bfloat16, device=dev) for _ in range(n_blocks)]
+                self.z2_pm = [torch.empty((2, batch, h_dim // 2), dtype=torch.bfloat16, device=dev) for _ in range(n_blocks)]
+                self.gz2_pm = torch.empty((2, batch, h_dim // 2), dtype=torch.bfloat16, device=dev)
+                self.ga1_pm = torch.empty((2, batch, 2 * h_dim), dtype=torch.bfloat16, device=dev)
+                self.gz1_pm = torch.empty((2, batch, 2 * h_dim), dtype=torch.bfloat16, device=dev)
 
 
 class _ActorDeferredSlab:
@@ -867,6 +935,8 @@ class _ActorDeferredSlab:
         self.a_dim_pad = actor.a_dim_pad
         self.has_goal_enc = actor.has_goal_enc
         self.is_pyramid = actor.is_pyramid
+        self.use_sym_fast = actor.use_sym_fast_gemm
+        self.partial_is_sym: dict[int, bool] = {}
 
         # Shared 1-step scratch (not needed across steps -> saves VRAM vs H separate workspaces!)
         shared_msraw_pad = torch.empty((b, 2 * self.a_dim_pad), dtype=torch.bfloat16, device=dev)
@@ -896,93 +966,166 @@ class _ActorDeferredSlab:
         self.act_all = torch.empty((h, b, actor.a_dim), dtype=torch.float32, device=dev)
         self.logp_all = torch.empty((h, b), dtype=torch.float32, device=dev)
 
-        self.x_ln_pad_all = torch.empty((h, b, actor.trunk_in_dim_pad), dtype=torch.bfloat16, device=dev)
-        self.x_ln_all = self.x_ln_pad_all[:, :, : actor.trunk_in_dim]
         self.emb_m_all = torch.empty((h, b), dtype=torch.float32, device=dev)
         self.emb_r_all = torch.empty((h, b), dtype=torch.float32, device=dev)
 
-        if self.has_goal_enc:
+        if self.use_sym_fast:
+            tb = actor._trunk_basis
+            assert tb is not None
             self.x_in_all = torch.empty((h, b, actor.trunk_in_dim), dtype=torch.bfloat16, device=dev)
-            self.g_x_in_all = torch.empty((h, b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
-            self.g_in_ln_all = torch.empty((h, b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
-            self.g_in_m_all = torch.empty((h, b), dtype=torch.float32, device=dev)
-            self.g_in_r_all = torch.empty((h, b), dtype=torch.float32, device=dev)
-            self.g_z_all = [torch.empty((h, b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
-            self.g_a_all = [torch.empty((h, b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
-            self.g_m_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.goal_enc_hidden]
-            self.g_r_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.goal_enc_hidden]
-            self.z_fp32_all = torch.empty((h, b, actor.goal_enc_dim), dtype=torch.float32, device=dev)
-            self.dz_pre_all = torch.empty((h, b, actor.goal_enc_dim), dtype=torch.bfloat16, device=dev)
-            self.dg_z_all = [torch.empty((h, b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
-            shared_x_raw_norm = torch.empty((b, actor.in_dim), dtype=torch.bfloat16, device=dev)
-            shared_prop_norm = torch.empty((b, actor.prop_dim), dtype=torch.bfloat16, device=dev)
-            shared_z_raw = torch.empty((b, actor.goal_enc_dim), dtype=torch.bfloat16, device=dev)
-            shared_gx_cat = torch.empty((b, actor.trunk_in_dim), dtype=torch.float32, device=dev)
-            shared_dg_a = [torch.empty((b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
-            shared_dg_in_ln = torch.empty((b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
-            shared_dg_x_in = torch.empty((b, actor.goal_dim), dtype=torch.float32, device=dev)
-        else:
-            self.x_in_all = torch.empty((h, b, actor.in_dim), dtype=torch.bfloat16, device=dev)
+            self.x_p_all = torch.empty((h, b, tb.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            self.x_m_all = torch.empty((h, b, tb.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            shared_gx_p = torch.empty((b, tb.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            shared_gx_m = torch.empty((b, tb.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            shared_gh_pm = torch.empty((2, b, actor.out_h_dim // 2), dtype=torch.bfloat16, device=dev)
+            shared_gh_tmp_pm = torch.empty((2, b, actor.out_h_dim // 2), dtype=torch.bfloat16, device=dev)
 
-        if self.is_pyramid:
-            assert actor.hidden_dims is not None
-            self.p_z_all = [torch.empty((h, b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
-            self.p_a_all = [torch.empty((h, b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
-            self.p_m_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.hidden_dims]
-            self.p_r_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.hidden_dims]
-            self.gp_z_all = [torch.empty((h, b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
-            shared_gp_a = [torch.empty((b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+            if self.has_goal_enc:
+                gb = actor._goal_basis
+                assert gb is not None
+                self.g_x_in_all = torch.empty((h, b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
+                self.g_in_p_all = torch.empty((h, b, gb.d_plus_pad), dtype=torch.bfloat16, device=dev)
+                self.g_in_m_all = torch.empty((h, b, gb.d_minus_pad), dtype=torch.bfloat16, device=dev)
+                self.g_in_r_all = torch.empty((h, b), dtype=torch.float32, device=dev)
+                self.g_z_pm_all = [torch.empty((2, h, b, eh // 2), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                self.g_a_pm_all = [torch.empty((2, h, b, eh // 2), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                self.g_m_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.goal_enc_hidden]
+                self.g_r_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.goal_enc_hidden]
+                self.z_fp32_all = torch.empty((h, b, actor.goal_enc_dim), dtype=torch.float32, device=dev)
+                self.gz_post_all = torch.empty((h, b, actor.goal_enc_dim), dtype=torch.float32, device=dev)
+                self.dz_pre_pm_all = torch.empty((2, h, b, actor.goal_enc_dim // 2), dtype=torch.bfloat16, device=dev)
+                self.dg_z_pm_all = [torch.empty((2, h, b, eh // 2), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                # Batched GoalEnc bwd scratch (used once per iter in finalize_batched_dw when hoisted!)
+                self.dg_a_pm_batched = [torch.empty((2, h * b, eh // 2), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                self.dg_in_p_batched = torch.empty((h * b, gb.d_plus_pad), dtype=torch.bfloat16, device=dev)
+                self.dg_in_m_batched = torch.empty((h * b, gb.d_minus_pad), dtype=torch.bfloat16, device=dev)
+                shared_z_raw_pm = torch.empty((2, b, actor.goal_enc_dim // 2), dtype=torch.bfloat16, device=dev)
+                shared_dg_a_pm = [torch.empty((2, b, eh // 2), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                shared_dg_in_p = torch.empty((b, gb.d_plus_pad), dtype=torch.bfloat16, device=dev)
+                shared_dg_in_m = torch.empty((b, gb.d_minus_pad), dtype=torch.bfloat16, device=dev)
+                shared_dg_x_in = torch.empty((b, actor.goal_dim), dtype=torch.float32, device=dev)
+
+            if self.is_pyramid:
+                assert actor.hidden_dims is not None
+                self.p_z_pm_all = [torch.empty((2, h, b, d // 2), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+                self.p_a_pm_all = [torch.empty((2, h, b, d // 2), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+                self.p_m_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.hidden_dims]
+                self.p_r_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.hidden_dims]
+                self.gp_z_pm_all = [torch.empty((2, h, b, d // 2), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+                shared_gp_a_pm = [torch.empty((2, b, d // 2), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+            else:
+                nb = actor.n_blocks
+                hd = actor.h_dim
+                self.h_in_pm_all = [torch.empty((2, h, b, hd // 2), dtype=torch.bfloat16, device=dev) for _ in range(nb + 1)]
+                self.z1_pm_all = [torch.empty((2, h, b, 2 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.a1_pm_all = [torch.empty((2, h, b, 2 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.m1_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.r1_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.z2_pm_all = [torch.empty((2, h, b, hd // 2), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.m2_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.r2_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.gz2_pm_all = [torch.empty((2, h, b, hd // 2), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.gz1_pm_all = [torch.empty((2, h, b, 2 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.gh_emb_pm_all = torch.empty((2, h, b, hd // 2), dtype=torch.bfloat16, device=dev)
+                shared_ga1_pm = torch.empty((2, b, 2 * hd), dtype=torch.bfloat16, device=dev)
         else:
-            nb = actor.n_blocks
-            hd = actor.h_dim
-            self.h_in_all = [torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev) for _ in range(nb + 1)]
-            self.z1_all = [torch.empty((h, b, 4 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
-            self.a1_all = [torch.empty((h, b, 4 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
-            self.m1_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
-            self.r1_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
-            self.z2_all = [torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
-            self.m2_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
-            self.r2_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
-            self.gz2_all = [torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
-            self.gz1_all = [torch.empty((h, b, 4 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
-            self.gh_emb_all = torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev)
-            shared_ga1 = torch.empty((b, 4 * hd), dtype=torch.bfloat16, device=dev)
+            self.x_ln_pad_all = torch.empty((h, b, actor.trunk_in_dim_pad), dtype=torch.bfloat16, device=dev)
+            self.x_ln_all = self.x_ln_pad_all[:, :, : actor.trunk_in_dim]
+
+            if self.has_goal_enc:
+                self.x_in_all = torch.empty((h, b, actor.trunk_in_dim), dtype=torch.bfloat16, device=dev)
+                self.g_x_in_all = torch.empty((h, b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
+                self.g_in_ln_all = torch.empty((h, b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
+                self.g_in_m_all = torch.empty((h, b), dtype=torch.float32, device=dev)
+                self.g_in_r_all = torch.empty((h, b), dtype=torch.float32, device=dev)
+                self.g_z_all = [torch.empty((h, b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                self.g_a_all = [torch.empty((h, b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                self.g_m_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.goal_enc_hidden]
+                self.g_r_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.goal_enc_hidden]
+                self.z_fp32_all = torch.empty((h, b, actor.goal_enc_dim), dtype=torch.float32, device=dev)
+                self.dz_pre_all = torch.empty((h, b, actor.goal_enc_dim), dtype=torch.bfloat16, device=dev)
+                self.dg_z_all = [torch.empty((h, b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                shared_x_raw_norm = torch.empty((b, actor.in_dim), dtype=torch.bfloat16, device=dev)
+                shared_prop_norm = torch.empty((b, actor.prop_dim), dtype=torch.bfloat16, device=dev)
+                shared_z_raw = torch.empty((b, actor.goal_enc_dim), dtype=torch.bfloat16, device=dev)
+                shared_gx_cat = torch.empty((b, actor.trunk_in_dim), dtype=torch.float32, device=dev)
+                shared_dg_a = [torch.empty((b, eh), dtype=torch.bfloat16, device=dev) for eh in actor.goal_enc_hidden]
+                shared_dg_in_ln = torch.empty((b, actor.goal_dim), dtype=torch.bfloat16, device=dev)
+                shared_dg_x_in = torch.empty((b, actor.goal_dim), dtype=torch.float32, device=dev)
+            else:
+                self.x_in_all = torch.empty((h, b, actor.in_dim), dtype=torch.bfloat16, device=dev)
+
+            if self.is_pyramid:
+                assert actor.hidden_dims is not None
+                self.p_z_all = [torch.empty((h, b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+                self.p_a_all = [torch.empty((h, b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+                self.p_m_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.hidden_dims]
+                self.p_r_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in actor.hidden_dims]
+                self.gp_z_all = [torch.empty((h, b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+                shared_gp_a = [torch.empty((b, d), dtype=torch.bfloat16, device=dev) for d in actor.hidden_dims]
+            else:
+                nb = actor.n_blocks
+                hd = actor.h_dim
+                self.h_in_all = [torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev) for _ in range(nb + 1)]
+                self.z1_all = [torch.empty((h, b, 4 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.a1_all = [torch.empty((h, b, 4 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.m1_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.r1_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.z2_all = [torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.m2_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.r2_all = [torch.empty((h, b), dtype=torch.float32, device=dev) for _ in range(nb)]
+                self.gz2_all = [torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.gz1_all = [torch.empty((h, b, 4 * hd), dtype=torch.bfloat16, device=dev) for _ in range(nb)]
+                self.gh_emb_all = torch.empty((h, b, hd), dtype=torch.bfloat16, device=dev)
+                shared_ga1 = torch.empty((b, 4 * hd), dtype=torch.bfloat16, device=dev)
 
         # Partial-sum FP32 buffers for zero-atomic LN/RMS/GoalTanh/Head-bias reduction across H steps
+        sm_c = _get_sm_count(dev)
+
         def _g_for_dim(d: int) -> int:
             tile_r = 8 if d <= 512 else 2
             return min(256, max(1, triton.cdiv(b, tile_r)))
 
-        self.g_head = min(64, max(1, triton.cdiv(b, 16)))
+        # Saturate 170-SM RTX 5090 on packed policy head bwd (was 64 CTAs -> 0.33ms, 256 CTAs -> ~0.10ms!)
+        self.g_head = min(256, max(1, triton.cdiv(b, 8)))
         self.pdmb = torch.empty((self.g_head, actor.a_dim), dtype=torch.float32, device=dev)
         self.pdsb = torch.empty((self.g_head, actor.a_dim), dtype=torch.float32, device=dev)
         self.partial_dw: dict[int, torch.Tensor] = {}
         self.partial_db: dict[int, torch.Tensor] = {}
         self.partial_grid: dict[int, int] = {}
 
-        def _alloc_norm_p(idx_w: int, idx_b: int, d: int) -> None:
-            g = _g_for_dim(d)
-            self.partial_dw[idx_w] = torch.empty((g, d), dtype=torch.float32, device=dev)
+        def _alloc_norm_p(idx_w: int, idx_b: int, d: int, *, sym_half: bool = False) -> None:
+            if sym_half:
+                g = min(b, 512) if idx_b >= 0 else min(b, 2 * sm_c)
+                w_d = d // 2
+            elif self.use_sym_fast:
+                g = min(b, 2 * sm_c)
+                w_d = d
+            else:
+                g = _g_for_dim(d)
+                w_d = d
+            self.partial_dw[idx_w] = torch.empty((g, w_d), dtype=torch.float32, device=dev)
             self.partial_grid[idx_w] = g
+            self.partial_is_sym[idx_w] = sym_half
             if idx_b >= 0:
-                self.partial_db[idx_b] = torch.empty((g, d), dtype=torch.float32, device=dev)
+                self.partial_db[idx_b] = torch.empty((g, w_d), dtype=torch.float32, device=dev)
 
-        _alloc_norm_p(actor._i_post_w, -1, actor.out_h_dim)
-        _alloc_norm_p(actor._i_emb_ln_w, actor._i_emb_ln_b, actor.trunk_in_dim)
+        _alloc_norm_p(actor._i_post_w, -1, actor.out_h_dim, sym_half=self.use_sym_fast)
+        _alloc_norm_p(actor._i_emb_ln_w, actor._i_emb_ln_b, actor.trunk_in_dim, sym_half=False)
         if self.is_pyramid:
             assert actor.hidden_dims is not None
-            _alloc_norm_p(actor._i_emb_act_ln_w, actor._i_emb_act_ln_b, actor.hidden_dims[0])
+            _alloc_norm_p(actor._i_emb_act_ln_w, actor._i_emb_act_ln_b, actor.hidden_dims[0], sym_half=self.use_sym_fast)
             for k, pi in enumerate(actor._pyr_idx):
-                _alloc_norm_p(pi["ln_w"], pi["ln_b"], actor.hidden_dims[k + 1])
+                _alloc_norm_p(pi["ln_w"], pi["ln_b"], actor.hidden_dims[k + 1], sym_half=self.use_sym_fast)
         else:
             for bi in actor._blk_idx:
-                _alloc_norm_p(bi["ln2_w"], bi["ln2_b"], actor.h_dim)
-                _alloc_norm_p(bi["ln1_w"], bi["ln1_b"], 4 * actor.h_dim)
+                _alloc_norm_p(bi["ln2_w"], bi["ln2_b"], actor.h_dim, sym_half=self.use_sym_fast)
+                _alloc_norm_p(bi["ln1_w"], bi["ln1_b"], 4 * actor.h_dim, sym_half=self.use_sym_fast)
         if self.has_goal_enc:
             self.pdzb = torch.empty((self.g_head, actor.goal_enc_dim), dtype=torch.float32, device=dev)
-            _alloc_norm_p(actor._i_ge_in_w, actor._i_ge_in_b, actor.goal_dim)
+            _alloc_norm_p(actor._i_ge_in_w, actor._i_ge_in_b, actor.goal_dim, sym_half=False)
             for i, ge in enumerate(actor._ge_idx):
-                _alloc_norm_p(ge["ln_w"], ge["ln_b"], actor.goal_enc_hidden[i])
+                _alloc_norm_p(ge["ln_w"], ge["ln_b"], actor.goal_enc_hidden[i], sym_half=self.use_sym_fast)
 
         # Build zero-copy step workspaces wrapping slice [k] of the contiguous slabs
         self.step_ws: list[_ActorWorkspace] = []
@@ -991,56 +1134,103 @@ class _ActorDeferredSlab:
                 b, actor.in_dim, actor.h_dim, actor.a_dim, actor.n_blocks, dev,
                 goal_dim=actor.goal_dim, goal_enc_dim=actor.goal_enc_dim,
                 goal_enc_hidden=actor.goal_enc_hidden, hidden_dims=actor.hidden_dims,
+                sym_trunk_basis=actor._trunk_basis, sym_goal_basis=actor._goal_basis,
                 _skip_alloc=True,
             )
             ws._defer_slab = self
             ws._defer_step_idx = k
             ws.x_in = self.x_in_all[k]
-            ws.x_ln_pad = self.x_ln_pad_all[k]
-            ws.x_ln = self.x_ln_pad_all[k] if actor.trunk_in_dim_pad == actor.trunk_in_dim else shared_x_ln
             ws.emb_m = self.emb_m_all[k]
             ws.emb_r = self.emb_r_all[k]
-            if self.has_goal_enc:
-                ws.x_raw_norm = shared_x_raw_norm
-                ws.prop_norm_buf = shared_prop_norm
-                ws.g_x_in = self.g_x_in_all[k]
-                ws.g_in_ln = self.g_in_ln_all[k]
-                ws.g_in_m = self.g_in_m_all[k]
-                ws.g_in_r = self.g_in_r_all[k]
-                ws.g_z = [t[k] for t in self.g_z_all]
-                ws.g_a = [t[k] for t in self.g_a_all]
-                ws.g_m = [t[k] for t in self.g_m_all]
-                ws.g_r = [t[k] for t in self.g_r_all]
-                ws.z_raw = shared_z_raw
-                ws.z_fp32 = self.z_fp32_all[k]
-                ws.gx_cat = shared_gx_cat
-                ws.dz_pre = self.dz_pre_all[k]
-                ws.dg_a = shared_dg_a
-                ws.dg_z = [t[k] for t in self.dg_z_all]
-                ws.dg_in_ln = shared_dg_in_ln
-                ws.dg_x_in = shared_dg_x_in
+            if self.use_sym_fast:
+                ws.x_p = self.x_p_all[k]
+                ws.x_m = self.x_m_all[k]
+                ws.gx_p = shared_gx_p
+                ws.gx_m = shared_gx_m
+                ws.gh_pm = shared_gh_pm
+                ws.gh_tmp_pm = shared_gh_tmp_pm
+                if self.has_goal_enc:
+                    ws.g_x_in = self.g_x_in_all[k]
+                    ws.g_in_p = self.g_in_p_all[k]
+                    ws.g_in_m = self.g_in_m_all[k]
+                    ws.g_in_r = self.g_in_r_all[k]
+                    ws.g_z_pm = [t[:, k] for t in self.g_z_pm_all]
+                    ws.g_a_pm = [t[:, k] for t in self.g_a_pm_all]
+                    ws.g_m = [t[k] for t in self.g_m_all]
+                    ws.g_r = [t[k] for t in self.g_r_all]
+                    ws.z_raw_pm = shared_z_raw_pm
+                    ws.z_fp32 = self.z_fp32_all[k]
+                    ws.gz_post = self.gz_post_all[k]
+                    ws.dz_pre_pm = self.dz_pre_pm_all[:, k]
+                    ws.dg_z_pm = [t[:, k] for t in self.dg_z_pm_all]
+                    ws.dg_a_pm = shared_dg_a_pm
+                    ws.dg_in_p = shared_dg_in_p
+                    ws.dg_in_m = shared_dg_in_m
+                    ws.dg_x_in = shared_dg_x_in
+                if self.is_pyramid:
+                    ws.p_z_pm = [t[:, k] for t in self.p_z_pm_all]
+                    ws.p_a_pm = [t[:, k] for t in self.p_a_pm_all]
+                    ws.p_m = [t[k] for t in self.p_m_all]
+                    ws.p_r = [t[k] for t in self.p_r_all]
+                    ws.gp_a_pm = shared_gp_a_pm
+                    ws.gp_z_pm = [t[:, k] for t in self.gp_z_pm_all]
+                    ws.h_in = []
+                else:
+                    ws.h_in_pm = [t[:, k] for t in self.h_in_pm_all]
+                    ws.z1_pm = [t[:, k] for t in self.z1_pm_all]
+                    ws.a1_pm = [t[:, k] for t in self.a1_pm_all]
+                    ws.m1 = [t[k] for t in self.m1_all]
+                    ws.r1 = [t[k] for t in self.r1_all]
+                    ws.z2_pm = [t[:, k] for t in self.z2_pm_all]
+                    ws.m2 = [t[k] for t in self.m2_all]
+                    ws.r2 = [t[k] for t in self.r2_all]
+                    ws.gz2_pm = self.gz2_pm_all[0][:, k] if actor.n_blocks > 0 else shared_gh_pm
+                    ws.ga1_pm = shared_ga1_pm
+                    ws.gz1_pm = self.gz1_pm_all[0][:, k] if actor.n_blocks > 0 else shared_ga1_pm
             else:
-                ws.x_raw_norm = ws.x_in
-            if self.is_pyramid:
-                ws.p_z = [t[k] for t in self.p_z_all]
-                ws.p_a = [t[k] for t in self.p_a_all]
-                ws.p_m = [t[k] for t in self.p_m_all]
-                ws.p_r = [t[k] for t in self.p_r_all]
-                ws.gp_a = shared_gp_a
-                ws.gp_z = [t[k] for t in self.gp_z_all]
-                ws.h_in = []
-            else:
-                ws.h_in = [t[k] for t in self.h_in_all]
-                ws.z1 = [t[k] for t in self.z1_all]
-                ws.a1 = [t[k] for t in self.a1_all]
-                ws.m1 = [t[k] for t in self.m1_all]
-                ws.r1 = [t[k] for t in self.r1_all]
-                ws.z2 = [t[k] for t in self.z2_all]
-                ws.m2 = [t[k] for t in self.m2_all]
-                ws.r2 = [t[k] for t in self.r2_all]
-                ws.gz2 = self.gz2_all[0][k] if actor.n_blocks > 0 else shared_gh
-                ws.ga1 = shared_ga1
-                ws.gz1 = self.gz1_all[0][k] if actor.n_blocks > 0 else shared_ga1
+                ws.x_ln_pad = self.x_ln_pad_all[k]
+                ws.x_ln = self.x_ln_pad_all[k] if actor.trunk_in_dim_pad == actor.trunk_in_dim else shared_x_ln
+                if self.has_goal_enc:
+                    ws.x_raw_norm = shared_x_raw_norm
+                    ws.prop_norm_buf = shared_prop_norm
+                    ws.g_x_in = self.g_x_in_all[k]
+                    ws.g_in_ln = self.g_in_ln_all[k]
+                    ws.g_in_m = self.g_in_m_all[k]
+                    ws.g_in_r = self.g_in_r_all[k]
+                    ws.g_z = [t[k] for t in self.g_z_all]
+                    ws.g_a = [t[k] for t in self.g_a_all]
+                    ws.g_m = [t[k] for t in self.g_m_all]
+                    ws.g_r = [t[k] for t in self.g_r_all]
+                    ws.z_raw = shared_z_raw
+                    ws.z_fp32 = self.z_fp32_all[k]
+                    ws.gx_cat = shared_gx_cat
+                    ws.dz_pre = self.dz_pre_all[k]
+                    ws.dg_a = shared_dg_a
+                    ws.dg_z = [t[k] for t in self.dg_z_all]
+                    ws.dg_in_ln = shared_dg_in_ln
+                    ws.dg_x_in = shared_dg_x_in
+                else:
+                    ws.x_raw_norm = ws.x_in
+                if self.is_pyramid:
+                    ws.p_z = [t[k] for t in self.p_z_all]
+                    ws.p_a = [t[k] for t in self.p_a_all]
+                    ws.p_m = [t[k] for t in self.p_m_all]
+                    ws.p_r = [t[k] for t in self.p_r_all]
+                    ws.gp_a = shared_gp_a
+                    ws.gp_z = [t[k] for t in self.gp_z_all]
+                    ws.h_in = []
+                else:
+                    ws.h_in = [t[k] for t in self.h_in_all]
+                    ws.z1 = [t[k] for t in self.z1_all]
+                    ws.a1 = [t[k] for t in self.a1_all]
+                    ws.m1 = [t[k] for t in self.m1_all]
+                    ws.r1 = [t[k] for t in self.r1_all]
+                    ws.z2 = [t[k] for t in self.z2_all]
+                    ws.m2 = [t[k] for t in self.m2_all]
+                    ws.r2 = [t[k] for t in self.r2_all]
+                    ws.gz2 = self.gz2_all[0][k] if actor.n_blocks > 0 else shared_gh
+                    ws.ga1 = shared_ga1
+                    ws.gz1 = self.gz1_all[0][k] if actor.n_blocks > 0 else shared_ga1
             ws.h_post = self.h_post_all[k]
             ws.post_r = self.post_r_all[k]
             ws.msraw_pad = shared_msraw_pad
@@ -1092,6 +1282,8 @@ class FastActor:
         goal_norm: FastRunningNorm | None = None,
         sym_in_map: SymMap | None = None,
         accumulate_dw_deferred: bool = False,
+        use_sym_fast_gemm: bool = False,
+        hoist_goal_bwd: bool = False,
     ):
         assert actor.norm_type == "ln" and actor.act == "silu", (
             f"FastActor requires norm_type='ln' and act='silu', got {actor.norm_type}/{actor.act}"
@@ -1120,6 +1312,24 @@ class FastActor:
         self.obs_norm = obs_norm
         self.goal_norm = goal_norm
         self.accumulate_dw_deferred = bool(accumulate_dw_deferred)
+        self.use_sym_fast_gemm = bool(
+            use_sym_fast_gemm
+            and (sym_in_map is not None)
+            and self.emb_is_rms
+            and (self.goal_norm is None)
+        )
+        self.hoist_goal_bwd = bool(hoist_goal_bwd and self.use_sym_fast_gemm and self.has_goal_enc)
+        self._trunk_basis: SymEigenBasis | None = None
+        self._goal_basis: SymEigenBasis | None = None
+        if self.use_sym_fast_gemm:
+            assert sym_in_map is not None
+            if self.has_goal_enc:
+                prop_map, goal_map = split_sym_map(sym_in_map, self.prop_dim)
+                self._goal_basis = SymEigenBasis(goal_map, self.device, pad_align=32)
+                trunk_in_map = cat_maps(prop_map, swap_map(self.goal_enc_dim))
+                self._trunk_basis = SymEigenBasis(trunk_in_map, self.device, pad_align=32)
+            else:
+                self._trunk_basis = SymEigenBasis(sym_in_map, self.device, pad_align=32)
         if self.goal_norm is not None:
             assert self.has_goal_enc, "Separate goal_norm requires goal_enc_dim > 0"
             assert self.goal_norm.dim == self.goal_dim, (
@@ -1285,6 +1495,9 @@ class FastActor:
         self._head_w_pad_bf16 = torch.zeros(
             (2 * self.a_dim_pad, self.out_h_dim), dtype=torch.bfloat16, device=self.device
         )
+        self._tgt_head_w_pad_bf16 = (
+            torch.zeros_like(self._head_w_pad_bf16) if self.pack.has_target else self._head_w_pad_bf16
+        )
         self._snap_head_w_pad_bf16 = torch.zeros_like(self._head_w_pad_bf16)
         self._dw_head_pad_bf16 = torch.empty(
             (2 * self.a_dim_pad, self.out_h_dim), dtype=torch.bfloat16, device=self.device
@@ -1300,6 +1513,87 @@ class FastActor:
             self._emb_w_pad_bf16 = self.pack.param_views_bf16[self._i_emb_w]
             self._snap_emb_w_pad_bf16 = self._emb_w_pad_bf16
             self._dw_emb_pad_bf16 = torch.empty_like(self._emb_w_pad_bf16)
+
+        # KDA v2 Exact Involution Eigenspace (Sym-Hadamard) 2x-reduced BF16 weight shadows
+        if self.use_sym_fast_gemm:
+            tb = self._trunk_basis
+            assert tb is not None
+            emb_m = emb_out_dim // 2
+            self._emb_wp = torch.zeros((emb_m, tb.d_plus_pad), dtype=torch.bfloat16, device=self.device)
+            self._emb_wm = torch.zeros((emb_m, tb.d_minus_pad), dtype=torch.bfloat16, device=self.device)
+            self._snap_emb_wp = torch.zeros_like(self._emb_wp)
+            self._snap_emb_wm = torch.zeros_like(self._emb_wm)
+            self._dw_emb_wp = torch.empty_like(self._emb_wp)
+            self._dw_emb_wm = torch.empty_like(self._emb_wm)
+            if self.is_pyramid:
+                assert self.hidden_dims is not None
+                self._pyr_w_pm = [
+                    torch.empty((2, self.hidden_dims[k + 1] // 2, self.hidden_dims[k] // 2), dtype=torch.bfloat16, device=self.device)
+                    for k in range(len(self._pyr_idx))
+                ]
+                self._snap_pyr_w_pm = [torch.empty_like(t) for t in self._pyr_w_pm]
+                self._dw_pyr_w_pm = [torch.empty_like(t) for t in self._pyr_w_pm]
+            else:
+                self._blk_w1_pm = [
+                    torch.empty((2, 2 * self.h_dim, self.h_dim // 2), dtype=torch.bfloat16, device=self.device)
+                    for _ in range(self.n_blocks)
+                ]
+                self._blk_w2_pm = [
+                    torch.empty((2, self.h_dim // 2, 2 * self.h_dim), dtype=torch.bfloat16, device=self.device)
+                    for _ in range(self.n_blocks)
+                ]
+                self._snap_blk_w1_pm = [torch.empty_like(t) for t in self._blk_w1_pm]
+                self._snap_blk_w2_pm = [torch.empty_like(t) for t in self._blk_w2_pm]
+                self._dw_blk_w1_pm = [torch.empty_like(t) for t in self._blk_w1_pm]
+                self._dw_blk_w2_pm = [torch.empty_like(t) for t in self._blk_w2_pm]
+            if self.has_goal_enc:
+                gb = self._goal_basis
+                assert gb is not None
+                if len(self._ge_idx) > 0:
+                    ge0_m = self.goal_enc_hidden[0] // 2
+                    self._ge0_wp = torch.zeros((ge0_m, gb.d_plus_pad), dtype=torch.bfloat16, device=self.device)
+                    self._ge0_wm = torch.zeros((ge0_m, gb.d_minus_pad), dtype=torch.bfloat16, device=self.device)
+                    self._snap_ge0_wp = torch.zeros_like(self._ge0_wp)
+                    self._snap_ge0_wm = torch.zeros_like(self._ge0_wm)
+                    self._dw_ge0_wp = torch.empty_like(self._ge0_wp)
+                    self._dw_ge0_wm = torch.empty_like(self._ge0_wm)
+                    self._ge_w_pm = [
+                        torch.empty((2, self.goal_enc_hidden[i] // 2, self.goal_enc_hidden[i - 1] // 2), dtype=torch.bfloat16, device=self.device)
+                        for i in range(1, len(self._ge_idx))
+                    ]
+                    self._snap_ge_w_pm = [torch.empty_like(t) for t in self._ge_w_pm]
+                    self._dw_ge_w_pm = [torch.empty_like(t) for t in self._ge_w_pm]
+                    self._ge_out_w_pm = torch.empty(
+                        (2, self.goal_enc_dim // 2, self.goal_enc_hidden[-1] // 2), dtype=torch.bfloat16, device=self.device
+                    )
+                    self._snap_ge_out_w_pm = torch.empty_like(self._ge_out_w_pm)
+                    self._dw_ge_out_w_pm = torch.empty_like(self._ge_out_w_pm)
+                else:
+                    self._ge_out_wp = torch.zeros((self.goal_enc_dim // 2, gb.d_plus_pad), dtype=torch.bfloat16, device=self.device)
+                    self._ge_out_wm = torch.zeros((self.goal_enc_dim // 2, gb.d_minus_pad), dtype=torch.bfloat16, device=self.device)
+                    self._snap_ge_out_wp = torch.zeros_like(self._ge_out_wp)
+                    self._snap_ge_out_wm = torch.zeros_like(self._ge_out_wm)
+                    self._dw_ge_out_wp = torch.empty_like(self._ge_out_wp)
+                    self._dw_ge_out_wm = torch.empty_like(self._ge_out_wm)
+            # EMA (target) sym shadows for RealPhysicsEMAStream & G1CudaFullLibraryExam (1.8x faster eval!)
+            if self.pack.has_target:
+                self._tgt_emb_wp = torch.zeros_like(self._emb_wp)
+                self._tgt_emb_wm = torch.zeros_like(self._emb_wm)
+                if self.is_pyramid:
+                    self._tgt_pyr_w_pm = [torch.empty_like(t) for t in self._pyr_w_pm]
+                else:
+                    self._tgt_blk_w1_pm = [torch.empty_like(t) for t in self._blk_w1_pm]
+                    self._tgt_blk_w2_pm = [torch.empty_like(t) for t in self._blk_w2_pm]
+                if self.has_goal_enc:
+                    if len(self._ge_idx) > 0:
+                        self._tgt_ge0_wp = torch.zeros_like(self._ge0_wp)
+                        self._tgt_ge0_wm = torch.zeros_like(self._ge0_wm)
+                        self._tgt_ge_w_pm = [torch.empty_like(t) for t in self._ge_w_pm]
+                        self._tgt_ge_out_w_pm = torch.empty_like(self._ge_out_w_pm)
+                    else:
+                        self._tgt_ge_out_wp = torch.zeros_like(self._ge_out_wp)
+                        self._tgt_ge_out_wm = torch.zeros_like(self._ge_out_wm)
+
         self.pack.register_post_sync_fn(self._sync_padded_shadows)
 
         # Pre-allocated BF16 dW scratch per linear layer (eliminates 216 .float() casts/iter!)
@@ -1323,6 +1617,8 @@ class FastActor:
             self._snap_emb_w_pad_bf16.copy_(self._emb_w_pad_bf16)
         else:
             self._snap_emb_w_pad_bf16 = self._snap_views_bf16[self._i_emb_w]
+        if self.use_sym_fast_gemm:
+            self._copy_sym_to_snap()
 
         self._ws_cache: dict[tuple[int, int], _ActorWorkspace] = {}
         self._defer_slab_cache: dict[tuple[int, int, int], _ActorDeferredSlab] = {}
@@ -1331,13 +1627,77 @@ class FastActor:
         self._block_z = max(32, int(triton.next_power_of_2(self.goal_enc_dim))) if self.has_goal_enc else 32
 
     @torch.no_grad()
+    def _copy_sym_to_snap(self) -> None:
+        self._snap_emb_wp.copy_(self._emb_wp)
+        self._snap_emb_wm.copy_(self._emb_wm)
+        if self.is_pyramid:
+            for s, d in zip(self._pyr_w_pm, self._snap_pyr_w_pm, strict=True):
+                d.copy_(s)
+        else:
+            for s, d in zip(self._blk_w1_pm, self._snap_blk_w1_pm, strict=True):
+                d.copy_(s)
+            for s, d in zip(self._blk_w2_pm, self._snap_blk_w2_pm, strict=True):
+                d.copy_(s)
+        if self.has_goal_enc:
+            if len(self._ge_idx) > 0:
+                self._snap_ge0_wp.copy_(self._ge0_wp)
+                self._snap_ge0_wm.copy_(self._ge0_wm)
+                for s, d in zip(self._ge_w_pm, self._snap_ge_w_pm, strict=True):
+                    d.copy_(s)
+                self._snap_ge_out_w_pm.copy_(self._ge_out_w_pm)
+            else:
+                self._snap_ge_out_wp.copy_(self._ge_out_wp)
+                self._snap_ge_out_wm.copy_(self._ge_out_wm)
+
+    @torch.no_grad()
     def _sync_padded_shadows(self) -> None:
-        self._head_w_pad_bf16[: self.a_dim].copy_(self.pack.param_views_bf16[self._i_mean_w])
-        self._head_w_pad_bf16[self.a_dim_pad : self.a_dim_pad + self.a_dim].copy_(
-            self.pack.param_views_bf16[self._i_std_w]
-        )
+        w32 = self.pack.param_views_fp32
+        w16 = self.pack.param_views_bf16
+        self._head_w_pad_bf16[: self.a_dim].copy_(w16[self._i_mean_w])
+        self._head_w_pad_bf16[self.a_dim_pad : self.a_dim_pad + self.a_dim].copy_(w16[self._i_std_w])
         if self._has_emb_pad:
-            self._emb_w_pad_bf16[:, : self.trunk_in_dim].copy_(self.pack.param_views_bf16[self._i_emb_w])
+            self._emb_w_pad_bf16[:, : self.trunk_in_dim].copy_(w16[self._i_emb_w])
+        if self.use_sym_fast_gemm:
+            assert self._trunk_basis is not None
+            pack_sym_weight_gen(w32[self._i_emb_w], self._trunk_basis, self._emb_wp, self._emb_wm)
+            if self.is_pyramid:
+                for k, pi in enumerate(self._pyr_idx):
+                    pack_sym_weight_swap(w32[pi["w"]], self._pyr_w_pm[k])
+            else:
+                for k, bi in enumerate(self._blk_idx):
+                    pack_sym_weight_swap(w32[bi["w1"]], self._blk_w1_pm[k])
+                    pack_sym_weight_swap(w32[bi["w2"]], self._blk_w2_pm[k])
+            if self.has_goal_enc:
+                assert self._goal_basis is not None
+                if len(self._ge_idx) > 0:
+                    pack_sym_weight_gen(w32[self._ge_idx[0]["w"]], self._goal_basis, self._ge0_wp, self._ge0_wm)
+                    for i in range(1, len(self._ge_idx)):
+                        pack_sym_weight_swap(w32[self._ge_idx[i]["w"]], self._ge_w_pm[i - 1])
+                    pack_sym_weight_swap(w32[self._i_ge_out_w], self._ge_out_w_pm)
+                else:
+                    pack_sym_weight_gen(w32[self._i_ge_out_w], self._goal_basis, self._ge_out_wp, self._ge_out_wm)
+            if self.pack.has_target:
+                t32 = self.pack.tgt_views_fp32
+                t16 = self.pack.tgt_views_bf16
+                self._tgt_head_w_pad_bf16[: self.a_dim].copy_(t16[self._i_mean_w])
+                self._tgt_head_w_pad_bf16[self.a_dim_pad : self.a_dim_pad + self.a_dim].copy_(t16[self._i_std_w])
+                pack_sym_weight_gen(t32[self._i_emb_w], self._trunk_basis, self._tgt_emb_wp, self._tgt_emb_wm)
+                if self.is_pyramid:
+                    for k, pi in enumerate(self._pyr_idx):
+                        pack_sym_weight_swap(t32[pi["w"]], self._tgt_pyr_w_pm[k])
+                else:
+                    for k, bi in enumerate(self._blk_idx):
+                        pack_sym_weight_swap(t32[bi["w1"]], self._tgt_blk_w1_pm[k])
+                        pack_sym_weight_swap(t32[bi["w2"]], self._tgt_blk_w2_pm[k])
+                if self.has_goal_enc:
+                    assert self._goal_basis is not None
+                    if len(self._ge_idx) > 0:
+                        pack_sym_weight_gen(t32[self._ge_idx[0]["w"]], self._goal_basis, self._tgt_ge0_wp, self._tgt_ge0_wm)
+                        for i in range(1, len(self._ge_idx)):
+                            pack_sym_weight_swap(t32[self._ge_idx[i]["w"]], self._tgt_ge_w_pm[i - 1])
+                        pack_sym_weight_swap(t32[self._i_ge_out_w], self._tgt_ge_out_w_pm)
+                    else:
+                        pack_sym_weight_gen(t32[self._i_ge_out_w], self._goal_basis, self._tgt_ge_out_wp, self._tgt_ge_out_wm)
 
     def get_workspace(self, batch: int, slot: int = 0) -> _ActorWorkspace:
         key = (int(batch), int(slot))
@@ -1354,6 +1714,8 @@ class FastActor:
                 goal_enc_dim=self.goal_enc_dim,
                 goal_enc_hidden=self.goal_enc_hidden,
                 hidden_dims=self.hidden_dims,
+                sym_trunk_basis=self._trunk_basis,
+                sym_goal_basis=self._goal_basis,
             )
             self._ws_cache[key] = ws
         return ws
@@ -1378,6 +1740,8 @@ class FastActor:
         self._snap_head_w_pad_bf16.copy_(self._head_w_pad_bf16)
         if self._has_emb_pad:
             self._snap_emb_w_pad_bf16.copy_(self._emb_w_pad_bf16)
+        if self.use_sym_fast_gemm:
+            self._copy_sym_to_snap()
 
     def alloc_grad_buffer(self) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Allocate a separate contiguous FP32 grad buffer + views matching pack.offsets (for V6)."""
@@ -1385,16 +1749,204 @@ class FastActor:
         views = [buf[s:e].view(shp) for s, e, shp in self.pack.offsets]
         return buf, views
 
-    def _views(self, use_snapshot: bool) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+    def _views(
+        self, use_snapshot: bool, *, use_target: bool = False
+    ) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+        if use_target and self.pack.has_target:
+            return self.pack.tgt_views_fp32, self.pack.tgt_views_bf16
         if use_snapshot:
             return self._snap_views_fp32, self._snap_views_bf16
         return self.pack.param_views_fp32, self.pack.param_views_bf16
 
-    def _head_w_pad(self, use_snapshot: bool) -> torch.Tensor:
+    def _head_w_pad(self, use_snapshot: bool, *, use_target: bool = False) -> torch.Tensor:
+        if use_target and self.pack.has_target:
+            return self._tgt_head_w_pad_bf16
         return self._snap_head_w_pad_bf16 if use_snapshot else self._head_w_pad_bf16
 
     def _emb_w_pad(self, use_snapshot: bool) -> torch.Tensor:
         return self._snap_emb_w_pad_bf16 if use_snapshot else self._emb_w_pad_bf16
+
+    @torch.no_grad()
+    def _trunk_fwd_sym(
+        self,
+        obs: torch.Tensor,
+        ws: _ActorWorkspace,
+        *,
+        use_snapshot: bool = False,
+        use_target: bool = False,
+        obs_norm_override: FastRunningNorm | None = None,
+    ) -> None:
+        """Exact Involution Eigenspace (Sym-Hadamard) Actor forward (2.00x fewer GEMM FLOPs!)."""
+        use_t = bool(use_target and self.pack.has_target)
+        w32, _ = self._views(use_snapshot, use_target=use_t)
+        on = obs_norm_override if obs_norm_override is not None else self.obs_norm
+        tb = self._trunk_basis
+        assert tb is not None
+
+        # 1. Input obs_norm + optional GoalBottleneckEncoder + Trunk Emb RMSNorm -> (ws.x_p, ws.x_m)
+        if self.has_goal_enc:
+            gb = self._goal_basis
+            assert gb is not None
+            fused_obs_norm_split_ge_rms_sym_fwd(
+                obs,
+                on,
+                w32[self._i_ge_in_w],
+                gb,
+                ws.x_in,
+                ws.g_x_in,
+                ws.g_in_p,
+                ws.g_in_m,
+                ws.g_in_r,
+                prop_dim=self.prop_dim,
+                goal_dim=self.goal_dim,
+                trunk_in_dim=self.trunk_in_dim,
+            )
+            n_ge = len(self._ge_idx)
+            if n_ge > 0:
+                ge0_wp = self._tgt_ge0_wp if use_t else (self._snap_ge0_wp if use_snapshot else self._ge0_wp)
+                ge0_wm = self._tgt_ge0_wm if use_t else (self._snap_ge0_wm if use_snapshot else self._ge0_wm)
+                ge_w_pm = self._tgt_ge_w_pm if use_t else (self._snap_ge_w_pm if use_snapshot else self._ge_w_pm)
+                ge_out_w_pm = self._tgt_ge_out_w_pm if use_t else (self._snap_ge_out_w_pm if use_snapshot else self._ge_out_w_pm)
+
+                torch.mm(ws.g_in_p, ge0_wp.t(), out=ws.g_z_pm[0][0])
+                torch.mm(ws.g_in_m, ge0_wm.t(), out=ws.g_z_pm[0][1])
+                ge0 = self._ge_idx[0]
+                unit_ln_fwd_sym(
+                    ws.g_z_pm[0], w32[ge0["ln_w"]], w32[ge0["ln_b"]],
+                    ws.g_a_pm[0], ws.g_m[0], ws.g_r[0], act_silu=True,
+                )
+                for i in range(1, n_ge):
+                    ge = self._ge_idx[i]
+                    torch.bmm(ws.g_a_pm[i - 1], ge_w_pm[i - 1].transpose(1, 2), out=ws.g_z_pm[i])
+                    unit_ln_fwd_sym(
+                        ws.g_z_pm[i], w32[ge["ln_w"]], w32[ge["ln_b"]],
+                        ws.g_a_pm[i], ws.g_m[i], ws.g_r[i], act_silu=True,
+                    )
+                torch.bmm(ws.g_a_pm[-1], ge_out_w_pm.transpose(1, 2), out=ws.z_raw_pm)
+            else:
+                ge_out_wp = self._tgt_ge_out_wp if use_t else (self._snap_ge_out_wp if use_snapshot else self._ge_out_wp)
+                ge_out_wm = self._tgt_ge_out_wm if use_t else (self._snap_ge_out_wm if use_snapshot else self._ge_out_wm)
+                torch.mm(ws.g_in_p, ge_out_wp.t(), out=ws.z_raw_pm[0])
+                torch.mm(ws.g_in_m, ge_out_wm.t(), out=ws.z_raw_pm[1])
+
+            fused_goal_tanh_emb_rms_sym_fwd(
+                ws.z_raw_pm,
+                w32[self._i_ge_out_b],
+                w32[self._i_emb_ln_w],
+                tb,
+                ws.z_fp32,
+                ws.x_in,
+                ws.x_p,
+                ws.x_m,
+                ws.emb_r,
+                prop_dim=self.prop_dim,
+                z_dim=self.goal_enc_dim,
+                trunk_in_dim=self.trunk_in_dim,
+            )
+        else:
+            fused_obs_norm_ens_rms_sym_fwd(
+                obs,
+                on,
+                w32[self._i_emb_ln_w].unsqueeze(0),
+                tb,
+                ws.x_p.unsqueeze(0),
+                ws.x_m.unsqueeze(0),
+                cobs_norm_out=ws.x_in,
+                rstd_out=ws.emb_r.unsqueeze(0),
+                eps=1e-6,
+            )
+
+        # 2. Trunk: Asymmetric Pyramid MLP OR SimBa ResNet in exact Hadamard [2, B, M] space!
+        emb_wp = self._tgt_emb_wp if use_t else (self._snap_emb_wp if use_snapshot else self._emb_wp)
+        emb_wm = self._tgt_emb_wm if use_t else (self._snap_emb_wm if use_snapshot else self._emb_wm)
+        if self.is_pyramid:
+            pyr_w_pm = self._tgt_pyr_w_pm if use_t else (self._snap_pyr_w_pm if use_snapshot else self._pyr_w_pm)
+            torch.mm(ws.x_p, emb_wp.t(), out=ws.p_z_pm[0][0])
+            torch.mm(ws.x_m, emb_wm.t(), out=ws.p_z_pm[0][1])
+            unit_ln_fwd_sym(
+                ws.p_z_pm[0], w32[self._i_emb_act_ln_w], w32[self._i_emb_act_ln_b],
+                ws.p_a_pm[0], ws.p_m[0], ws.p_r[0], act_silu=True,
+            )
+            for k, pi in enumerate(self._pyr_idx):
+                # On sm_120: 2mm beats bmm on Pyr1 (K=512, N=256: 9.78 vs 12.59 us); bmm wins on Pyr0/Pyr2
+                if self.hidden_dims[k] == 1024 and self.hidden_dims[k + 1] == 512:
+                    torch.mm(ws.p_a_pm[k][0], pyr_w_pm[k][0].t(), out=ws.p_z_pm[k + 1][0])
+                    torch.mm(ws.p_a_pm[k][1], pyr_w_pm[k][1].t(), out=ws.p_z_pm[k + 1][1])
+                else:
+                    torch.bmm(ws.p_a_pm[k], pyr_w_pm[k].transpose(1, 2), out=ws.p_z_pm[k + 1])
+                unit_ln_fwd_sym(
+                    ws.p_z_pm[k + 1], w32[pi["ln_w"]], w32[pi["ln_b"]],
+                    ws.p_a_pm[k + 1], ws.p_m[k + 1], ws.p_r[k + 1], act_silu=True,
+                )
+            h_trunk_out_pm = ws.p_a_pm[-1]
+        else:
+            blk_w1_pm = self._tgt_blk_w1_pm if use_t else (self._snap_blk_w1_pm if use_snapshot else self._blk_w1_pm)
+            blk_w2_pm = self._tgt_blk_w2_pm if use_t else (self._snap_blk_w2_pm if use_snapshot else self._blk_w2_pm)
+            torch.mm(ws.x_p, emb_wp.t(), out=ws.h_in_pm[0][0])
+            torch.mm(ws.x_m, emb_wm.t(), out=ws.h_in_pm[0][1])
+            for k in range(self.n_blocks):
+                bi = self._blk_idx[k]
+                torch.bmm(ws.h_in_pm[k], blk_w1_pm[k].transpose(1, 2), out=ws.z1_pm[k])
+                unit_ln_fwd_sym(
+                    ws.z1_pm[k], w32[bi["ln1_w"]], w32[bi["ln1_b"]],
+                    ws.a1_pm[k], ws.m1[k], ws.r1[k], act_silu=True,
+                )
+                torch.bmm(ws.a1_pm[k], blk_w2_pm[k].transpose(1, 2), out=ws.z2_pm[k])
+                unit_ln_fwd_sym(
+                    ws.z2_pm[k], w32[bi["ln2_w"]], w32[bi["ln2_b"]],
+                    ws.h_in_pm[k + 1], ws.m2[k], ws.r2[k], act_silu=True, res_pm=ws.h_in_pm[k],
+                )
+            h_trunk_out_pm = ws.h_in_pm[self.n_blocks]
+
+        # 3. Fused Post-RMSNorm Hadamard -> Primal [B, out_h_dim] + Aligned Policy Head [B, 64]
+        unit_rms_fwd_sym_to_primal(h_trunk_out_pm, w32[self._i_post_w], ws.h_post, ws.post_r)
+        torch.mm(ws.h_post, self._head_w_pad(use_snapshot, use_target=use_t).t(), out=ws.msraw_pad)
+
+    @torch.no_grad()
+    def eval_det_in_place(
+        self,
+        obs: torch.Tensor,
+        out_action: torch.Tensor,
+        *,
+        use_ema: bool = True,
+        obs_norm_override: FastRunningNorm | None = None,
+        slot: int = 101,
+    ) -> torch.Tensor:
+        """Zero-alloc deterministic eval (EMA or online) using Sym-Eigenspace when enabled!"""
+        b = int(obs.shape[0])
+        ws = self.get_workspace(b, slot=slot)
+        use_t = bool(use_ema and self.pack.has_target)
+        if self.use_sym_fast_gemm and ws.use_sym_fast:
+            self._trunk_fwd_sym(obs, ws, use_snapshot=False, use_target=use_t, obs_norm_override=obs_norm_override)
+        else:
+            assert not use_t, "eval_det_in_place(use_ema=True) requires use_sym_fast_gemm=True"
+            self._trunk_fwd(obs, ws, use_snapshot=False)
+        w32, _ = self._views(False, use_target=use_t)
+        _packed_policy_head_fwd_kernel[(triton.cdiv(b, 8),)](
+            ws.msraw_pad,
+            w32[self._i_mean_b],
+            w32[self._i_std_b],
+            out_action,  # unused when DETERMINISTIC=True
+            out_action,
+            ws.logp,
+            ws.raw_a,
+            ws.lstd,
+            ws.th,
+            b,
+            self.a_dim,
+            self.a_dim_pad,
+            self.mean_scale,
+            self.std_scale,
+            self.log_std_min,
+            self.log_std_max,
+            self.action_head_beta,
+            HEAD_MODE=self._head_mode,
+            DETERMINISTIC=True,
+            TILE_R=8,
+            BLOCK_A=self._block_a,
+            num_warps=4,
+        )
+        return out_action
 
     @torch.no_grad()
     def _trunk_fwd(
@@ -1404,6 +1956,9 @@ class FastActor:
         *,
         use_snapshot: bool = False,
     ) -> None:
+        if self.use_sym_fast_gemm and ws.use_sym_fast:
+            self._trunk_fwd_sym(obs, ws, use_snapshot=use_snapshot)
+            return
         b = int(obs.shape[0])
         w32, w16 = self._views(use_snapshot)
 
@@ -1650,6 +2205,399 @@ class FastActor:
         return ws.act, ws.logp
 
     @torch.no_grad()
+    def _sample_bwd_sym(
+        self,
+        d_act: torch.Tensor,
+        d_logp: torch.Tensor | None,
+        eps: torch.Tensor,
+        ws: _ActorWorkspace,
+        *,
+        deterministic: bool = False,
+        do_dw: bool = True,
+        d_obs_out: torch.Tensor | None = None,
+        use_snapshot: bool = False,
+        grad_views: list[torch.Tensor] | None = None,
+        defer_dw: bool | None = None,
+        step_idx: int = 0,
+        dw_weight: float = 1.0,
+        is_first_deferred: bool = False,
+    ) -> None:
+        """Exact Involution Eigenspace Actor backward (+ hoisted batched GoalEncoder backward!)."""
+        b = ws.batch
+        w32, _ = self._views(use_snapshot)
+        head_w_pad = self._head_w_pad(use_snapshot)
+        use_defer = bool(do_dw and (self.accumulate_dw_deferred if defer_dw is None else defer_dw))
+
+        slab: _ActorDeferredSlab | None = None
+        if use_defer:
+            slab = ws._defer_slab if ws._defer_slab is not None else self._active_defer_slab
+            assert slab is not None and slab.batch == b and slab.use_sym_fast
+            self._active_defer_slab = slab
+            s_idx = ws._defer_step_idx if ws._defer_step_idx >= 0 else int(step_idx)
+            p_accum = not bool(is_first_deferred)
+            g32 = None
+            g_scale = float(dw_weight)
+            inv_g_scale = (1.0 / g_scale) if g_scale != 1.0 else 1.0
+            immediate_dw = False
+        else:
+            s_idx = 0
+            p_accum = False
+            g32 = (grad_views if grad_views is not None else self.pack.grad_views_fp32) if do_dw else None
+            g_scale = 1.0
+            inv_g_scale = 1.0
+            immediate_dw = bool(do_dw)
+
+        # 1. Packed Policy Head Backward (256-CTA saturated on RTX 5090!)
+        if use_defer:
+            assert slab is not None
+            head_mode_b = 3 if p_accum else 2
+            head_grid = slab.g_head
+            pdmb_t = slab.pdmb
+            pdsb_t = slab.pdsb
+        elif immediate_dw:
+            head_mode_b = 1
+            head_grid = min(triton.cdiv(b, 8), 256)
+            pdmb_t = w32[self._i_mean_b]
+            pdsb_t = w32[self._i_std_b]
+        else:
+            head_mode_b = 0
+            head_grid = triton.cdiv(b, 4)
+            pdmb_t = w32[self._i_mean_b]
+            pdsb_t = w32[self._i_std_b]
+
+        dmsraw_dst = slab.dmsraw_pad_all[s_idx] if (use_defer and slab is not None and ws._defer_slab is None) else ws.dmsraw_pad
+        _packed_policy_head_bwd_kernel[(head_grid,)](
+            d_act,
+            d_logp if d_logp is not None else ws.logp,
+            eps,
+            ws.act,
+            ws.raw_a,
+            ws.lstd,
+            ws.th,
+            dmsraw_dst,
+            g32[self._i_mean_b] if g32 is not None else w32[self._i_mean_b],
+            g32[self._i_std_b] if g32 is not None else w32[self._i_std_b],
+            pdmb_t,
+            pdsb_t,
+            b,
+            self.a_dim,
+            self.a_dim_pad,
+            self.mean_scale,
+            self.std_scale,
+            self.log_std_min,
+            self.log_std_max,
+            self.action_head_beta,
+            g_scale,
+            HEAD_MODE=self._head_mode,
+            HAS_DLOGP=(d_logp is not None),
+            DETERMINISTIC=deterministic,
+            HAS_GSCALE=(g_scale != 1.0),
+            MODE=head_mode_b,
+            GRID_G=head_grid,
+            BLOCK_A=self._block_a,
+            num_warps=2,
+        )
+
+        torch.mm(dmsraw_dst, head_w_pad, out=ws.gh)
+        if immediate_dw:
+            assert g32 is not None
+            torch.mm(dmsraw_dst.t(), ws.h_post, out=self._dw_head_pad_bf16)
+            g32[self._i_mean_w].add_(self._dw_head_pad_bf16[: self.a_dim])
+            if not deterministic:
+                g32[self._i_std_w].add_(
+                    self._dw_head_pad_bf16[self.a_dim_pad : self.a_dim_pad + self.a_dim]
+                )
+        elif use_defer and slab is not None and ws._defer_slab is None:
+            slab.h_post_all[s_idx].copy_(ws.h_post)
+
+        # 2. Fused Post-RMSNorm Primal -> Hadamard backward
+        h_trunk_out_pm = ws.p_a_pm[-1] if self.is_pyramid else ws.h_in_pm[self.n_blocks]
+        unit_rms_bwd_primal_to_sym(
+            ws.gh,
+            h_trunk_out_pm,
+            w32[self._i_post_w],
+            ws.post_r,
+            ws.gh_tmp_pm,
+            g32[self._i_post_w] if g32 is not None else None,
+            partial_dw=(slab.partial_dw[self._i_post_w] if (use_defer and slab is not None) else None),
+            partial_accum=p_accum,
+            partial_grid=(slab.partial_grid[self._i_post_w] if (use_defer and slab is not None) else 0),
+        )
+
+        # 3. Trunk backward in exact Hadamard [2, B, M] space!
+        if self.is_pyramid:
+            pyr_w_pm = self._snap_pyr_w_pm if use_snapshot else self._pyr_w_pm
+            gh_p = ws.gh_tmp_pm
+            for k in range(len(self._pyr_idx) - 1, -1, -1):
+                pi = self._pyr_idx[k]
+                gp_z_dst = slab.gp_z_pm_all[k + 1][:, s_idx] if (use_defer and slab is not None and ws._defer_slab is None) else ws.gp_z_pm[k + 1]
+                unit_ln_bwd_sym(
+                    gh_p,
+                    ws.p_z_pm[k + 1],
+                    w32[pi["ln_w"]],
+                    w32[pi["ln_b"]],
+                    ws.p_m[k + 1],
+                    ws.p_r[k + 1],
+                    gp_z_dst,
+                    g32[pi["ln_w"]] if g32 is not None else None,
+                    g32[pi["ln_b"]] if g32 is not None else None,
+                    act_silu=True,
+                    partial_dw=(slab.partial_dw[pi["ln_w"]] if (use_defer and slab is not None) else None),
+                    partial_db=(slab.partial_db[pi["ln_b"]] if (use_defer and slab is not None) else None),
+                    partial_accum=p_accum,
+                    partial_grid=(slab.partial_grid[pi["ln_w"]] if (use_defer and slab is not None) else 0),
+                )
+                # On sm_120: 2mm CRUSHES NN bmm on Pyr0 dX (28.3 vs 46.9 us) and Pyr1 dX (10.6 vs 13.9 us)!
+                if self.hidden_dims[k + 1] >= 512:
+                    torch.mm(gp_z_dst[0], pyr_w_pm[k][0], out=ws.gp_a_pm[k][0])
+                    torch.mm(gp_z_dst[1], pyr_w_pm[k][1], out=ws.gp_a_pm[k][1])
+                else:
+                    torch.bmm(gp_z_dst, pyr_w_pm[k], out=ws.gp_a_pm[k])
+                if immediate_dw:
+                    assert g32 is not None
+                    dw_pm = self._dw_pyr_w_pm[k]
+                    torch.mm(gp_z_dst[0].t(), ws.p_a_pm[k][0], out=dw_pm[0])
+                    torch.mm(gp_z_dst[1].t(), ws.p_a_pm[k][1], out=dw_pm[1])
+                    add_sym_dw_swap(dw_pm, g32[pi["w"]])
+                elif use_defer and slab is not None and ws._defer_slab is None:
+                    slab.p_a_pm_all[k][:, s_idx].copy_(ws.p_a_pm[k])
+                gh_p = ws.gp_a_pm[k]
+
+            gp_z0_dst = slab.gp_z_pm_all[0][:, s_idx] if (use_defer and slab is not None and ws._defer_slab is None) else ws.gp_z_pm[0]
+            unit_ln_bwd_sym(
+                gh_p,
+                ws.p_z_pm[0],
+                w32[self._i_emb_act_ln_w],
+                w32[self._i_emb_act_ln_b],
+                ws.p_m[0],
+                ws.p_r[0],
+                gp_z0_dst,
+                g32[self._i_emb_act_ln_w] if g32 is not None else None,
+                g32[self._i_emb_act_ln_b] if g32 is not None else None,
+                act_silu=True,
+                partial_dw=(slab.partial_dw[self._i_emb_act_ln_w] if (use_defer and slab is not None) else None),
+                partial_db=(slab.partial_db[self._i_emb_act_ln_b] if (use_defer and slab is not None) else None),
+                partial_accum=p_accum,
+                partial_grid=(slab.partial_grid[self._i_emb_act_ln_w] if (use_defer and slab is not None) else 0),
+            )
+            gh_cur_pm = gp_z0_dst
+        else:
+            blk_w1_pm = self._snap_blk_w1_pm if use_snapshot else self._blk_w1_pm
+            blk_w2_pm = self._snap_blk_w2_pm if use_snapshot else self._blk_w2_pm
+            gh_cur_pm = ws.gh_tmp_pm
+            gh_other_pm = ws.gh_pm
+            for k in range(self.n_blocks - 1, -1, -1):
+                bi = self._blk_idx[k]
+                gz2_dst = slab.gz2_pm_all[k][:, s_idx] if (use_defer and slab is not None) else ws.gz2_pm
+                unit_ln_bwd_sym(
+                    gh_cur_pm,
+                    ws.z2_pm[k],
+                    w32[bi["ln2_w"]],
+                    w32[bi["ln2_b"]],
+                    ws.m2[k],
+                    ws.r2[k],
+                    gz2_dst,
+                    g32[bi["ln2_w"]] if g32 is not None else None,
+                    g32[bi["ln2_b"]] if g32 is not None else None,
+                    act_silu=True,
+                    partial_dw=(slab.partial_dw[bi["ln2_w"]] if (use_defer and slab is not None) else None),
+                    partial_db=(slab.partial_db[bi["ln2_b"]] if (use_defer and slab is not None) else None),
+                    partial_accum=p_accum,
+                    partial_grid=(slab.partial_grid[bi["ln2_w"]] if (use_defer and slab is not None) else 0),
+                )
+                torch.bmm(gz2_dst, blk_w2_pm[k], out=ws.ga1_pm)
+                if immediate_dw:
+                    assert g32 is not None
+                    dw_pm = self._dw_blk_w2_pm[k]
+                    torch.bmm(gz2_dst.transpose(1, 2), ws.a1_pm[k], out=dw_pm)
+                    add_sym_dw_swap(dw_pm, g32[bi["w2"]])
+                elif use_defer and slab is not None and ws._defer_slab is None:
+                    slab.a1_pm_all[k][:, s_idx].copy_(ws.a1_pm[k])
+
+                gz1_dst = slab.gz1_pm_all[k][:, s_idx] if (use_defer and slab is not None) else ws.gz1_pm
+                unit_ln_bwd_sym(
+                    ws.ga1_pm,
+                    ws.z1_pm[k],
+                    w32[bi["ln1_w"]],
+                    w32[bi["ln1_b"]],
+                    ws.m1[k],
+                    ws.r1[k],
+                    gz1_dst,
+                    g32[bi["ln1_w"]] if g32 is not None else None,
+                    g32[bi["ln1_b"]] if g32 is not None else None,
+                    act_silu=True,
+                    partial_dw=(slab.partial_dw[bi["ln1_w"]] if (use_defer and slab is not None) else None),
+                    partial_db=(slab.partial_db[bi["ln1_b"]] if (use_defer and slab is not None) else None),
+                    partial_accum=p_accum,
+                    partial_grid=(slab.partial_grid[bi["ln1_w"]] if (use_defer and slab is not None) else 0),
+                )
+                torch.baddbmm(gh_cur_pm, gz1_dst, blk_w1_pm[k], out=gh_other_pm)
+                if immediate_dw:
+                    assert g32 is not None
+                    dw_pm = self._dw_blk_w1_pm[k]
+                    torch.bmm(gz1_dst.transpose(1, 2), ws.h_in_pm[k], out=dw_pm)
+                    add_sym_dw_swap(dw_pm, g32[bi["w1"]])
+                elif use_defer and slab is not None and ws._defer_slab is None:
+                    slab.h_in_pm_all[k][:, s_idx].copy_(ws.h_in_pm[k])
+                gh_cur_pm, gh_other_pm = gh_other_pm, gh_cur_pm
+            if use_defer and slab is not None:
+                slab.gh_emb_pm_all[:, s_idx].copy_(gh_cur_pm)
+
+        # 4. Embedder backward (2 half-width GEMMs!) + Fused Emb-RMS / Hoisted GoalEncoder
+        tb = self._trunk_basis
+        assert tb is not None
+        emb_wp = self._snap_emb_wp if use_snapshot else self._emb_wp
+        emb_wm = self._snap_emb_wm if use_snapshot else self._emb_wm
+        if immediate_dw:
+            assert g32 is not None
+            torch.mm(gh_cur_pm[0].t(), ws.x_p, out=self._dw_emb_wp)
+            torch.mm(gh_cur_pm[1].t(), ws.x_m, out=self._dw_emb_wm)
+            add_sym_dw_gen(self._dw_emb_wp, self._dw_emb_wm, tb, g32[self._i_emb_w])
+        elif use_defer and slab is not None and ws._defer_slab is None:
+            slab.x_p_all[s_idx].copy_(ws.x_p)
+            slab.x_m_all[s_idx].copy_(ws.x_m)
+
+        if do_dw or d_obs_out is not None:
+            torch.mm(gh_cur_pm[0], emb_wp, out=ws.gx_p)
+            torch.mm(gh_cur_pm[1], emb_wm, out=ws.gx_m)
+            if self.has_goal_enc:
+                gz_dst = slab.gz_post_all[s_idx] if (use_defer and slab is not None and ws._defer_slab is None) else ws.gz_post
+                actor_emb_rms_bwd_sym_hoist(
+                    ws.gx_p,
+                    ws.gx_m,
+                    ws.x_in,
+                    w32[self._i_emb_ln_w],
+                    ws.emb_r,
+                    tb,
+                    gz_dst,
+                    prop_dim=self.prop_dim,
+                    z_dim=self.goal_enc_dim,
+                    d_obs_out=d_obs_out,
+                    obs_norm=self.obs_norm,
+                    inv_g_scale=inv_g_scale,
+                    dw_out=(g32[self._i_emb_ln_w] if g32 is not None else None),
+                    partial_dw=(slab.partial_dw[self._i_emb_ln_w] if (use_defer and slab is not None) else None),
+                    partial_accum=p_accum,
+                    partial_grid=(slab.partial_grid[self._i_emb_ln_w] if (use_defer and slab is not None) else 0),
+                )
+                # V2.2: When hoist_goal_bwd=True in deferred BPTT, GoalEnc bwd runs ONCE batched in finalize_batched_dw!
+                if not (self.hoist_goal_bwd and use_defer):
+                    gb = self._goal_basis
+                    assert gb is not None
+                    dz_pre_dst = slab.dz_pre_pm_all[:, s_idx] if (use_defer and slab is not None and ws._defer_slab is None) else ws.dz_pre_pm
+                    goal_tanh_bwd_sym_batched(
+                        gz_dst,
+                        ws.z_fp32,
+                        dz_pre_dst,
+                        g32[self._i_ge_out_b] if g32 is not None else None,
+                    )
+                    n_ge = len(self._ge_idx)
+                    if n_ge > 0:
+                        ge_out_w_pm = self._snap_ge_out_w_pm if use_snapshot else self._ge_out_w_pm
+                        ge_w_pm = self._snap_ge_w_pm if use_snapshot else self._ge_w_pm
+                        ge0_wp = self._snap_ge0_wp if use_snapshot else self._ge0_wp
+                        ge0_wm = self._snap_ge0_wm if use_snapshot else self._ge0_wm
+                        if immediate_dw:
+                            assert g32 is not None
+                            torch.bmm(dz_pre_dst.transpose(1, 2), ws.g_a_pm[-1], out=self._dw_ge_out_w_pm)
+                            add_sym_dw_swap(self._dw_ge_out_w_pm, g32[self._i_ge_out_w])
+                        torch.bmm(dz_pre_dst, ge_out_w_pm, out=ws.dg_a_pm[-1])
+                        dg_cur = ws.dg_a_pm[-1]
+                        for i in range(n_ge - 1, -1, -1):
+                            ge = self._ge_idx[i]
+                            dg_z_dst = slab.dg_z_pm_all[i][:, s_idx] if (use_defer and slab is not None and ws._defer_slab is None) else ws.dg_z_pm[i]
+                            unit_ln_bwd_sym(
+                                dg_cur,
+                                ws.g_z_pm[i],
+                                w32[ge["ln_w"]],
+                                w32[ge["ln_b"]],
+                                ws.g_m[i],
+                                ws.g_r[i],
+                                dg_z_dst,
+                                g32[ge["ln_w"]] if g32 is not None else None,
+                                g32[ge["ln_b"]] if g32 is not None else None,
+                                act_silu=True,
+                                partial_dw=(slab.partial_dw[ge["ln_w"]] if (use_defer and slab is not None) else None),
+                                partial_db=(slab.partial_db[ge["ln_b"]] if (use_defer and slab is not None) else None),
+                                partial_accum=p_accum,
+                                partial_grid=(slab.partial_grid[ge["ln_w"]] if (use_defer and slab is not None) else 0),
+                            )
+                            if i > 0:
+                                if immediate_dw:
+                                    assert g32 is not None
+                                    torch.bmm(dg_z_dst.transpose(1, 2), ws.g_a_pm[i - 1], out=self._dw_ge_w_pm[i - 1])
+                                    add_sym_dw_swap(self._dw_ge_w_pm[i - 1], g32[ge["w"]])
+                                torch.bmm(dg_z_dst, ge_w_pm[i - 1], out=ws.dg_a_pm[i - 1])
+                                dg_cur = ws.dg_a_pm[i - 1]
+                            else:
+                                if immediate_dw:
+                                    assert g32 is not None
+                                    torch.mm(dg_z_dst[0].t(), ws.g_in_p, out=self._dw_ge0_wp)
+                                    torch.mm(dg_z_dst[1].t(), ws.g_in_m, out=self._dw_ge0_wm)
+                                    add_sym_dw_gen(self._dw_ge0_wp, self._dw_ge0_wm, gb, g32[ge["w"]])
+                                torch.mm(dg_z_dst[0], ge0_wp, out=ws.dg_in_p)
+                                torch.mm(dg_z_dst[1], ge0_wm, out=ws.dg_in_m)
+                    else:
+                        ge_out_wp = self._snap_ge_out_wp if use_snapshot else self._ge_out_wp
+                        ge_out_wm = self._snap_ge_out_wm if use_snapshot else self._ge_out_wm
+                        if immediate_dw:
+                            assert g32 is not None
+                            torch.mm(dz_pre_dst[0].t(), ws.g_in_p, out=self._dw_ge_out_wp)
+                            torch.mm(dz_pre_dst[1].t(), ws.g_in_m, out=self._dw_ge_out_wm)
+                            add_sym_dw_gen(self._dw_ge_out_wp, self._dw_ge_out_wm, gb, g32[self._i_ge_out_w])
+                        torch.mm(dz_pre_dst[0], ge_out_wp, out=ws.dg_in_p)
+                        torch.mm(dz_pre_dst[1], ge_out_wm, out=ws.dg_in_m)
+
+                    dg_x_dst = ws.dg_x_in if d_obs_out is not None else None
+                    unit_rms_bwd_sym_gen(
+                        ws.dg_in_p,
+                        ws.dg_in_m,
+                        ws.g_x_in,
+                        w32[self._i_ge_in_w],
+                        ws.g_in_r,
+                        gb,
+                        dg_x_dst,
+                        dw_out=(g32[self._i_ge_in_w] if g32 is not None else None),
+                        partial_dw=(slab.partial_dw[self._i_ge_in_w] if (use_defer and slab is not None) else None),
+                        partial_accum=p_accum,
+                        partial_grid=(slab.partial_grid[self._i_ge_in_w] if (use_defer and slab is not None) else 0),
+                    )
+                    if d_obs_out is not None:
+                        if self.obs_norm is not None:
+                            clip_lim = self.obs_norm.clip - 1e-3
+                            istd_g = self.obs_norm.inv_std[self.prop_dim :]
+                            gx_g = torch.where(
+                                ws.g_x_in.float().abs() < clip_lim,
+                                ws.dg_x_in * istd_g,
+                                torch.zeros_like(ws.dg_x_in),
+                            )
+                            if inv_g_scale != 1.0:
+                                gx_g.mul_(inv_g_scale)
+                            d_obs_out[:, self.prop_dim :].copy_(gx_g)
+                        else:
+                            if inv_g_scale != 1.0:
+                                torch.mul(ws.dg_x_in, inv_g_scale, out=d_obs_out[:, self.prop_dim :])
+                            else:
+                                d_obs_out[:, self.prop_dim :].copy_(ws.dg_x_in)
+            else:
+                unit_rms_bwd_sym_gen(
+                    ws.gx_p,
+                    ws.gx_m,
+                    ws.x_in,
+                    w32[self._i_emb_ln_w],
+                    ws.emb_r,
+                    tb,
+                    d_obs_out,
+                    dw_out=(g32[self._i_emb_ln_w] if g32 is not None else None),
+                    obs_norm=self.obs_norm,
+                    partial_dw=(slab.partial_dw[self._i_emb_ln_w] if (use_defer and slab is not None) else None),
+                    partial_accum=p_accum,
+                    partial_grid=(slab.partial_grid[self._i_emb_ln_w] if (use_defer and slab is not None) else 0),
+                    gx_scale=inv_g_scale,
+                    shared_x=False,
+                )
+
+    @torch.no_grad()
     def sample_bwd(
         self,
         d_act: torch.Tensor,
@@ -1667,6 +2615,14 @@ class FastActor:
         dw_weight: float = 1.0,
         is_first_deferred: bool = False,
     ) -> None:
+        if self.use_sym_fast_gemm and ws.use_sym_fast:
+            self._sample_bwd_sym(
+                d_act, d_logp, eps, ws,
+                deterministic=deterministic, do_dw=do_dw, d_obs_out=d_obs_out,
+                use_snapshot=use_snapshot, grad_views=grad_views, defer_dw=defer_dw,
+                step_idx=step_idx, dw_weight=dw_weight, is_first_deferred=is_first_deferred,
+            )
+            return
         b = ws.batch
         w32, w16 = self._views(use_snapshot)
         head_w_pad = self._head_w_pad(use_snapshot)
@@ -2105,6 +3061,250 @@ class FastActor:
                     self.obs_norm.apply_bwd_inplace(d_obs_out, ws.x_in, grad_scale=inv_g_scale)
 
     @torch.no_grad()
+    def _finalize_batched_dw_sym(
+        self,
+        h: int,
+        sl: _ActorDeferredSlab,
+        g32: list[torch.Tensor],
+        *,
+        deterministic: bool = False,
+    ) -> None:
+        """Exact Sym-Eigenspace batched H-step dW GEMMs (2.00x fewer FLOPs!) + hoisted 1-shot GoalEnc bwd!"""
+        m = h * sl.batch
+        w32 = self.pack.param_views_fp32
+        tb = self._trunk_basis
+        assert tb is not None
+
+        # 1. Policy head dW (primal [M, 64]^T @ [M, 256])
+        torch.mm(
+            sl.dmsraw_pad_all[:h].view(m, 2 * self.a_dim_pad).t(),
+            sl.h_post_all[:h].view(m, self.out_h_dim),
+            out=self._dw_head_pad_bf16,
+        )
+        g32[self._i_mean_w].add_(self._dw_head_pad_bf16[: self.a_dim])
+        if not deterministic:
+            g32[self._i_std_w].add_(
+                self._dw_head_pad_bf16[self.a_dim_pad : self.a_dim_pad + self.a_dim]
+            )
+
+        # 2. Saturated M=H*B Sym-Eigenspace Trunk dW GEMMs (2mm -> add_sym_dw_swap / add_sym_dw_gen!)
+        if self.is_pyramid:
+            assert self.hidden_dims is not None
+            for k, pi in enumerate(self._pyr_idx):
+                gp = sl.gp_z_pm_all[k + 1][:, :h].view(2, m, self.hidden_dims[k + 1] // 2)
+                pa = sl.p_a_pm_all[k][:, :h].view(2, m, self.hidden_dims[k] // 2)
+                dw_pm = self._dw_pyr_w_pm[k]
+                torch.mm(gp[0].t(), pa[0], out=dw_pm[0])
+                torch.mm(gp[1].t(), pa[1], out=dw_pm[1])
+                add_sym_dw_swap(dw_pm, g32[pi["w"]])
+            gh_emb = sl.gp_z_pm_all[0][:, :h].view(2, m, self.hidden_dims[0] // 2)
+        else:
+            for k, bi in enumerate(self._blk_idx):
+                gz2 = sl.gz2_pm_all[k][:, :h].view(2, m, self.h_dim // 2)
+                a1 = sl.a1_pm_all[k][:, :h].view(2, m, 2 * self.h_dim)
+                dw2 = self._dw_blk_w2_pm[k]
+                torch.mm(gz2[0].t(), a1[0], out=dw2[0])
+                torch.mm(gz2[1].t(), a1[1], out=dw2[1])
+                add_sym_dw_swap(dw2, g32[bi["w2"]])
+
+                gz1 = sl.gz1_pm_all[k][:, :h].view(2, m, 2 * self.h_dim)
+                hin = sl.h_in_pm_all[k][:, :h].view(2, m, self.h_dim // 2)
+                dw1 = self._dw_blk_w1_pm[k]
+                torch.mm(gz1[0].t(), hin[0], out=dw1[0])
+                torch.mm(gz1[1].t(), hin[1], out=dw1[1])
+                add_sym_dw_swap(dw1, g32[bi["w1"]])
+            gh_emb = sl.gh_emb_pm_all[:, :h].view(2, m, self.h_dim // 2)
+
+        torch.mm(gh_emb[0].t(), sl.x_p_all[:h].view(m, tb.d_plus_pad), out=self._dw_emb_wp)
+        torch.mm(gh_emb[1].t(), sl.x_m_all[:h].view(m, tb.d_minus_pad), out=self._dw_emb_wm)
+        add_sym_dw_gen(self._dw_emb_wp, self._dw_emb_wm, tb, g32[self._i_emb_w])
+
+        # 3. GoalBottleneckEncoder: V2.2 ONE-SHOT hoisted batched bwd at M=H*B (skips dg_x_in!)
+        if self.has_goal_enc:
+            gb = self._goal_basis
+            assert gb is not None
+            z_half = self.goal_enc_dim // 2
+            n_ge = len(self._ge_idx)
+            if self.hoist_goal_bwd:
+                dz_pm = sl.dz_pre_pm_all[:, :h].view(2, m, z_half)
+                goal_tanh_bwd_sym_batched(
+                    sl.gz_post_all[:h].view(m, self.goal_enc_dim),
+                    sl.z_fp32_all[:h].view(m, self.goal_enc_dim),
+                    dz_pm,
+                    g32[self._i_ge_out_b],
+                )
+                if n_ge > 0:
+                    h_ge_last = sl.g_a_pm_all[-1][:, :h].view(2, m, self.goal_enc_hidden[-1] // 2)
+                    torch.mm(dz_pm[0].t(), h_ge_last[0], out=self._dw_ge_out_w_pm[0])
+                    torch.mm(dz_pm[1].t(), h_ge_last[1], out=self._dw_ge_out_w_pm[1])
+                    add_sym_dw_swap(self._dw_ge_out_w_pm, g32[self._i_ge_out_w])
+
+                    dg_cur = sl.dg_a_pm_batched[-1][:, :m]
+                    torch.mm(dz_pm[0], self._ge_out_w_pm[0], out=dg_cur[0])
+                    torch.mm(dz_pm[1], self._ge_out_w_pm[1], out=dg_cur[1])
+                    for i in range(n_ge - 1, -1, -1):
+                        ge = self._ge_idx[i]
+                        eh_h = self.goal_enc_hidden[i] // 2
+                        dg_z = sl.dg_z_pm_all[i][:, :h].view(2, m, eh_h)
+                        unit_ln_bwd_sym(
+                            dg_cur,
+                            sl.g_z_pm_all[i][:, :h].view(2, m, eh_h),
+                            w32[ge["ln_w"]],
+                            w32[ge["ln_b"]],
+                            sl.g_m_all[i][:h].view(m),
+                            sl.g_r_all[i][:h].view(m),
+                            dg_z,
+                            g32[ge["ln_w"]],
+                            g32[ge["ln_b"]],
+                            act_silu=True,
+                        )
+                        if i > 0:
+                            h_prev = sl.g_a_pm_all[i - 1][:, :h].view(2, m, self.goal_enc_hidden[i - 1] // 2)
+                            dw_g = self._dw_ge_w_pm[i - 1]
+                            torch.mm(dg_z[0].t(), h_prev[0], out=dw_g[0])
+                            torch.mm(dg_z[1].t(), h_prev[1], out=dw_g[1])
+                            add_sym_dw_swap(dw_g, g32[ge["w"]])
+                            dg_next = sl.dg_a_pm_batched[i - 1][:, :m]
+                            torch.mm(dg_z[0], self._ge_w_pm[i - 1][0], out=dg_next[0])
+                            torch.mm(dg_z[1], self._ge_w_pm[i - 1][1], out=dg_next[1])
+                            dg_cur = dg_next
+                        else:
+                            torch.mm(dg_z[0].t(), sl.g_in_p_all[:h].view(m, gb.d_plus_pad), out=self._dw_ge0_wp)
+                            torch.mm(dg_z[1].t(), sl.g_in_m_all[:h].view(m, gb.d_minus_pad), out=self._dw_ge0_wm)
+                            add_sym_dw_gen(self._dw_ge0_wp, self._dw_ge0_wm, gb, g32[ge["w"]])
+                            dg_in_p = sl.dg_in_p_batched[:m]
+                            dg_in_m = sl.dg_in_m_batched[:m]
+                            torch.mm(dg_z[0], self._ge0_wp, out=dg_in_p)
+                            torch.mm(dg_z[1], self._ge0_wm, out=dg_in_m)
+                            unit_rms_bwd_sym_gen(
+                                dg_in_p,
+                                dg_in_m,
+                                sl.g_x_in_all[:h].view(m, self.goal_dim),
+                                w32[self._i_ge_in_w],
+                                sl.g_in_r_all[:h].view(m),
+                                gb,
+                                None,
+                                g32[self._i_ge_in_w],
+                            )
+                else:
+                    torch.mm(dz_pm[0].t(), sl.g_in_p_all[:h].view(m, gb.d_plus_pad), out=self._dw_ge_out_wp)
+                    torch.mm(dz_pm[1].t(), sl.g_in_m_all[:h].view(m, gb.d_minus_pad), out=self._dw_ge_out_wm)
+                    add_sym_dw_gen(self._dw_ge_out_wp, self._dw_ge_out_wm, gb, g32[self._i_ge_out_w])
+                    dg_in_p = sl.dg_in_p_batched[:m]
+                    dg_in_m = sl.dg_in_m_batched[:m]
+                    torch.mm(dz_pm[0], self._ge_out_wp, out=dg_in_p)
+                    torch.mm(dz_pm[1], self._ge_out_wm, out=dg_in_m)
+                    unit_rms_bwd_sym_gen(
+                        dg_in_p,
+                        dg_in_m,
+                        sl.g_x_in_all[:h].view(m, self.goal_dim),
+                        w32[self._i_ge_in_w],
+                        sl.g_in_r_all[:h].view(m),
+                        gb,
+                        None,
+                        g32[self._i_ge_in_w],
+                    )
+            else:
+                dz_pm = sl.dz_pre_pm_all[:, :h].view(2, m, z_half)
+                if n_ge > 0:
+                    h_ge_last = sl.g_a_pm_all[-1][:, :h].view(2, m, self.goal_enc_hidden[-1] // 2)
+                    torch.mm(dz_pm[0].t(), h_ge_last[0], out=self._dw_ge_out_w_pm[0])
+                    torch.mm(dz_pm[1].t(), h_ge_last[1], out=self._dw_ge_out_w_pm[1])
+                    add_sym_dw_swap(self._dw_ge_out_w_pm, g32[self._i_ge_out_w])
+                    for i, ge in enumerate(self._ge_idx):
+                        dg_z = sl.dg_z_pm_all[i][:, :h].view(2, m, self.goal_enc_hidden[i] // 2)
+                        if i > 0:
+                            h_prev = sl.g_a_pm_all[i - 1][:, :h].view(2, m, self.goal_enc_hidden[i - 1] // 2)
+                            dw_g = self._dw_ge_w_pm[i - 1]
+                            torch.mm(dg_z[0].t(), h_prev[0], out=dw_g[0])
+                            torch.mm(dg_z[1].t(), h_prev[1], out=dw_g[1])
+                            add_sym_dw_swap(dw_g, g32[ge["w"]])
+                        else:
+                            torch.mm(dg_z[0].t(), sl.g_in_p_all[:h].view(m, gb.d_plus_pad), out=self._dw_ge0_wp)
+                            torch.mm(dg_z[1].t(), sl.g_in_m_all[:h].view(m, gb.d_minus_pad), out=self._dw_ge0_wm)
+                            add_sym_dw_gen(self._dw_ge0_wp, self._dw_ge0_wm, gb, g32[ge["w"]])
+                else:
+                    torch.mm(dz_pm[0].t(), sl.g_in_p_all[:h].view(m, gb.d_plus_pad), out=self._dw_ge_out_wp)
+                    torch.mm(dz_pm[1].t(), sl.g_in_m_all[:h].view(m, gb.d_minus_pad), out=self._dw_ge_out_wm)
+                    add_sym_dw_gen(self._dw_ge_out_wp, self._dw_ge_out_wm, gb, g32[self._i_ge_out_w])
+
+        # 4. Zero-atomic partial reductions for biases and LN/RMS params!
+        reduce_partial_dw_db(
+            sl.pdmb,
+            None if deterministic else sl.pdsb,
+            g32[self._i_mean_b],
+            None if deterministic else g32[self._i_std_b],
+            e_num=1,
+            g_per_e=sl.g_head,
+        )
+        reduce_partial_dw_db_sym(
+            sl.partial_dw[self._i_post_w], None, g32[self._i_post_w], None,
+            e_num=1, g_per_e=sl.partial_grid[self._i_post_w],
+        )
+        reduce_partial_dw_db(
+            sl.partial_dw[self._i_emb_ln_w],
+            None,
+            g32[self._i_emb_ln_w],
+            None,
+            e_num=1,
+            g_per_e=sl.partial_grid[self._i_emb_ln_w],
+        )
+        if self.is_pyramid:
+            reduce_partial_dw_db_sym(
+                sl.partial_dw[self._i_emb_act_ln_w],
+                sl.partial_db[self._i_emb_act_ln_b],
+                g32[self._i_emb_act_ln_w],
+                g32[self._i_emb_act_ln_b],
+                e_num=1,
+                g_per_e=sl.partial_grid[self._i_emb_act_ln_w],
+            )
+            for pi in self._pyr_idx:
+                reduce_partial_dw_db_sym(
+                    sl.partial_dw[pi["ln_w"]],
+                    sl.partial_db[pi["ln_b"]],
+                    g32[pi["ln_w"]],
+                    g32[pi["ln_b"]],
+                    e_num=1,
+                    g_per_e=sl.partial_grid[pi["ln_w"]],
+                )
+        else:
+            for bi in self._blk_idx:
+                reduce_partial_dw_db_sym(
+                    sl.partial_dw[bi["ln2_w"]],
+                    sl.partial_db[bi["ln2_b"]],
+                    g32[bi["ln2_w"]],
+                    g32[bi["ln2_b"]],
+                    e_num=1,
+                    g_per_e=sl.partial_grid[bi["ln2_w"]],
+                )
+                reduce_partial_dw_db_sym(
+                    sl.partial_dw[bi["ln1_w"]],
+                    sl.partial_db[bi["ln1_b"]],
+                    g32[bi["ln1_w"]],
+                    g32[bi["ln1_b"]],
+                    e_num=1,
+                    g_per_e=sl.partial_grid[bi["ln1_w"]],
+                )
+        if self.has_goal_enc and (not self.hoist_goal_bwd):
+            reduce_partial_dw_db(
+                sl.partial_dw[self._i_ge_in_w],
+                None,
+                g32[self._i_ge_in_w],
+                None,
+                e_num=1,
+                g_per_e=sl.partial_grid[self._i_ge_in_w],
+            )
+            for ge in self._ge_idx:
+                reduce_partial_dw_db_sym(
+                    sl.partial_dw[ge["ln_w"]],
+                    sl.partial_db[ge["ln_b"]],
+                    g32[ge["ln_w"]],
+                    g32[ge["ln_b"]],
+                    e_num=1,
+                    g_per_e=sl.partial_grid[ge["ln_w"]],
+                )
+
+    @torch.no_grad()
     def finalize_batched_dw(
         self,
         horizon: int | None = None,
@@ -2118,8 +3318,11 @@ class FastActor:
         sl = slab if slab is not None else self._active_defer_slab
         assert sl is not None, "finalize_batched_dw called without active deferred slab"
         h = int(horizon) if horizon is not None else sl.horizon
-        m = h * sl.batch
         g32 = grad_views if grad_views is not None else self.pack.grad_views_fp32
+        if self.use_sym_fast_gemm and sl.use_sym_fast:
+            self._finalize_batched_dw_sym(h, sl, g32, deterministic=deterministic)
+            return
+        m = h * sl.batch
 
         # 1. Saturated M=H*B linear dW GEMMs back-to-back (zero interleaved add_ bubbles!)
         torch.mm(
@@ -2293,6 +3496,7 @@ class _CriticWorkspace:
         dev: torch.device,
         *,
         alloc_dual: bool = False,
+        sym_cobs_basis: SymEigenBasis | None = None,
     ):
         self.e_num = e_num
         self.batch = batch
@@ -2302,6 +3506,7 @@ class _CriticWorkspace:
         self.in_dim_pad = in_dim_pad
         self.cobs_dim = cobs_dim
         self.a_dim = a_dim
+        self.use_sym_fast = sym_cobs_basis is not None
 
         self.cobs_norm = torch.empty((batch, cobs_dim), dtype=torch.bfloat16, device=dev)
         self.x_in = torch.empty((e_num, batch, in_dim), dtype=torch.bfloat16, device=dev) if a_dim > 0 else self.cobs_norm
@@ -2342,6 +3547,42 @@ class _CriticWorkspace:
         self.dw_w1_bf16 = torch.empty((e_num, 4 * h_dim, h_dim), dtype=torch.bfloat16, device=dev)
         self.dw_w2_bf16 = torch.empty((e_num, h_dim, 4 * h_dim), dtype=torch.bfloat16, device=dev)
         self.dw_logit_bf16 = torch.empty((e_num, num_bins, h_dim), dtype=torch.bfloat16, device=dev)
+
+        # KDA v2 Exact Sym-Eigenspace zero-extra-VRAM views + eigenspace input buffers
+        if sym_cobs_basis is not None:
+            mh = h_dim // 2
+            self.h_in_pm = [t.view(e_num, 2, batch, mh) for t in self.h_in]
+            self.z1_pm = [t.view(e_num, 2, batch, 2 * h_dim) for t in self.z1]
+            self.a1_pm = [t.view(e_num, 2, batch, 2 * h_dim) for t in self.a1]
+            self.z2_pm = [t.view(e_num, 2, batch, mh) for t in self.z2]
+            self.gh_pm = self.gh.view(e_num, 2, batch, mh)
+            self.gh_tmp_pm = self.gh_tmp.view(e_num, 2, batch, mh)
+            self.gz2_pm = self.gz2.view(e_num, 2, batch, mh)
+            self.ga1_pm = self.ga1.view(e_num, 2, batch, 2 * h_dim)
+            self.gz1_pm = self.gz1.view(e_num, 2, batch, 2 * h_dim)
+            self.xp = torch.empty((e_num, batch, sym_cobs_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            self.xm = torch.empty((e_num, batch, sym_cobs_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            self.gxp = torch.empty((e_num, batch, sym_cobs_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            self.gxm = torch.empty((e_num, batch, sym_cobs_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            self.dw_emb_p = torch.empty((e_num, mh, sym_cobs_basis.d_plus_pad), dtype=torch.bfloat16, device=dev)
+            self.dw_emb_m = torch.empty((e_num, mh, sym_cobs_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
+            self.dw_w1_pm = torch.empty((e_num, 2, 2 * h_dim, mh), dtype=torch.bfloat16, device=dev)
+            self.dw_w2_pm = torch.empty((e_num, 2, mh, 2 * h_dim), dtype=torch.bfloat16, device=dev)
+            # Rowwise FP8 pure-inference scratch for large-batch v_mid (B >= 8192) on Blackwell sm>=10
+            self.has_fp8_infer = (
+                dev.type == "cuda"
+                and torch.cuda.get_device_capability(dev)[0] >= 10
+                and batch >= 8192
+            )
+            if self.has_fp8_infer:
+                self.xp_fp8 = torch.empty((e_num, batch, sym_cobs_basis.d_plus_pad), dtype=torch.float8_e4m3fn, device=dev)
+                self.xm_fp8 = torch.empty((e_num, batch, sym_cobs_basis.d_minus_pad), dtype=torch.float8_e4m3fn, device=dev)
+                self.sp = torch.empty((e_num, batch, 1), dtype=torch.float32, device=dev)
+                self.sm = torch.empty((e_num, batch, 1), dtype=torch.float32, device=dev)
+                self.h_pm_fp8 = torch.empty((e_num, 2, batch, mh), dtype=torch.float8_e4m3fn, device=dev)
+                self.sh_pm = torch.empty((e_num, 2, batch, 1), dtype=torch.float32, device=dev)
+                self.a1_pm_fp8 = torch.empty((e_num, 2, batch, 2 * h_dim), dtype=torch.float8_e4m3fn, device=dev)
+                self.sa1_pm = torch.empty((e_num, 2, batch, 1), dtype=torch.float32, device=dev)
 
         # Dual-number stacked [E, 2*B, D] buffers for single-bmm Sobolev 2nd-order backprop!
         self.has_dual = alloc_dual
@@ -2391,6 +3632,7 @@ class FastDoubleCritic:
         muon_steps: int = 3,
         obs_norm: FastRunningNorm | None = None,
         sym_cobs_map: SymMap | None = None,
+        use_sym_fast_gemm: bool = False,
     ):
         assert critic.norm_type == "ln" and critic.act == "silu"
         assert critic.emb_norm_type in ("ln", "rms"), f"Unsupported emb_norm_type={critic.emb_norm_type}"
@@ -2419,6 +3661,18 @@ class FastDoubleCritic:
         self.scalar_huber_delta = float(scalar_huber_delta)
         self.scalar_use_huber = (self.critic_dist != "scalar_mse") and (self.scalar_huber_delta > 0.0)
         self.obs_norm = obs_norm
+        self.use_sym_fast_gemm = bool(
+            use_sym_fast_gemm
+            and (sym_cobs_map is not None)
+            and (self.a_dim == 0)
+            and self.emb_is_rms
+            and self.is_scalar
+        )
+        self._cobs_basis: SymEigenBasis | None = (
+            SymEigenBasis(sym_cobs_map, self.device, pad_align=32)
+            if (self.use_sym_fast_gemm and sym_cobs_map is not None)
+            else None
+        )
         self._block_h = max(64, int(triton.next_power_of_2(self.h_dim)))
         self._warps_h = 4 if self._block_h <= 1024 else 8
         if self.is_scalar:
@@ -2532,11 +3786,61 @@ class FastDoubleCritic:
             )
             self._tgt_emb_w_pad_bf16 = torch.zeros_like(self._emb_w_pad_bf16)
             self._tgt_snap_emb_w_pad_bf16 = torch.zeros_like(self._emb_w_pad_bf16)
-            self.pack.register_post_sync_fn(self._sync_emb_w_pad)
         else:
             self._emb_w_pad_bf16 = self.pack.param_views_bf16[self._i_emb_w]
             self._tgt_emb_w_pad_bf16 = self.pack.tgt_views_bf16[self._i_emb_w]
             self._tgt_snap_emb_w_pad_bf16 = self._tgt_emb_w_pad_bf16
+
+        # KDA v2 Exact Involution Eigenspace (Sym-Hadamard) 2x-reduced Critic weight shadows
+        if self.use_sym_fast_gemm:
+            cb = self._cobs_basis
+            assert cb is not None
+            mh = self.h_dim // 2
+            self._emb_wp = torch.zeros((self.e_num, mh, cb.d_plus_pad), dtype=torch.bfloat16, device=self.device)
+            self._emb_wm = torch.zeros((self.e_num, mh, cb.d_minus_pad), dtype=torch.bfloat16, device=self.device)
+            self._tgt_emb_wp = torch.zeros_like(self._emb_wp)
+            self._tgt_emb_wm = torch.zeros_like(self._emb_wm)
+            self._tgt_snap_emb_wp = torch.zeros_like(self._emb_wp)
+            self._tgt_snap_emb_wm = torch.zeros_like(self._emb_wm)
+            self._w1_pm = [
+                torch.empty((self.e_num, 2, 2 * self.h_dim, mh), dtype=torch.bfloat16, device=self.device)
+                for _ in range(self.n_blocks)
+            ]
+            self._w2_pm = [
+                torch.empty((self.e_num, 2, mh, 2 * self.h_dim), dtype=torch.bfloat16, device=self.device)
+                for _ in range(self.n_blocks)
+            ]
+            self._tgt_w1_pm = [torch.empty_like(t) for t in self._w1_pm]
+            self._tgt_w2_pm = [torch.empty_like(t) for t in self._w2_pm]
+            self._tgt_snap_w1_pm = [torch.empty_like(t) for t in self._w1_pm]
+            self._tgt_snap_w2_pm = [torch.empty_like(t) for t in self._w2_pm]
+            # Rowwise FP8 target weight shadows for large-batch pure-inference v_mid on Blackwell sm>=10
+            self._use_fp8_vmid = (
+                self.device.type == "cuda"
+                and torch.cuda.get_device_capability(self.device)[0] >= 10
+            )
+            if self._use_fp8_vmid:
+                self._tgt_emb_wp_fp8 = torch.empty_like(self._tgt_emb_wp, dtype=torch.float8_e4m3fn)
+                self._tgt_emb_wm_fp8 = torch.empty_like(self._tgt_emb_wm, dtype=torch.float8_e4m3fn)
+                self._tgt_emb_sp = torch.empty((self.e_num, 1, mh), dtype=torch.float32, device=self.device)
+                self._tgt_emb_sm = torch.empty((self.e_num, 1, mh), dtype=torch.float32, device=self.device)
+                self._tgt_w1_pm_fp8 = [torch.empty_like(t, dtype=torch.float8_e4m3fn) for t in self._tgt_w1_pm]
+                self._tgt_w1_s_pm = [torch.empty((self.e_num, 2, 1, 2 * self.h_dim), dtype=torch.float32, device=self.device) for _ in range(self.n_blocks)]
+                self._tgt_w2_pm_fp8 = [torch.empty_like(t, dtype=torch.float8_e4m3fn) for t in self._tgt_w2_pm]
+                self._tgt_w2_s_pm = [torch.empty((self.e_num, 2, 1, mh), dtype=torch.float32, device=self.device) for _ in range(self.n_blocks)]
+                self._tgt_snap_emb_wp_fp8 = torch.empty_like(self._tgt_emb_wp_fp8)
+                self._tgt_snap_emb_wm_fp8 = torch.empty_like(self._tgt_emb_wm_fp8)
+                self._tgt_snap_emb_sp = torch.empty_like(self._tgt_emb_sp)
+                self._tgt_snap_emb_sm = torch.empty_like(self._tgt_emb_sm)
+                self._tgt_snap_w1_pm_fp8 = [torch.empty_like(t) for t in self._tgt_w1_pm_fp8]
+                self._tgt_snap_w1_s_pm = [torch.empty_like(t) for t in self._tgt_w1_s_pm]
+                self._tgt_snap_w2_pm_fp8 = [torch.empty_like(t) for t in self._tgt_w2_pm_fp8]
+                self._tgt_snap_w2_s_pm = [torch.empty_like(t) for t in self._tgt_w2_s_pm]
+        else:
+            self._use_fp8_vmid = False
+
+        if self._has_in_pad or self.use_sym_fast_gemm:
+            self.pack.register_post_sync_fn(self._sync_emb_w_pad)
 
         # Target snapshot buffer for race-free stream_phys overlap
         self.tgt_snap_fp32 = self.pack.tgt_fp32.clone()
@@ -2547,6 +3851,8 @@ class FastDoubleCritic:
             self._tgt_snap_emb_w_pad_bf16.copy_(self._tgt_emb_w_pad_bf16)
         else:
             self._tgt_snap_emb_w_pad_bf16 = self._tgt_snap_views_bf16[self._i_emb_w]
+        if self.use_sym_fast_gemm:
+            self._copy_tgt_sym_to_snap()
 
         self._ws_cache: dict[tuple[int, int], _CriticWorkspace] = {}
         self._dir_ws_cache: dict[tuple[int, int, int], dict[str, Any]] = {}
@@ -2559,9 +3865,52 @@ class FastDoubleCritic:
         )
 
     @torch.no_grad()
+    def _copy_tgt_sym_to_snap(self) -> None:
+        self._tgt_snap_emb_wp.copy_(self._tgt_emb_wp)
+        self._tgt_snap_emb_wm.copy_(self._tgt_emb_wm)
+        for s, d in zip(self._tgt_w1_pm, self._tgt_snap_w1_pm, strict=True):
+            d.copy_(s)
+        for s, d in zip(self._tgt_w2_pm, self._tgt_snap_w2_pm, strict=True):
+            d.copy_(s)
+        if self._use_fp8_vmid:
+            self._tgt_snap_emb_wp_fp8.copy_(self._tgt_emb_wp_fp8)
+            self._tgt_snap_emb_wm_fp8.copy_(self._tgt_emb_wm_fp8)
+            self._tgt_snap_emb_sp.copy_(self._tgt_emb_sp)
+            self._tgt_snap_emb_sm.copy_(self._tgt_emb_sm)
+            for s, d in zip(self._tgt_w1_pm_fp8, self._tgt_snap_w1_pm_fp8, strict=True):
+                d.copy_(s)
+            for s, d in zip(self._tgt_w1_s_pm, self._tgt_snap_w1_s_pm, strict=True):
+                d.copy_(s)
+            for s, d in zip(self._tgt_w2_pm_fp8, self._tgt_snap_w2_pm_fp8, strict=True):
+                d.copy_(s)
+            for s, d in zip(self._tgt_w2_s_pm, self._tgt_snap_w2_s_pm, strict=True):
+                d.copy_(s)
+
+    @torch.no_grad()
     def _sync_emb_w_pad(self) -> None:
-        self._emb_w_pad_bf16[:, :, : self.in_dim].copy_(self.pack.param_views_bf16[self._i_emb_w])
-        self._tgt_emb_w_pad_bf16[:, :, : self.in_dim].copy_(self.pack.tgt_views_bf16[self._i_emb_w])
+        w32 = self.pack.param_views_fp32
+        t32 = self.pack.tgt_views_fp32
+        w16 = self.pack.param_views_bf16
+        t16 = self.pack.tgt_views_bf16
+        if self._has_in_pad:
+            self._emb_w_pad_bf16[:, :, : self.in_dim].copy_(w16[self._i_emb_w])
+            self._tgt_emb_w_pad_bf16[:, :, : self.in_dim].copy_(t16[self._i_emb_w])
+        if self.use_sym_fast_gemm:
+            cb = self._cobs_basis
+            assert cb is not None
+            pack_sym_weight_gen(w32[self._i_emb_w], cb, self._emb_wp, self._emb_wm)
+            pack_sym_weight_gen(t32[self._i_emb_w], cb, self._tgt_emb_wp, self._tgt_emb_wm)
+            for k, bi in enumerate(self._blk_idx):
+                pack_sym_weight_swap(w32[bi["w1"]], self._w1_pm[k])
+                pack_sym_weight_swap(w32[bi["w2"]], self._w2_pm[k])
+                pack_sym_weight_swap(t32[bi["w1"]], self._tgt_w1_pm[k])
+                pack_sym_weight_swap(t32[bi["w2"]], self._tgt_w2_pm[k])
+            if self._use_fp8_vmid:
+                quant_rows_to_fp8(self._tgt_emb_wp, self._tgt_emb_wp_fp8, self._tgt_emb_sp)
+                quant_rows_to_fp8(self._tgt_emb_wm, self._tgt_emb_wm_fp8, self._tgt_emb_sm)
+                for k in range(self.n_blocks):
+                    quant_rows_to_fp8(self._tgt_w1_pm[k], self._tgt_w1_pm_fp8[k], self._tgt_w1_s_pm[k])
+                    quant_rows_to_fp8(self._tgt_w2_pm[k], self._tgt_w2_pm_fp8[k], self._tgt_w2_s_pm[k])
 
     def get_dir_sob_workspace(
         self, batch: int, *, dir_k: int = 2, slot: int = 90
@@ -2604,6 +3953,7 @@ class FastDoubleCritic:
                 self.n_blocks,
                 self.device,
                 alloc_dual=alloc_dual,
+                sym_cobs_basis=self._cobs_basis,
             )
             self._ws_cache[key] = ws
         return ws
@@ -2614,6 +3964,8 @@ class FastDoubleCritic:
         self.tgt_snap_bf16.copy_(self.pack.tgt_bf16)
         if self._has_in_pad:
             self._tgt_snap_emb_w_pad_bf16.copy_(self._tgt_emb_w_pad_bf16)
+        if self.use_sym_fast_gemm:
+            self._copy_tgt_sym_to_snap()
 
     def _views(self, use_target: bool, use_snapshot: bool) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
         if use_target and use_snapshot:
@@ -2759,6 +4111,200 @@ class FastDoubleCritic:
             num_warps=self._warps_h,
         )
 
+    def _sym_weights(
+        self, use_target: bool, use_snapshot: bool
+    ) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
+        if use_target and use_snapshot:
+            return self._tgt_snap_emb_wp, self._tgt_snap_emb_wm, self._tgt_snap_w1_pm, self._tgt_snap_w2_pm
+        if use_target:
+            return self._tgt_emb_wp, self._tgt_emb_wm, self._tgt_w1_pm, self._tgt_w2_pm
+        return self._emb_wp, self._emb_wm, self._w1_pm, self._w2_pm
+
+    @torch.no_grad()
+    def _forward_trunk_sym(
+        self,
+        cobs: torch.Tensor,
+        ws: _CriticWorkspace,
+        *,
+        use_target: bool = False,
+        use_snapshot: bool = False,
+        save_for_bwd: bool = True,
+    ) -> list[torch.Tensor]:
+        """Exact Sym-Eigenspace Critic SimBa forward (2.00x fewer GEMM FLOPs!)."""
+        w32, _ = self._views(use_target, use_snapshot)
+        emb_wp, emb_wm, w1_pm, w2_pm = self._sym_weights(use_target, use_snapshot)
+        cb = self._cobs_basis
+        assert cb is not None
+
+        fused_obs_norm_ens_rms_sym_fwd(
+            cobs,
+            self.obs_norm,
+            w32[self._i_emb_ln_w],
+            cb,
+            ws.xp,
+            ws.xm,
+            cobs_norm_out=(ws.cobs_norm if save_for_bwd else None),
+            rstd_out=(ws.emb_r if save_for_bwd else None),
+            eps=1e-6,
+        )
+        for e in range(self.e_num):
+            torch.mm(ws.xp[e], emb_wp[e].t(), out=ws.h_in_pm[0][e, 0])
+            torch.mm(ws.xm[e], emb_wm[e].t(), out=ws.h_in_pm[0][e, 1])
+
+        b = ws.batch
+        e2 = 2 * self.e_num
+        mh = self.h_dim // 2
+        m4h = 2 * self.h_dim
+        use_4bmm_w1 = b <= 2048
+        use_4bmm_w2 = b <= 4096
+        for k in range(self.n_blocks):
+            bi = self._blk_idx[k]
+            if use_4bmm_w1:
+                torch.bmm(
+                    ws.h_in_pm[k].view(e2, b, mh),
+                    w1_pm[k].view(e2, m4h, mh).transpose(1, 2),
+                    out=ws.z1_pm[k].view(e2, b, m4h),
+                )
+            else:
+                for e in range(self.e_num):
+                    torch.mm(ws.h_in_pm[k][e, 0], w1_pm[k][e, 0].t(), out=ws.z1_pm[k][e, 0])
+                    torch.mm(ws.h_in_pm[k][e, 1], w1_pm[k][e, 1].t(), out=ws.z1_pm[k][e, 1])
+            unit_ln_fwd_sym(
+                ws.z1_pm[k],
+                w32[bi["ln1_w"]],
+                w32[bi["ln1_b"]],
+                ws.a1_pm[k],
+                ws.m1[k] if save_for_bwd else None,
+                ws.r1[k] if save_for_bwd else None,
+                act_silu=True,
+            )
+            if use_4bmm_w2:
+                torch.bmm(
+                    ws.a1_pm[k].view(e2, b, m4h),
+                    w2_pm[k].view(e2, mh, m4h).transpose(1, 2),
+                    out=ws.z2_pm[k].view(e2, b, mh),
+                )
+            else:
+                for e in range(self.e_num):
+                    torch.mm(ws.a1_pm[k][e, 0], w2_pm[k][e, 0].t(), out=ws.z2_pm[k][e, 0])
+                    torch.mm(ws.a1_pm[k][e, 1], w2_pm[k][e, 1].t(), out=ws.z2_pm[k][e, 1])
+            unit_ln_fwd_sym(
+                ws.z2_pm[k],
+                w32[bi["ln2_w"]],
+                w32[bi["ln2_b"]],
+                ws.h_in_pm[k + 1],
+                ws.m2[k] if save_for_bwd else None,
+                ws.r2[k] if save_for_bwd else None,
+                act_silu=True,
+                res_pm=ws.h_in_pm[k],
+            )
+        return w32
+
+    @torch.no_grad()
+    def _backward_from_gh_sym(
+        self,
+        ws: _CriticWorkspace,
+        w32: list[torch.Tensor],
+        g32: list[torch.Tensor] | None,
+        *,
+        use_target: bool = False,
+        use_snapshot: bool = False,
+        do_dw: bool = True,
+        do_dx: bool = False,
+    ) -> None:
+        """Exact Sym-Eigenspace Critic SimBa backward starting from ws.gh_tmp_pm."""
+        emb_wp, emb_wm, w1_pm, w2_pm = self._sym_weights(use_target, use_snapshot)
+        cb = self._cobs_basis
+        assert cb is not None
+
+        b = ws.batch
+        e2 = 2 * self.e_num
+        mh = self.h_dim // 2
+        m4h = 2 * self.h_dim
+        use_4bmm = b <= 4096
+
+        gh_cur = ws.gh_tmp_pm
+        gh_other = ws.gh_pm
+        for k in range(self.n_blocks - 1, -1, -1):
+            bi = self._blk_idx[k]
+            unit_ln_bwd_sym(
+                gh_cur,
+                ws.z2_pm[k],
+                w32[bi["ln2_w"]],
+                w32[bi["ln2_b"]],
+                ws.m2[k],
+                ws.r2[k],
+                ws.gz2_pm,
+                g32[bi["ln2_w"]] if g32 is not None else None,
+                g32[bi["ln2_b"]] if g32 is not None else None,
+                act_silu=True,
+            )
+            # On sm_120: 4mm beats NN 4bmm on w2 dX (39.1 vs 56.4 us) AND crushes 4bmm on dW (37.7 vs 92.1 us, Split-K!)
+            for e in range(self.e_num):
+                torch.mm(ws.gz2_pm[e, 0], w2_pm[k][e, 0], out=ws.ga1_pm[e, 0])
+                torch.mm(ws.gz2_pm[e, 1], w2_pm[k][e, 1], out=ws.ga1_pm[e, 1])
+            if do_dw:
+                assert g32 is not None
+                for e in range(self.e_num):
+                    torch.mm(ws.gz2_pm[e, 0].t(), ws.a1_pm[k][e, 0], out=ws.dw_w2_pm[e, 0])
+                    torch.mm(ws.gz2_pm[e, 1].t(), ws.a1_pm[k][e, 1], out=ws.dw_w2_pm[e, 1])
+                add_sym_dw_swap(ws.dw_w2_pm, g32[bi["w2"]])
+
+            unit_ln_bwd_sym(
+                ws.ga1_pm,
+                ws.z1_pm[k],
+                w32[bi["ln1_w"]],
+                w32[bi["ln1_b"]],
+                ws.m1[k],
+                ws.r1[k],
+                ws.gz1_pm,
+                g32[bi["ln1_w"]] if g32 is not None else None,
+                g32[bi["ln1_b"]] if g32 is not None else None,
+                act_silu=True,
+            )
+            if use_4bmm:
+                torch.baddbmm(
+                    gh_cur.view(e2, b, mh),
+                    ws.gz1_pm.view(e2, b, m4h),
+                    w1_pm[k].view(e2, m4h, mh),
+                    out=gh_other.view(e2, b, mh),
+                )
+            else:
+                for e in range(self.e_num):
+                    torch.addmm(gh_cur[e, 0], ws.gz1_pm[e, 0], w1_pm[k][e, 0], out=gh_other[e, 0])
+                    torch.addmm(gh_cur[e, 1], ws.gz1_pm[e, 1], w1_pm[k][e, 1], out=gh_other[e, 1])
+            if do_dw:
+                assert g32 is not None
+                for e in range(self.e_num):
+                    torch.mm(ws.gz1_pm[e, 0].t(), ws.h_in_pm[k][e, 0], out=ws.dw_w1_pm[e, 0])
+                    torch.mm(ws.gz1_pm[e, 1].t(), ws.h_in_pm[k][e, 1], out=ws.dw_w1_pm[e, 1])
+                add_sym_dw_swap(ws.dw_w1_pm, g32[bi["w1"]])
+            gh_cur, gh_other = gh_other, gh_cur
+
+        # Embedder bwd (2 half-width GEMMs per ensemble member!)
+        if do_dw:
+            assert g32 is not None
+            for e in range(self.e_num):
+                torch.mm(gh_cur[e, 0].t(), ws.xp[e], out=ws.dw_emb_p[e])
+                torch.mm(gh_cur[e, 1].t(), ws.xm[e], out=ws.dw_emb_m[e])
+            add_sym_dw_gen(ws.dw_emb_p, ws.dw_emb_m, cb, g32[self._i_emb_w])
+        if do_dw or do_dx:
+            for e in range(self.e_num):
+                torch.mm(gh_cur[e, 0], emb_wp[e], out=ws.gxp[e])
+                torch.mm(gh_cur[e, 1], emb_wm[e], out=ws.gxm[e])
+            unit_rms_bwd_sym_gen(
+                ws.gxp,
+                ws.gxm,
+                ws.cobs_norm,
+                w32[self._i_emb_ln_w],
+                ws.emb_r,
+                cb,
+                ws.gx_in if do_dx else None,
+                g32[self._i_emb_ln_w] if g32 is not None else None,
+                obs_norm=(self.obs_norm if do_dx else None),
+                shared_x=True,
+            )
+
     @torch.no_grad()
     def forward_logits(
         self,
@@ -2769,6 +4315,10 @@ class FastDoubleCritic:
         use_target: bool = False,
         use_snapshot: bool = False,
     ) -> torch.Tensor:
+        if self.use_sym_fast_gemm and ws.use_sym_fast:
+            self.forward_values(cobs, act, ws, use_target=use_target, use_snapshot=use_snapshot)
+            ws.logits.copy_(ws.v_out.unsqueeze(-1).to(torch.bfloat16))
+            return ws.logits
         w32, w16 = self._forward_trunk_to_post(
             cobs, act, ws, use_target=use_target, use_snapshot=use_snapshot
         )
@@ -2939,6 +4489,77 @@ class FastDoubleCritic:
         )
 
     @torch.no_grad()
+    def _forward_trunk_sym_fp8_infer(
+        self,
+        cobs: torch.Tensor,
+        ws: _CriticWorkspace,
+        *,
+        use_snapshot: bool = False,
+    ) -> list[torch.Tensor]:
+        """Fused Rowwise Sym-FP8 pure-inference Critic forward (target network, large B >= 8192)."""
+        w32, _ = self._views(True, use_snapshot)
+        cb = self._cobs_basis
+        assert cb is not None
+        if use_snapshot:
+            emb_wp, emb_wm = self._tgt_snap_emb_wp_fp8, self._tgt_snap_emb_wm_fp8
+            emb_sp, emb_sm = self._tgt_snap_emb_sp, self._tgt_snap_emb_sm
+            w1_pm, w1_s = self._tgt_snap_w1_pm_fp8, self._tgt_snap_w1_s_pm
+            w2_pm, w2_s = self._tgt_snap_w2_pm_fp8, self._tgt_snap_w2_s_pm
+        else:
+            emb_wp, emb_wm = self._tgt_emb_wp_fp8, self._tgt_emb_wm_fp8
+            emb_sp, emb_sm = self._tgt_emb_sp, self._tgt_emb_sm
+            w1_pm, w1_s = self._tgt_w1_pm_fp8, self._tgt_w1_s_pm
+            w2_pm, w2_s = self._tgt_w2_pm_fp8, self._tgt_w2_s_pm
+
+        fused_obs_norm_ens_rms_sym_fp8_fwd(
+            cobs, self.obs_norm, w32[self._i_emb_ln_w], cb,
+            ws.xp_fp8, ws.xm_fp8, ws.sp, ws.sm, eps=1e-6,
+        )
+        for e in range(self.e_num):
+            torch._scaled_mm(
+                ws.xp_fp8[e], emb_wp[e].t(), scale_a=ws.sp[e], scale_b=emb_sp[e],
+                out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.h_in_pm[0][e, 0],
+            )
+            torch._scaled_mm(
+                ws.xm_fp8[e], emb_wm[e].t(), scale_a=ws.sm[e], scale_b=emb_sm[e],
+                out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.h_in_pm[0][e, 1],
+            )
+        quant_rows_to_fp8(ws.h_in_pm[0], ws.h_pm_fp8, ws.sh_pm)
+
+        for k in range(self.n_blocks):
+            bi = self._blk_idx[k]
+            for e in range(self.e_num):
+                for pm in (0, 1):
+                    torch._scaled_mm(
+                        ws.h_pm_fp8[e, pm], w1_pm[k][e, pm].t(),
+                        scale_a=ws.sh_pm[e, pm], scale_b=w1_s[k][e, pm],
+                        out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.z1_pm[k][e, pm],
+                    )
+            unit_ln_fwd_sym_fp8(
+                ws.z1_pm[k], w32[bi["ln1_w"]], w32[bi["ln1_b"]],
+                ws.a1_pm_fp8, ws.sa1_pm, act_silu=True,
+            )
+            for e in range(self.e_num):
+                for pm in (0, 1):
+                    torch._scaled_mm(
+                        ws.a1_pm_fp8[e, pm], w2_pm[k][e, pm].t(),
+                        scale_a=ws.sa1_pm[e, pm], scale_b=w2_s[k][e, pm],
+                        out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.z2_pm[k][e, pm],
+                    )
+            if k < self.n_blocks - 1:
+                unit_ln_fwd_sym_fp8(
+                    ws.z2_pm[k], w32[bi["ln2_w"]], w32[bi["ln2_b"]],
+                    ws.h_pm_fp8, ws.sh_pm,
+                    y_pm_bf16_out=ws.h_in_pm[k + 1], res_pm=ws.h_in_pm[k], act_silu=True,
+                )
+            else:
+                unit_ln_fwd_sym(
+                    ws.z2_pm[k], w32[bi["ln2_w"]], w32[bi["ln2_b"]],
+                    ws.h_in_pm[k + 1], None, None, act_silu=True, res_pm=ws.h_in_pm[k],
+                )
+        return w32
+
+    @torch.no_grad()
     def forward_values(
         self,
         cobs: torch.Tensor,
@@ -2949,6 +4570,23 @@ class FastDoubleCritic:
         use_snapshot: bool = False,
     ) -> torch.Tensor:
         """Fast expected value E[Q(cobs, act)] -> [E, B] FP32 without backward pass."""
+        if self.use_sym_fast_gemm and ws.use_sym_fast:
+            if use_target and self._use_fp8_vmid and ws.has_fp8_infer:
+                w32 = self._forward_trunk_sym_fp8_infer(cobs, ws, use_snapshot=use_snapshot)
+            else:
+                w32 = self._forward_trunk_sym(
+                    cobs, ws, use_target=use_target, use_snapshot=use_snapshot, save_for_bwd=False
+                )
+            fused_post_rms_scalar_head_sym_fwd(
+                ws.h_in_pm[self.n_blocks],
+                w32[self._i_post_w],
+                w32[self._i_logit_w],
+                w32[self._i_logit_b],
+                ws.v_out,
+                rrms_out=None,
+                eps=1e-6,
+            )
+            return ws.v_out
         if self.is_scalar:
             w32, _ = self._forward_trunk_to_post(
                 cobs,
@@ -2995,8 +4633,20 @@ class FastDoubleCritic:
         td_abs_out: torch.Tensor | None = None,
     ) -> None:
         if self.is_scalar:
-            w32, w16 = self._forward_trunk_to_post(cobs, act, ws, use_target=False)
-            self._scalar_head_fwd(ws, w32)
+            if self.use_sym_fast_gemm and ws.use_sym_fast:
+                w32 = self._forward_trunk_sym(cobs, ws, use_target=False, save_for_bwd=True)
+                fused_post_rms_scalar_head_sym_fwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    w32[self._i_logit_b],
+                    ws.v_out,
+                    rrms_out=ws.post_r,
+                    eps=1e-6,
+                )
+            else:
+                w32, w16 = self._forward_trunk_to_post(cobs, act, ws, use_target=False)
+                self._scalar_head_fwd(ws, w32)
             loss_out.zero_()
             qmean_out.zero_()
             next_v = next_logits.squeeze(-1) if next_logits.ndim == 3 else next_logits
@@ -3025,8 +4675,23 @@ class FastDoubleCritic:
                 num_warps=4,
             )
             g32 = self.pack.grad_views_fp32
-            self._scalar_head_bwd(ws, w32, g32, dval=ws.dval, do_dw=True)
-            self._backward_from_gh(ws, w32, w16, g32, do_dw=True, do_dx=False)
+            if self.use_sym_fast_gemm and ws.use_sym_fast:
+                fused_post_rms_scalar_head_sym_bwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    ws.post_r,
+                    ws.gh_tmp_pm,
+                    g32[self._i_post_w],
+                    g32[self._i_logit_w],
+                    g32[self._i_logit_b],
+                    dval=ws.dval,
+                    do_dw=True,
+                )
+                self._backward_from_gh_sym(ws, w32, g32, do_dw=True, do_dx=False)
+            else:
+                self._scalar_head_bwd(ws, w32, g32, dval=ws.dval, do_dw=True)
+                self._backward_from_gh(ws, w32, w16, g32, do_dw=True, do_dx=False)
             return
         assert self.support is not None
         self.forward_logits(cobs, act, ws, use_target=False)
@@ -3088,8 +4753,20 @@ class FastDoubleCritic:
     ) -> None:
         """Direct multi-step scalar target (e.g. Soft-TD(lambda)) fwd+bwd accumulating into pack.g_fp32."""
         if self.is_scalar:
-            w32, w16 = self._forward_trunk_to_post(cobs, act, ws, use_target=False)
-            self._scalar_head_fwd(ws, w32)
+            if self.use_sym_fast_gemm and ws.use_sym_fast:
+                w32 = self._forward_trunk_sym(cobs, ws, use_target=False, save_for_bwd=True)
+                fused_post_rms_scalar_head_sym_fwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    w32[self._i_logit_b],
+                    ws.v_out,
+                    rrms_out=ws.post_r,
+                    eps=1e-6,
+                )
+            else:
+                w32, w16 = self._forward_trunk_to_post(cobs, act, ws, use_target=False)
+                self._scalar_head_fwd(ws, w32)
             loss_out.zero_()
             qmean_out.zero_()
             _scalar_target_val_loss_kernel[(triton.cdiv(ws.batch, 256),)](
@@ -3109,8 +4786,23 @@ class FastDoubleCritic:
                 num_warps=4,
             )
             g32 = self.pack.grad_views_fp32
-            self._scalar_head_bwd(ws, w32, g32, dval=ws.dval, do_dw=True)
-            self._backward_from_gh(ws, w32, w16, g32, do_dw=True, do_dx=False)
+            if self.use_sym_fast_gemm and ws.use_sym_fast:
+                fused_post_rms_scalar_head_sym_bwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    ws.post_r,
+                    ws.gh_tmp_pm,
+                    g32[self._i_post_w],
+                    g32[self._i_logit_w],
+                    g32[self._i_logit_b],
+                    dval=ws.dval,
+                    do_dw=True,
+                )
+                self._backward_from_gh_sym(ws, w32, g32, do_dw=True, do_dx=False)
+            else:
+                self._scalar_head_bwd(ws, w32, g32, dval=ws.dval, do_dw=True)
+                self._backward_from_gh(ws, w32, w16, g32, do_dw=True, do_dx=False)
             return
         assert self.support is not None
         self.forward_logits(cobs, act, ws, use_target=False)
@@ -3143,6 +4835,36 @@ class FastDoubleCritic:
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Returns (v_out [E, B], d_cobs [E, B, C], d_act [E, B, A]) without touching dW!"""
         if self.is_scalar:
+            if self.use_sym_fast_gemm and ws.use_sym_fast:
+                w32 = self._forward_trunk_sym(
+                    cobs, ws, use_target=use_target, use_snapshot=use_snapshot, save_for_bwd=True
+                )
+                fused_post_rms_scalar_head_sym_fwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    w32[self._i_logit_b],
+                    ws.v_out,
+                    rrms_out=ws.post_r,
+                    eps=1e-6,
+                )
+                fused_post_rms_scalar_head_sym_bwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    ws.post_r,
+                    ws.gh_tmp_pm,
+                    None,
+                    None,
+                    None,
+                    dval=scale,
+                    const_scale=const_scale,
+                    do_dw=False,
+                )
+                self._backward_from_gh_sym(
+                    ws, w32, None, use_target=use_target, use_snapshot=use_snapshot, do_dw=False, do_dx=True
+                )
+                return ws.v_out, ws.gx_in[:, :, : self.cobs_dim], ws.gx_in[:, :, self.cobs_dim :]
             w32, w16 = self._forward_trunk_to_post(
                 cobs, act, ws, use_target=use_target, use_snapshot=use_snapshot
             )

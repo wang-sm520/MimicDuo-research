@@ -84,6 +84,7 @@ Without any raw per-seed logs or licensed motion files, you can deterministicall
 ```bash
 python3 scripts/analyze_partA_engine.py --out-dir release_repro_out
 python3 scripts/generate_paper_assets_v2.py --from-summary --out-dir release_repro_out
+python3 scripts/generate_kda2_assets.py --out-dir release_repro_out
 ```
 To re-aggregate from raw per-seed evaluation directories in a full research workspace, pass `--aggregate` (fails loudly listing missing directories on a clean checkout).
 
@@ -108,10 +109,28 @@ To re-aggregate from raw per-seed evaluation directories in a full research work
 
 †`XMimic v4 best1 s0` diverged to NaN at 8.76m (`n=2`). *`NablaPO v0.1.1` OOMed on 32 GB RTX 5090 (`77.1 GB`) and ran on 86 GB RTX 6000D. All full-129k `G1CUDA` evaluations recorded `g1_stats = {nonconv: 0, con_overflow: 0}`. Every algorithm in our benchmark is classified strictly into `Zero-WM`, `WM-Backprop`, or `WM-Aux` (zero PPO methods).
 
+## v1.2 KDA-v2 RTX 5090 (`sm_120`) Power-Wall Optimization Highlights
+
+Building on the frozen `MimicDuo-Pelvis` champion recipe (`configs/train_mimicduo_pelvis_15m.sh`, **zero algorithmic or hyperparameter changes**), **v1.2 (`KDA-v2`)** adds 3-track Blackwell optimizations: **(A)** Exact $Z_2$ Sagittal Involution Eigenspace (`gsac/sym_fast_ops.py`, exact 2.00× Actor/Critic FLOP reduction in pure BF16) + hoisted `GoalBottleneckEncoder` backward + pure-inference Rowwise Sym-FP8 `Critic v_mid`, **(B)** 3-level CUDA stream priority (`-3/-1/0`) + zero-VRAM 2-chunk split `v_mid` + `stream_aux` async hiding + bucketed CUDA-graphed incremental exam, and **(C)** `sm_120` `FwdNewtonSmem` Wave-2 occupancy fix (`fwd_wpb=2/adj_wpb=2`) + backward PDL (`vjp → adjoint`) + nullable post-writes & cooperative `bwd_ctrl_rms` (`0 B` stack / `0` spills across both `sm_120` and `sm_89`).
+
+*Auto-synced directly from [`results/kda_v2_rtx5090_summary.json`](results/kda_v2_rtx5090_summary.json) via `scripts/generate_kda2_assets.py --inplace`. Full analysis & 200 ms NVML telemetry in [`reports/kda2_rtx5090_report.md`](reports/kda2_rtx5090_report.md) and [`tables/kda2_rtx5090_tables.tex`](tables/kda2_rtx5090_tables.tex).*
+
+<!-- AUTO_KDA2_TABLE_START -->
+| Metric (RTX 5090 `sm_120`, 575 W TDP, `n=2` matched seeds `s0, s1`) | v1.1 Baseline | **KDA-v2 Unified (v1.2)** | Delta / Speedup |
+| :--- | :---: | :---: | :---: |
+| Stage-2 Pure CUDA Graph (`ABAB`, idle GPU) | `32.043 ms/it` | **`23.309 ms/it`** | **`1.375×`** (`-8.734 ms`) |
+| Stage-2 Real 120-it Loop (`ABAB`, `+emaRef+cache`) | `34.138 ms/it` | **`25.552 ms/it`** | **`1.336×`** (`-8.586 ms`) |
+| 200 ms NVML Mean / Max Power (`sw_power_cap%`) | `533.9 / 550.4 W` (`98.0%`) | **`549.4 / 569.4 W`** (`99.0%`) | `+15.5 W` mean / `-14 MHz` SM |
+| Updates @ `wall_14.3m.pt` (strictly `≤900s` E2E) | `25,670` | **`35,390`** | **`1.379×`** (`+37.9%`) |
+| Updates @ `wall_15m.pt` (15m pure / Env Steps) | `26,930` (`1323.7M`) | **`37,010` (`1819.1M`)** | **`1.374×`** (`+37.4%`) |
+| Full 129,487-Clip G1CUDA (`wall_14.3m.pt`, EMA) | `Ret=0.96970`, `Fails=0.0`, `MPJPE=16.79 mm` | **`Ret=0.97113`, `Fails=1.0`, `MPJPE=16.43 mm`** | `ΔRet=+0.00144`, `ΔMPJPE=-0.36 mm` |
+<!-- AUTO_KDA2_TABLE_END -->
+
 ## Checkpoints, Reports & Verification Manifests
 
-- **Full Research Report**: [BONES-SEED 129k Paper Report (v1.1)](reports/boneseed_paper_report.md)
-- **Publication Figures**: [`reports/figs/`](reports/figs/) (`fig1`–`fig5`, 300 DPI)
-- **LaTeX Tables**: [`tables/paper_tables.tex`](tables/paper_tables.tex), [`tables/partA_engine_tables.tex`](tables/partA_engine_tables.tex)
+- **KDA-v2 RTX 5090 Power & Speedup Report (v1.2)**: [KDA-v2 RTX 5090 Report](reports/kda2_rtx5090_report.md) | [Fig 6](reports/figs/fig6_kda2_rtx5090_power_and_speed.png) | [LaTeX Tables](tables/kda2_rtx5090_tables.tex) | [Summary JSON](results/kda_v2_rtx5090_summary.json)
+- **Full Research Report (v1.1)**: [BONES-SEED 129k Paper Report (v1.1)](reports/boneseed_paper_report.md)
+- **Publication Figures**: [`reports/figs/`](reports/figs/) (`fig1`–`fig6`, 300 DPI)
+- **LaTeX Tables**: [`tables/paper_tables.tex`](tables/paper_tables.tex), [`tables/partA_engine_tables.tex`](tables/partA_engine_tables.tex), [`tables/kda2_rtx5090_tables.tex`](tables/kda2_rtx5090_tables.tex)
 - **Verification & Provenance JSONs**: [`results/boneseed_paper_summary.json`](results/boneseed_paper_summary.json), [`results/wallclock_timing_audit.json`](results/wallclock_timing_audit.json), [`results/per_seed_eval_manifest.json`](results/per_seed_eval_manifest.json) (includes de-identified per-seed metrics & SHA256 hashes of all verified `MimicDuo-Pelvis` checkpoints), [`results/bones_seed_fingerprint.json`](results/bones_seed_fingerprint.json), [`results/hardtail_regression_manifest.json`](results/hardtail_regression_manifest.json)
 - **Checkpoint Availability**: Trained `.pt` weights (`~40 MB` each) are excluded from Git history; every verified checkpoint's SHA256 digest is published in [`results/per_seed_eval_manifest.json`](results/per_seed_eval_manifest.json), and weights can be reproduced directly in `14.5m` on a single RTX 5090 using `configs/train_mimicduo_pelvis_15m.sh` (or attached/requested via the Release page).

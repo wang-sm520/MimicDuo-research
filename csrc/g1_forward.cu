@@ -25,78 +25,85 @@ static_assert(sizeof(NewtonContact) == 32, "NewtonContact must be 32 bytes");
 
 constexpr int FWD_MAX_CON = G1_MAX_CONTACTS; // 64 contacts = 2 full 32-lane chunks (zero truncation!)
 
-// Phase-aliased per-world shared memory for Fused Multi-Substep Primal Newton (6,976 B/warp -> 14 blk/SM on sm_89!)
+// Ultra-compact phase-aliased per-world shared memory for Fused Multi-Substep Primal Newton:
+// 6,528 B/warp (<= 6,656 B!) -> unlocks 13 blk/SM @ WPB=1 (2,210 worlds) & 7 blk/SM = 14 warps/SM @ WPB=2 (2,380 worlds)
+// on Blackwell sm_120 (100 KB SMEM, 1 KB reserved/block, 170 SMs) -> ELIMINATES the 8-world Wave-2 spill at W=2048!
+// q[36], v[35], and bias[35] stay register-resident (2 regs each) across Phase 2; RNE F/N/bias alias dead hm.kin/H_nz!
 struct alignas(16) FwdNewtonSmem {
-    // Persistent across substep phases (4,732 B -> 4,736 B aligned)
-    float q[G1_NQ];                   // 144 B
-    float v[G1_NV];                   // 140 B
-    float v_cur[G1_NV];               // 140 B
-    float bias[G1_NV];                // 140 B (holds h*bias, overwritten by incremental g_dyn during Newton!)
-    float X[G1_NB][3];                // 360 B
-    float z[32][3];                   // 384 B: [0..2]=pelvis R cols, [3..31]=hinge axes b=1..29
+    // Persistent across substep phases (4,296 B, cons at offset 0 -> ZERO alignment padding!)
+    NewtonContact cons[FWD_MAX_CON];  // 2,048 B (64 contacts x 32 B, 16B-aligned at offset 0)
+    float v_cur[G1_NV];               //   140 B
+    float X[G1_NB][3];                //   360 B
+    float z[32][3];                   //   384 B: [0..2]=pelvis R cols, [3..31]=hinge axes b=1..29
     union {
-        // Phase 1A-1B: FK kinematics (1,080 B, DEAD after Phase 1B local RNE+J!)
+        // Phase 1A: FK kinematics (1,080 B, DEAD after Phase 1B local RNE+J!)
         struct {
             float W[G1_NB][3];        // 360 B
             float AL[G1_NB][3];       // 360 B
             float A[G1_NB][3];        // 360 B
         } kin;
-        // Phase 1C + Phase 2: exact 341-nnz tree-packed CRBA mass matrix (1,376 B)
-        float H_nz[G1_NNZ_PAD];
-    } hm;                             // 1,376 B
-    NewtonContact cons[FWD_MAX_CON];  // 2,048 B (64 contacts x 32 B)
+        // Phase 1B upward RNE sweep (860 B <= 1,364 B, DEAD before Phase 1C writes H_nz!)
+        struct {
+            float F[G1_NB][3];        // 360 B
+            float N[G1_NB][3];        // 360 B
+            float bias[G1_NV];        // 140 B (copied into my_bias0/1 regs before Phase 1C!)
+        } rne;
+        // Phase 1C + Phase 2: exact 341-nnz tree-packed CRBA mass matrix (1,364 B)
+        float H_nz[G1_NNZ];           // 1,364 B
+    } hm;                             // 1,364 B
 
-    // Phase-aliased scratch union (2,240 B -> total 6,976 B! p1 occupies bytes 0..1919, DISJOINT from fast.Wc/Vc at 1920..2231!)
+    // Phase-aliased scratch union (2,224 B -> total 6,520 -> 6,528 B aligned <= 6,656 B!)
     union {
-        // Phase 1: FK + Narrowphase + RNE + CRBA (1,920 B: leaves bytes 1920..2231 untouched for persistent fast.Wc/Vc!)
-        struct {
-            float F[G1_NB][3];        // 360 B (holds V0 during FK+Narrowphase, then RNE F!)
-            float N[G1_NB][3];        // 360 B (holds (sin,cos) during FK, then RNE N!)
-            union {
-                float Q[G1_NB][4];    // 480 B (DEAD after Phase 1B!)
-                float J[G1_NB][10];   // 1,200 B (written after Q & hm.kin die!)
-            } qj;                     // 1,200 B
-        } p1;                         // 1,920 B
+        // Phase 1: fk (1,364 B) in 1A-1B, then J (1,200 B) in 1B-1C — BOTH strictly < 1,588 B offset of fast.Wc!
+        union {
+            struct {
+                float V0[G1_NB][3];   // 360 B (FK+Narrowphase body linear velocity)
+                float sc[G1_NB][2];   // 240 B (sin, cos)
+                float Q[G1_NB][4];    // 480 B (body quats, DEAD after Phase 1B!)
+                float q[G1_NQ];       // 144 B (staged from my_q0/1 for Phase 1A!)
+                float v[G1_NV];       // 140 B (staged from my_v0/1 for Phase 1A!)
+            } fk;                     // 1,364 B
+            float J[G1_NB][10];       // 1,200 B (written after fk & hm.kin die!)
+        } p1;                         // 1,364 B
 
-        // Phase 2: Primal Convex Newton Solver (2,240 B)
+        // Phase 2: Primal Convex Newton Solver (2,224 B)
         struct {
-            float p[G1_NV + 1];       // 144 B (aligned; holds g during 2a-2b, search direction p during 2d-2e!)
+            float p[G1_NV];           // 140 B (holds g during 2a-2b, search direction p during 2d-2e!)
             union {
-                // Fast layout when contacts are only on pelvis+legs (bodies 0..12, 99.5% of states): 2,088 B
+                // Fast layout when contacts are only on pelvis+legs (bodies 0..12, 99.5% of states): 1,760 B
                 struct {
-                    float H_upper_hi[208];  // 832 B: pre-factored L_upper[135..340] (206 floats)
-                    float H_upper_pel[24];  //  96 B: Pelvis 6x6 Schur complement S_pel[0..20] (21 floats)
+                    float H_upper_hi[206];  // 824 B: pre-factored L_upper[135..340]
+                    float H_upper_pel[21];  //  84 B: Pelvis 6x6 Schur complement S_pel[0..20]
                     union {
-                        float K_lower[136]; // 544 B
+                        float K_lower[135]; // 540 B
                         struct {
                             float Wp[13][3]; // 156 B
                             float Vp[13][3]; // 156 B
                             float Hp[G1_NV]; // 140 B
                         } ls;               // 452 B
-                    } sub;                  // 544 B (cumulative 144+832+96+544 = 1,616 B)
-                    float _pad_p1[76];      // 304 B -> aligns Wc at byte 1,920 (strictly past p1 = 1,920 B!)
+                    } sub;                  // 540 B (cumulative 140+824+84+540 = 1,588 B >= 1,364 B p1!)
                     float Wc[13][3];        // 156 B (pre-populated directly during Phase 1A FK!)
                     float Vc[13][3];        // 156 B (pre-populated directly during Phase 1A FK!)
-                } fast;                     // 2,088 B
+                } fast;                     // 1,760 B
 
-                // General layout when upper body (bodies 13..29) has contacts: 2,096 B
+                // General layout when upper body (bodies 13..29) has contacts: 2,084 B
                 struct {
                     float Wc[G1_NB][3];        // 360 B
                     float Vc[G1_NB][3];        // 360 B
                     union {
-                        float K_full[G1_NNZ_PAD]; // 1,376 B
+                        float K_full[G1_NNZ];  // 1,364 B
                         struct {
                             float Wp[G1_NB][3]; // 360 B
                             float Vp[G1_NB][3]; // 360 B
                             float Hp[G1_NV];    // 140 B
-                        } ls;                   // 860 B (fits inside 1,376 B K_full with 0 extra SMEM!)
+                        } ls;                   // 860 B
                     } sub;
-                } full;                        // 2,096 B
+                } full;                        // 2,084 B
             } mat;
-        } p2;                                  // 2,240 B
+        } p2;                                  // 2,224 B
     } u;
 };
-static_assert(sizeof(FwdNewtonSmem) <= 7168, "FwdNewtonSmem must be <= 7168 B (14 blk/SM on sm_89)!");
+static_assert(sizeof(FwdNewtonSmem) <= 6656, "FwdNewtonSmem must be <= 6656 B (13/14 warps/SM on sm_120 -> 1 wave at W=2048)!");
 static_assert(offsetof(FwdNewtonSmem, u.p2.mat.fast.Wc) >= offsetof(FwdNewtonSmem, u.p1) + sizeof(FwdNewtonSmem::u.p1),
               "fast.Wc/Vc MUST NOT overlap u.p1 so Phase 1A FK can pre-populate them!");
 
@@ -683,6 +690,11 @@ __device__ __forceinline__ void g1_cold_init_solve_ni(
     FwdNewtonSmem& s,
     bool   upper_clean_geom,
     float  h,
+    float  my_bias0,
+    float  my_bias1,
+    float  my_v0,
+    float  my_v1,
+    float  my_vj,
     float  my_alpha,
     float  my_f0,
     float  my_lo,
@@ -691,10 +703,11 @@ __device__ __forceinline__ void g1_cold_init_solve_ni(
     int    lane
 ) {
     constexpr int UPPER_ROW_OFF = 135;
-    for (int i = lane; i < G1_NV; i += 32) s.u.p2.p[i] = -h * s.bias[i];
+    s.u.p2.p[lane] = -h * my_bias0;
+    if (lane < 3) s.u.p2.p[lane + 32] = -h * my_bias1;
     g1_syncwarp();
     if (lane < G1_NU) {
-        float htau0 = fminf(fmaxf(fmaf(-my_alpha, s.v[6 + lane], my_f0), my_lo), my_hi);
+        float htau0 = fminf(fmaxf(fmaf(-my_alpha, my_vj, my_f0), my_lo), my_hi);
         s.u.p2.p[6 + lane] += htau0;
     }
     if (G1_UNIFORM(upper_clean_geom)) {
@@ -724,7 +737,8 @@ __device__ __forceinline__ void g1_cold_init_solve_ni(
         g1_tree_chol_factor_upper_split(K_fl, K_fl, 0, lane);
         g1_chol_factor_lower_and_solve_split(K_fl, K_fl, s.u.p2.p, lane, 0);
     }
-    for (int i = lane; i < G1_NV; i += 32) s.v_cur[i] = s.v[i] + s.u.p2.p[i];
+    s.v_cur[lane] = my_v0 + s.u.p2.p[lane];
+    if (lane < 3) s.v_cur[lane + 32] = my_v1 + s.u.p2.p[lane + 32];
     g1_syncwarp();
 }
 
@@ -794,11 +808,11 @@ k_g1_forward_t(
         }
     }
 
-    // Load initial state (q, v), per-world DR (com_off, mu_robot), and ctrl into registers!
-    s.q[lane] = q_in_buf[q_base + lane];
-    if (lane + 32 < G1_NQ) s.q[lane + 32] = q_in_buf[q_base + lane + 32];
-    s.v[lane] = v_in_buf[v_base + lane];
-    if (lane < 3) s.v[lane + 32] = v_in_buf[v_base + lane + 32];
+    // Load initial state (q, v) into warp registers (my_q0/1, my_v0/1)!
+    float my_q0 = q_in_buf[q_base + lane];
+    float my_q1 = (lane + 32 < G1_NQ) ? q_in_buf[q_base + lane + 32] : 0.0f;
+    float my_v0 = v_in_buf[v_base + lane];
+    float my_v1 = (lane < 3) ? v_in_buf[v_base + lane + 32] : 0.0f;
 
     // Validate ctrl_buf finiteness (re-read L1-cached ctrl_buf in Phase 2 to save live regs -> 0 B stack!)
     {
@@ -854,31 +868,35 @@ k_g1_forward_t(
         // --------------------------------------------------------------------
         // PHASE 1A: Parallel sincosf + 4-Chain Register-Resident World-Frame FK + 72-pt Narrowphase
         // --------------------------------------------------------------------
-        float4 Q0_reg = q4_norm(make_float4(s.q[3], s.q[4], s.q[5], s.q[6]));
+        s.u.p1.fk.q[lane] = my_q0;
+        if (lane + 32 < G1_NQ) s.u.p1.fk.q[lane + 32] = my_q1;
+        s.u.p1.fk.v[lane] = my_v0;
+        if (lane < 3) s.u.p1.fk.v[lane + 32] = my_v1;
+        g1_syncwarp();
+
+        float4 Q0_reg = q4_norm(make_float4(s.u.p1.fk.q[3], s.u.p1.fk.q[4], s.u.p1.fk.q[5], s.u.p1.fk.q[6]));
         if (lane >= 1 && lane < G1_NB) {
             float s_ang, c_ang;
-            g1_sincos_exact(0.5f * s.q[6 + lane], s_ang, c_ang);
-            // Temporarily stash (sin, cos) in s.u.p1.N (unused until Phase 1B!)
-            s.u.p1.N[lane][0] = s_ang;
-            s.u.p1.N[lane][1] = c_ang;
+            g1_sincos_exact(0.5f * s.u.p1.fk.q[6 + lane], s_ang, c_ang);
+            s.u.p1.fk.sc[lane][0] = s_ang;
+            s.u.p1.fk.sc[lane][1] = c_ang;
         }
         if (lane == 0) {
             const float3 neg_g = (cfg.enable_gravity != 0)
                 ? v3_make(-__ldg(&model->gravity_x), -__ldg(&model->gravity_y), -__ldg(&model->gravity_z))
                 : v3_zero();
-            s.u.p1.qj.Q[0][0] = Q0_reg.x; s.u.p1.qj.Q[0][1] = Q0_reg.y;
-            s.u.p1.qj.Q[0][2] = Q0_reg.z; s.u.p1.qj.Q[0][3] = Q0_reg.w;
-            s.X[0][0] = s.q[0]; s.X[0][1] = s.q[1]; s.X[0][2] = s.q[2];
+            s.u.p1.fk.Q[0][0] = Q0_reg.x; s.u.p1.fk.Q[0][1] = Q0_reg.y;
+            s.u.p1.fk.Q[0][2] = Q0_reg.z; s.u.p1.fk.Q[0][3] = Q0_reg.w;
+            s.X[0][0] = s.u.p1.fk.q[0]; s.X[0][1] = s.u.p1.fk.q[1]; s.X[0][2] = s.u.p1.fk.q[2];
 
-            float3 W0 = q4_rot(Q0_reg, v3_make(s.v[3], s.v[4], s.v[5]));
+            float3 W0 = q4_rot(Q0_reg, v3_make(s.u.p1.fk.v[3], s.u.p1.fk.v[4], s.u.p1.fk.v[5]));
             s.hm.kin.W[0][0]  = W0.x; s.hm.kin.W[0][1]  = W0.y; s.hm.kin.W[0][2]  = W0.z;
             s.hm.kin.AL[0][0] = 0.0f; s.hm.kin.AL[0][1] = 0.0f; s.hm.kin.AL[0][2] = 0.0f;
             s.hm.kin.A[0][0]  = neg_g.x; s.hm.kin.A[0][1] = neg_g.y; s.hm.kin.A[0][2] = neg_g.z;
-            // F[b] temporarily stores V0[b] for narrowphase contact velocity!
-            s.u.p1.F[0][0] = s.v[0]; s.u.p1.F[0][1] = s.v[1]; s.u.p1.F[0][2] = s.v[2];
+            s.u.p1.fk.V0[0][0] = s.u.p1.fk.v[0]; s.u.p1.fk.V0[0][1] = s.u.p1.fk.v[1]; s.u.p1.fk.V0[0][2] = s.u.p1.fk.v[2];
             // Pre-populate persistent fast.Wc[0]/Vc[0] (non-overlapping with p1!) for zero-cost warm-start init!
             s.u.p2.mat.fast.Wc[0][0] = W0.x; s.u.p2.mat.fast.Wc[0][1] = W0.y; s.u.p2.mat.fast.Wc[0][2] = W0.z;
-            s.u.p2.mat.fast.Vc[0][0] = s.v[0]; s.u.p2.mat.fast.Vc[0][1] = s.v[1]; s.u.p2.mat.fast.Vc[0][2] = s.v[2];
+            s.u.p2.mat.fast.Vc[0][0] = s.u.p1.fk.v[0]; s.u.p2.mat.fast.Vc[0][1] = s.u.p1.fk.v[1]; s.u.p2.mat.fast.Vc[0][2] = s.u.p1.fk.v[2];
 
             float3 r0 = q4_col(Q0_reg, 0);
             float3 r1 = q4_col(Q0_reg, 1);
@@ -899,11 +917,11 @@ k_g1_forward_t(
                 ? v3_make(-__ldg(&model->gravity_x), -__ldg(&model->gravity_y), -__ldg(&model->gravity_z))
                 : v3_zero();
             float4 Qp  = Q0_reg;
-            float3 Xp  = v3_make(s.q[0], s.q[1], s.q[2]);
-            float3 Wp  = q4_rot(Q0_reg, v3_make(s.v[3], s.v[4], s.v[5]));
+            float3 Xp  = v3_make(s.u.p1.fk.q[0], s.u.p1.fk.q[1], s.u.p1.fk.q[2]);
+            float3 Wp  = q4_rot(Q0_reg, v3_make(s.u.p1.fk.v[3], s.u.p1.fk.v[4], s.u.p1.fk.v[5]));
             float3 ALp = v3_zero();
             float3 Ap  = neg_g;
-            float3 Vp  = v3_make(s.v[0], s.v[1], s.v[2]);
+            float3 Vp  = v3_make(s.u.p1.fk.v[0], s.u.p1.fk.v[1], s.u.p1.fk.v[2]);
 
             const int chain_len = (lane < 2) ? 6 : 10;
             for (int k = 0; k < chain_len; ++k) {
@@ -916,8 +934,8 @@ k_g1_forward_t(
                 float4 p2jq = g1_ldg_f4(&model->p2j_quat[b]);
                 float4 p2jp = g1_ldg_f4(&model->p2j_pos[b]);
                 int ax = __ldg(&model->axis_id[b]);
-                float sb = s.u.p1.N[b][0];
-                float cb = s.u.p1.N[b][1];
+                float sb = s.u.p1.fk.sc[b][0];
+                float cb = s.u.p1.fk.sc[b][1];
 
                 float4 Qj = (p2jq.w == 1.0f) ? Qp : q4_mul(Qp, p2jq);
                 float4 Qb = q4_mul_cardinal(Qj, ax, sb, cb);
@@ -925,7 +943,7 @@ k_g1_forward_t(
                 float3 Xb = v3_add(Xp, r);
                 float3 zw = q4_col(Qb, ax);
 
-                float qd = s.v[5 + b];
+                float qd = s.u.p1.fk.v[5 + b];
                 float3 zqd = v3_scale(zw, qd);
                 float3 Wb  = v3_add(Wp, zqd);
                 float3 ALb = v3_add(ALp, v3_cross(Wp, zqd));
@@ -934,13 +952,13 @@ k_g1_forward_t(
                 float3 Vb  = v3_add(Vp, w_x_r);
 
                 if (do_write) {
-                    s.u.p1.qj.Q[b][0] = Qb.x; s.u.p1.qj.Q[b][1] = Qb.y; s.u.p1.qj.Q[b][2] = Qb.z; s.u.p1.qj.Q[b][3] = Qb.w;
+                    s.u.p1.fk.Q[b][0] = Qb.x; s.u.p1.fk.Q[b][1] = Qb.y; s.u.p1.fk.Q[b][2] = Qb.z; s.u.p1.fk.Q[b][3] = Qb.w;
                     s.X[b][0] = Xb.x; s.X[b][1] = Xb.y; s.X[b][2] = Xb.z;
                     s.z[2 + b][0] = zw.x; s.z[2 + b][1] = zw.y; s.z[2 + b][2] = zw.z;
                     s.hm.kin.W[b][0]  = Wb.x;  s.hm.kin.W[b][1]  = Wb.y;  s.hm.kin.W[b][2]  = Wb.z;
                     s.hm.kin.AL[b][0] = ALb.x; s.hm.kin.AL[b][1] = ALb.y; s.hm.kin.AL[b][2] = ALb.z;
                     s.hm.kin.A[b][0]  = Ab.x;  s.hm.kin.A[b][1]  = Ab.y;  s.hm.kin.A[b][2]  = Ab.z;
-                    s.u.p1.F[b][0] = Vb.x; s.u.p1.F[b][1] = Vb.y; s.u.p1.F[b][2] = Vb.z;
+                    s.u.p1.fk.V0[b][0] = Vb.x; s.u.p1.fk.V0[b][1] = Vb.y; s.u.p1.fk.V0[b][2] = Vb.z;
                     if (lane < 2) {
                         s.u.p2.mat.fast.Wc[b][0] = Wb.x; s.u.p2.mat.fast.Wc[b][1] = Wb.y; s.u.p2.mat.fast.Wc[b][2] = Wb.z;
                         s.u.p2.mat.fast.Vc[b][0] = Vb.x; s.u.p2.mat.fast.Vc[b][1] = Vb.y; s.u.p2.mat.fast.Vc[b][2] = Vb.z;
@@ -986,7 +1004,7 @@ k_g1_forward_t(
                     float4 cp0 = g1_ldg_cp0(&model->pts[pt_idx]);
                     uint4  cp1 = g1_ldg_cp1(&model->pts[pt_idx]);
                     b = (int)cp1.x;
-                    float4 Qb = make_float4(s.u.p1.qj.Q[b][0], s.u.p1.qj.Q[b][1], s.u.p1.qj.Q[b][2], s.u.p1.qj.Q[b][3]);
+                    float4 Qb = make_float4(s.u.p1.fk.Q[b][0], s.u.p1.fk.Q[b][1], s.u.p1.fk.Q[b][2], s.u.p1.fk.Q[b][3]);
                     float3 pl = v3_make(cp0.x, cp0.y, cp0.z);
                     pen = s.X[b][2] + v3_dot(q4_row2(Qb), pl) - cp0.w;
                     if (pen < 0.0f) {
@@ -1006,7 +1024,7 @@ k_g1_forward_t(
                         int depth_b = (b == 0) ? 0 : ((int)__ldg(&model->dof_depth_pos[5 + b]) - 5);
                         if (depth_b > my_max_layer) my_max_layer = depth_b;
 
-                        float3 Vb = v3_make(s.u.p1.F[b][0], s.u.p1.F[b][1], s.u.p1.F[b][2]);
+                        float3 Vb = v3_make(s.u.p1.fk.V0[b][0], s.u.p1.fk.V0[b][1], s.u.p1.fk.V0[b][2]);
                         float3 Wb = v3_make(s.hm.kin.W[b][0], s.hm.kin.W[b][1], s.hm.kin.W[b][2]);
                         float3 v0_pt = v3_add(Vb, v3_cross(Wb, r_c));
                         float imp = g1_imp_val_fast(cfm_d0, cfm_dmax, cfm_inv_w, pen);
@@ -1040,6 +1058,7 @@ k_g1_forward_t(
         // --------------------------------------------------------------------
         const float3 O = v3_make(s.X[0][0], s.X[0][1], s.X[0][2]);
         float J_reg[10];
+        float3 Fb_reg = v3_zero(), Nb_reg = v3_zero();
         if (lane < G1_NB) {
             float m = __ldg(&model->mass[lane]);
             float4 cl = g1_ldg_f4(&model->com_local[lane]);
@@ -1051,7 +1070,7 @@ k_g1_forward_t(
             }
             float4 dI = g1_ldg_f4(&model->diag_inertia[lane]);
             float4 iq = g1_ldg_f4(&model->iquat[lane]);
-            float4 Qb = make_float4(s.u.p1.qj.Q[lane][0], s.u.p1.qj.Q[lane][1], s.u.p1.qj.Q[lane][2], s.u.p1.qj.Q[lane][3]);
+            float4 Qb = make_float4(s.u.p1.fk.Q[lane][0], s.u.p1.fk.Q[lane][1], s.u.p1.fk.Q[lane][2], s.u.p1.fk.Q[lane][3]);
             float3 Xb = v3_make(s.X[lane][0], s.X[lane][1], s.X[lane][2]);
             float3 Wb  = v3_make(s.hm.kin.W[lane][0], s.hm.kin.W[lane][1], s.hm.kin.W[lane][2]);
             float3 ALb = v3_make(s.hm.kin.AL[lane][0], s.hm.kin.AL[lane][1], s.hm.kin.AL[lane][2]);
@@ -1073,8 +1092,8 @@ k_g1_forward_t(
             float3 tau_w = v3_fma(r2, tau_i.z, v3_fma(r1, tau_i.y, v3_scale(r0, tau_i.x)));
             float3 Nb = v3_add(tau_w, v3_cross(cw, Fb));
 
-            s.u.p1.F[lane][0] = Fb.x; s.u.p1.F[lane][1] = Fb.y; s.u.p1.F[lane][2] = Fb.z;
-            s.u.p1.N[lane][0] = Nb.x; s.u.p1.N[lane][1] = Nb.y; s.u.p1.N[lane][2] = Nb.z;
+            Fb_reg = Fb;
+            Nb_reg = Nb;
 
             float3 c = v3_sub(v3_add(Xb, cw), O);
             float I00 = dI.x * r0.x * r0.x + dI.y * r1.x * r1.x + dI.z * r2.x * r2.x;
@@ -1096,10 +1115,12 @@ k_g1_forward_t(
             J_reg[9] = m;
         }
         g1_syncwarp();
-        // <--- s.u.p1.qj.Q and s.hm.kin (W, AL, A) are now DEAD! Safe to write s.u.p1.qj.J and s.hm.H_nz!
+        // <--- s.u.p1.fk and s.hm.kin (W, AL, A) are now DEAD! Write s.hm.rne.{F,N} and s.u.p1.J!
         if (lane < G1_NB) {
+            s.hm.rne.F[lane][0] = Fb_reg.x; s.hm.rne.F[lane][1] = Fb_reg.y; s.hm.rne.F[lane][2] = Fb_reg.z;
+            s.hm.rne.N[lane][0] = Nb_reg.x; s.hm.rne.N[lane][1] = Nb_reg.y; s.hm.rne.N[lane][2] = Nb_reg.z;
             #pragma unroll
-            for (int k = 0; k < 10; ++k) s.u.p1.qj.J[lane][k] = J_reg[k];
+            for (int k = 0; k < 10; ++k) s.u.p1.J[lane][k] = J_reg[k];
         }
         g1_syncwarp();
 
@@ -1107,98 +1128,101 @@ k_g1_forward_t(
         if (lane < 4) {
             const int b_leaf = (lane == 0) ? 6 : ((lane == 1) ? 12 : ((lane == 2) ? 22 : 29));
             const int len    = (lane < 2) ? 6 : 7;
-            float3 Facc = v3_make(s.u.p1.F[b_leaf][0], s.u.p1.F[b_leaf][1], s.u.p1.F[b_leaf][2]);
-            float3 Nacc = v3_make(s.u.p1.N[b_leaf][0], s.u.p1.N[b_leaf][1], s.u.p1.N[b_leaf][2]);
+            float3 Facc = v3_make(s.hm.rne.F[b_leaf][0], s.hm.rne.F[b_leaf][1], s.hm.rne.F[b_leaf][2]);
+            float3 Nacc = v3_make(s.hm.rne.N[b_leaf][0], s.hm.rne.N[b_leaf][1], s.hm.rne.N[b_leaf][2]);
             float3 Xch  = v3_make(s.X[b_leaf][0], s.X[b_leaf][1], s.X[b_leaf][2]);
             float Jacc[10];
             #pragma unroll
-            for (int k = 0; k < 10; ++k) Jacc[k] = s.u.p1.qj.J[b_leaf][k];
-            s.bias[5 + b_leaf] = v3_dot(v3_make(s.z[2 + b_leaf][0], s.z[2 + b_leaf][1], s.z[2 + b_leaf][2]), Nacc);
+            for (int k = 0; k < 10; ++k) Jacc[k] = s.u.p1.J[b_leaf][k];
+            s.hm.rne.bias[5 + b_leaf] = v3_dot(v3_make(s.z[2 + b_leaf][0], s.z[2 + b_leaf][1], s.z[2 + b_leaf][2]), Nacc);
 
             for (int step = 1; step < len; ++step) {
                 int b = b_leaf - step;
                 float3 Xb = v3_make(s.X[b][0], s.X[b][1], s.X[b][2]);
                 float3 r  = v3_sub(Xch, Xb);
-                Nacc = v3_add(v3_make(s.u.p1.N[b][0], s.u.p1.N[b][1], s.u.p1.N[b][2]),
+                Nacc = v3_add(v3_make(s.hm.rne.N[b][0], s.hm.rne.N[b][1], s.hm.rne.N[b][2]),
                               v3_add(Nacc, v3_cross(r, Facc)));
-                Facc = v3_add(v3_make(s.u.p1.F[b][0], s.u.p1.F[b][1], s.u.p1.F[b][2]), Facc);
+                Facc = v3_add(v3_make(s.hm.rne.F[b][0], s.hm.rne.F[b][1], s.hm.rne.F[b][2]), Facc);
                 #pragma unroll
                 for (int k = 0; k < 10; ++k) {
-                    Jacc[k] += s.u.p1.qj.J[b][k];
-                    s.u.p1.qj.J[b][k] = Jacc[k];
+                    Jacc[k] += s.u.p1.J[b][k];
+                    s.u.p1.J[b][k] = Jacc[k];
                 }
-                s.bias[5 + b] = v3_dot(v3_make(s.z[2 + b][0], s.z[2 + b][1], s.z[2 + b][2]), Nacc);
+                s.hm.rne.bias[5 + b] = v3_dot(v3_make(s.z[2 + b][0], s.z[2 + b][1], s.z[2 + b][2]), Nacc);
                 Xch = Xb;
             }
             const int b_root = b_leaf - (len - 1);
-            s.u.p1.F[b_root][0] = Facc.x; s.u.p1.F[b_root][1] = Facc.y; s.u.p1.F[b_root][2] = Facc.z;
-            s.u.p1.N[b_root][0] = Nacc.x; s.u.p1.N[b_root][1] = Nacc.y; s.u.p1.N[b_root][2] = Nacc.z;
+            s.hm.rne.F[b_root][0] = Facc.x; s.hm.rne.F[b_root][1] = Facc.y; s.hm.rne.F[b_root][2] = Facc.z;
+            s.hm.rne.N[b_root][0] = Nacc.x; s.hm.rne.N[b_root][1] = Nacc.y; s.hm.rne.N[b_root][2] = Nacc.z;
         }
         g1_syncwarp();
 
         if (lane == 0) {
             // Torso b=15: merge LArm root (16) + RArm root (23), then sweep Waist 15 -> 14 -> 13 -> Pelvis 0!
             float3 X15 = v3_make(s.X[15][0], s.X[15][1], s.X[15][2]);
-            float3 Facc = v3_make(s.u.p1.F[15][0], s.u.p1.F[15][1], s.u.p1.F[15][2]);
-            float3 Nacc = v3_make(s.u.p1.N[15][0], s.u.p1.N[15][1], s.u.p1.N[15][2]);
+            float3 Facc = v3_make(s.hm.rne.F[15][0], s.hm.rne.F[15][1], s.hm.rne.F[15][2]);
+            float3 Nacc = v3_make(s.hm.rne.N[15][0], s.hm.rne.N[15][1], s.hm.rne.N[15][2]);
             float Jacc[10];
             #pragma unroll
-            for (int k = 0; k < 10; ++k) Jacc[k] = s.u.p1.qj.J[15][k];
+            for (int k = 0; k < 10; ++k) Jacc[k] = s.u.p1.J[15][k];
 
             auto add_child = [&](int ch, float3 Xparent) {
-                float3 Fch = v3_make(s.u.p1.F[ch][0], s.u.p1.F[ch][1], s.u.p1.F[ch][2]);
-                float3 Nch = v3_make(s.u.p1.N[ch][0], s.u.p1.N[ch][1], s.u.p1.N[ch][2]);
+                float3 Fch = v3_make(s.hm.rne.F[ch][0], s.hm.rne.F[ch][1], s.hm.rne.F[ch][2]);
+                float3 Nch = v3_make(s.hm.rne.N[ch][0], s.hm.rne.N[ch][1], s.hm.rne.N[ch][2]);
                 float3 r   = v3_sub(v3_make(s.X[ch][0], s.X[ch][1], s.X[ch][2]), Xparent);
                 Facc = v3_add(Facc, Fch);
                 Nacc = v3_add(Nacc, v3_add(Nch, v3_cross(r, Fch)));
                 #pragma unroll
-                for (int k = 0; k < 10; ++k) Jacc[k] += s.u.p1.qj.J[ch][k];
+                for (int k = 0; k < 10; ++k) Jacc[k] += s.u.p1.J[ch][k];
             };
             add_child(16, X15);
             add_child(23, X15);
             #pragma unroll
-            for (int k = 0; k < 10; ++k) s.u.p1.qj.J[15][k] = Jacc[k];
-            s.bias[20] = v3_dot(v3_make(s.z[17][0], s.z[17][1], s.z[17][2]), Nacc);
+            for (int k = 0; k < 10; ++k) s.u.p1.J[15][k] = Jacc[k];
+            s.hm.rne.bias[20] = v3_dot(v3_make(s.z[17][0], s.z[17][1], s.z[17][2]), Nacc);
 
             float3 Xch = X15;
             #pragma unroll
             for (int b = 14; b >= 13; --b) {
                 float3 Xb = v3_make(s.X[b][0], s.X[b][1], s.X[b][2]);
                 float3 r  = v3_sub(Xch, Xb);
-                Nacc = v3_add(v3_make(s.u.p1.N[b][0], s.u.p1.N[b][1], s.u.p1.N[b][2]),
+                Nacc = v3_add(v3_make(s.hm.rne.N[b][0], s.hm.rne.N[b][1], s.hm.rne.N[b][2]),
                               v3_add(Nacc, v3_cross(r, Facc)));
-                Facc = v3_add(v3_make(s.u.p1.F[b][0], s.u.p1.F[b][1], s.u.p1.F[b][2]), Facc);
+                Facc = v3_add(v3_make(s.hm.rne.F[b][0], s.hm.rne.F[b][1], s.hm.rne.F[b][2]), Facc);
                 #pragma unroll
                 for (int k = 0; k < 10; ++k) {
-                    Jacc[k] += s.u.p1.qj.J[b][k];
-                    s.u.p1.qj.J[b][k] = Jacc[k];
+                    Jacc[k] += s.u.p1.J[b][k];
+                    s.u.p1.J[b][k] = Jacc[k];
                 }
-                s.bias[5 + b] = v3_dot(v3_make(s.z[2 + b][0], s.z[2 + b][1], s.z[2 + b][2]), Nacc);
+                s.hm.rne.bias[5 + b] = v3_dot(v3_make(s.z[2 + b][0], s.z[2 + b][1], s.z[2 + b][2]), Nacc);
                 Xch = Xb;
             }
 
             // Pelvis b=0: merge Waist (13, already in Facc/Nacc/Jacc) + LLeg (1) + RLeg (7)
             float3 r13 = v3_sub(Xch, O);
-            Nacc = v3_add(v3_make(s.u.p1.N[0][0], s.u.p1.N[0][1], s.u.p1.N[0][2]),
+            Nacc = v3_add(v3_make(s.hm.rne.N[0][0], s.hm.rne.N[0][1], s.hm.rne.N[0][2]),
                           v3_add(Nacc, v3_cross(r13, Facc)));
-            Facc = v3_add(v3_make(s.u.p1.F[0][0], s.u.p1.F[0][1], s.u.p1.F[0][2]), Facc);
+            Facc = v3_add(v3_make(s.hm.rne.F[0][0], s.hm.rne.F[0][1], s.hm.rne.F[0][2]), Facc);
             #pragma unroll
-            for (int k = 0; k < 10; ++k) Jacc[k] += s.u.p1.qj.J[0][k];
+            for (int k = 0; k < 10; ++k) Jacc[k] += s.u.p1.J[0][k];
             add_child(1, O);
             add_child(7, O);
             #pragma unroll
-            for (int k = 0; k < 10; ++k) s.u.p1.qj.J[0][k] = Jacc[k];
+            for (int k = 0; k < 10; ++k) s.u.p1.J[0][k] = Jacc[k];
 
-            s.bias[0] = Facc.x;
-            s.bias[1] = Facc.y;
-            s.bias[2] = Facc.z;
+            s.hm.rne.bias[0] = Facc.x;
+            s.hm.rne.bias[1] = Facc.y;
+            s.hm.rne.bias[2] = Facc.z;
             float3 N0_loc = q4_rot_inv(Q0_reg, Nacc);
-            s.bias[3] = N0_loc.x;
-            s.bias[4] = N0_loc.y;
-            s.bias[5] = N0_loc.z;
+            s.hm.rne.bias[3] = N0_loc.x;
+            s.hm.rne.bias[4] = N0_loc.y;
+            s.hm.rne.bias[5] = N0_loc.z;
         }
         g1_syncwarp();
 
+                float my_bias0 = s.hm.rne.bias[lane];
+        float my_bias1 = (lane < 3) ? s.hm.rne.bias[lane + 32] : 0.0f;
+        g1_syncwarp();
         // Fill H(q) directly into exact 341-nnz tree-packed s.hm.H_nz (register-shuffled ancestors, ZERO LDGs!)
         {
             const bool is_hinge = (lane >= 1 && lane < G1_NB);
@@ -1211,7 +1235,7 @@ k_g1_forward_t(
                 nnz = (b <= 6) ? (6 + b) : ((b <= 12) ? b : ((b <= 22) ? (b - 6) : (b - 13)));
                 wi  = v3_make(s.z[2 + b][0], s.z[2 + b][1], s.z[2 + b][2]);
                 vi  = v3_cross(wi, v3_sub(O, v3_make(s.X[b][0], s.X[b][1], s.X[b][2])));
-                g1_apply_inertia(s.u.p1.qj.J[b], wi, vi, ni, fi);
+                g1_apply_inertia(s.u.p1.J[b], wi, vi, ni, fi);
 
                 s.hm.H_nz[ro + nnz - 1] = v3_dot(wi, ni) + v3_dot(vi, fi) + __ldg(&model->dof_armature[di]);
                 s.hm.H_nz[ro + 0] = fi.x;
@@ -1247,7 +1271,7 @@ k_g1_forward_t(
                       : (lane == 1) ? v3_make(0.0f, 1.0f, 0.0f)
                       : (lane == 2) ? v3_make(0.0f, 0.0f, 1.0f) : v3_zero();
             float3 ni, fi;
-            g1_apply_inertia(s.u.p1.qj.J[0], wi, vi, ni, fi);
+            g1_apply_inertia(s.u.p1.J[0], wi, vi, ni, fi);
             int ro = (lane * (lane + 1)) >> 1;
             if (lane >= 0) s.hm.H_nz[ro + 0] = fi.x;
             if (lane >= 1) s.hm.H_nz[ro + 1] = fi.y;
@@ -1278,13 +1302,20 @@ k_g1_forward_t(
         }
         if (dbg_bias_buf && sub == 0) {
             size_t bb = (size_t)world * G1_NV;
-            dbg_bias_buf[bb + lane] = s.bias[lane];
-            if (lane < 3) dbg_bias_buf[bb + lane + 32] = s.bias[lane + 32];
+            dbg_bias_buf[bb + lane] = my_bias0;
+            if (lane < 3) dbg_bias_buf[bb + lane + 32] = my_bias1;
         }
 
         // --------------------------------------------------------------------
         // PHASE 2: Primal Convex Newton Solver (Upper-Body Pre-Eliminated + Atomic-Free Contacts)
         // --------------------------------------------------------------------
+        const float my_qj_lo = g1_shfl_idx(my_q0, (lane < 25) ? (lane + 7) : 0);
+        const float my_qj_hi = g1_shfl_idx(my_q1, (lane >= 25 && lane < 29) ? (lane - 25) : 0);
+        const float my_qj    = (lane < 25) ? my_qj_lo : my_qj_hi;
+        const float my_vj_lo = g1_shfl_idx(my_v0, (lane < 26) ? (lane + 6) : 0);
+        const float my_vj_hi = g1_shfl_idx(my_v1, (lane >= 26 && lane < 29) ? (lane - 26) : 0);
+        const float my_vj    = (lane < 26) ? my_vj_lo : my_vj_hi;
+
         float my_f0 = 0.0f, my_alpha = 0.0f, my_lo = 0.0f, my_hi = 0.0f;
         int my_diag_slot = 0;
         if (lane < G1_NU) {
@@ -1293,7 +1324,7 @@ k_g1_forward_t(
             my_alpha = h * ce;
             my_lo    = h * __ldg(&model->act_fmin[lane]);
             my_hi    = h * __ldg(&model->act_fmax[lane]);
-            my_f0    = h * kp * (ctrl_buf[u_base + lane] - s.q[7 + lane]);
+            my_f0    = h * kp * (ctrl_buf[u_base + lane] - my_qj);
             int d = 6 + lane;
             int nnz_d = (lane < 6) ? (7 + lane) : ((lane < 12) ? (1 + lane) : ((lane < 22) ? (lane - 5) : (lane - 12)));
             my_diag_slot = g1_dof_row_off(d) + nnz_d - 1;
@@ -1303,7 +1334,7 @@ k_g1_forward_t(
         bool has_lim = false, lim_is_lo = false;
         float my_lim_Dl = 0.0f, my_lim_bu = 0.0f;
         if (lane < G1_NLIM) {
-            float qp = s.q[7 + lane];
+            float qp = my_qj;
             float lo = __ldg(&model->lim_lo[lane]);
             float hi = __ldg(&model->lim_hi[lane]);
             float pos_err = 0.0f;
@@ -1319,7 +1350,7 @@ k_g1_forward_t(
                 float gamma = (1.0f - imp) * c_v_lim * g1_rcp_nr(fmaxf(imp, 1e-6f));
                 int d = 6 + lane;
                 my_lim_Dl = g1_rcp_nr(fmaxf(__ldg(&model->dof_invweight0[d]) * gamma, 1e-12f));
-                my_lim_bu = fmaf(c_v_lim, s.v[d], -c_p_lim * imp * pos_err);
+                my_lim_bu = fmaf(c_v_lim, my_vj, -c_p_lim * imp * pos_err);
             }
         }
         const uint32_t lim_lo_mask   = g1_ballot(has_lim && lim_is_lo);
@@ -1346,27 +1377,26 @@ k_g1_forward_t(
 
         // Initial guess v_cur: warm-start from previous v_star OR out-of-line cold-start solve!
         if (G1_UNIFORM(!use_ws_cur)) {
-            g1_cold_init_solve_ni(s, upper_clean_geom, h, my_alpha, my_f0, my_lo, my_hi, my_diag_slot, lane);
+            g1_cold_init_solve_ni(s, upper_clean_geom, h, my_bias0, my_bias1, my_v0, my_v1, my_vj, my_alpha, my_f0, my_lo, my_hi, my_diag_slot, lane);
             if (G1_UNIFORM(upper_clean_geom)) { cached_u_act = 0x1FFFFu; cached_u_lim = 0u; }
         }
 
-        // Initialize incremental g_dyn = H * (v_cur - v) + h * bias AND body twists (Wc, Vc)!
-        // On warm-started substeps (v_cur == v identically), BOTH H*0 matvec AND body_twist(0..12) are SKIPPED
-        // because Phase 1A FK already pre-populated non-overlapping s.u.p2.mat.fast.Wc/Vc[0..12]!
+        // Initialize incremental g_dyn = H * (v_cur - v) + h * bias in (my_bias0, my_bias1) registers!
         bool v_unchanged;
         {
-            float dv0 = s.v_cur[lane] - s.v[lane];
-            float dv1 = (lane < 3) ? (s.v_cur[lane + 32] - s.v[lane + 32]) : 0.0f;
+            float dv0 = s.v_cur[lane] - my_v0;
+            float dv1 = (lane < 3) ? (s.v_cur[lane + 32] - my_v1) : 0.0f;
             v_unchanged = g1_all(dv0 == 0.0f && dv1 == 0.0f);
             if (G1_UNIFORM(v_unchanged)) {
-                s.bias[lane] *= h;
-                if (lane < 3) s.bias[lane + 32] *= h;
+                my_bias0 *= h;
+                if (lane < 3) my_bias1 *= h;
             } else {
                 s.u.p2.p[lane] = dv0;
                 if (lane < 3) s.u.p2.p[lane + 32] = dv1;
                 g1_syncwarp();
                 g1_tree_matvec(*model, s.hm.H_nz, s.u.p2.p, Hp_p, lane);
-                for (int i = lane; i < G1_NV; i += 32) s.bias[i] = fmaf(h, s.bias[i], Hp_p[i]);
+                my_bias0 = fmaf(h, my_bias0, Hp_p[lane]);
+                if (lane < 3) my_bias1 = fmaf(h, my_bias1, Hp_p[lane + 32]);
             }
             g1_syncwarp();
         }
@@ -1385,7 +1415,8 @@ k_g1_forward_t(
 
         for (int iter = 0; iter < cfg.max_iterations; ++iter) {
             // 2a. Gradient g = g_dyn - lam_act - lam_lim - J_con^T lam_con stored IN-PLACE in s.u.p2.p!
-            for (int i = lane; i < G1_NV; i += 32) s.u.p2.p[i] = s.bias[i];
+            s.u.p2.p[lane] = my_bias0;
+            if (lane < 3) s.u.p2.p[lane + 32] = my_bias1;
             g1_syncwarp();
 
             // Actuators & active joint limits (29 lanes in parallel)
@@ -1738,11 +1769,11 @@ k_g1_forward_t(
             float step = 1.0f;
             if (G1_UNIFORM(!same_as)) {
                 // g_base_p = g_dyn . p directly (s.bias holds g_dyn)!
-                float gbp_part = s.bias[lane] * s.u.p2.p[lane];
+                float gbp_part = my_bias0 * s.u.p2.p[lane];
                 float hpp_part = s.u.p2.p[lane] * Hp_p[lane];
                 if (lane < 3) {
                     int i1 = lane + 32;
-                    gbp_part += s.bias[i1] * s.u.p2.p[i1];
+                    gbp_part += my_bias1 * s.u.p2.p[i1];
                     hpp_part += s.u.p2.p[i1] * Hp_p[i1];
                 }
                 const float g_base_p = g1_warp_sum(gbp_part);
@@ -1816,9 +1847,11 @@ k_g1_forward_t(
             }
 
             // Incremental O(1) update of v_cur, g_dyn (s.bias), AND (Wc, Vc) — ZERO matvec / twist recompute next iter!
-            for (int i = lane; i < G1_NV; i += 32) {
-                s.v_cur[i] = fmaf(step, s.u.p2.p[i], s.v_cur[i]);
-                s.bias[i]  = fmaf(step, Hp_p[i],     s.bias[i]);
+            s.v_cur[lane] = fmaf(step, s.u.p2.p[lane], s.v_cur[lane]);
+            my_bias0 = fmaf(step, Hp_p[lane], my_bias0);
+            if (lane < 3) {
+                s.v_cur[lane + 32] = fmaf(step, s.u.p2.p[lane + 32], s.v_cur[lane + 32]);
+                my_bias1 = fmaf(step, Hp_p[lane + 32], my_bias1);
             }
             if (n_contacts > 0 && lane < n_twist_bodies && ((con_body_mask >> lane) & 1u)) {
                 Wc_p[lane][0] = fmaf(step, Wp_p[lane][0], Wc_p[lane][0]);
@@ -1839,8 +1872,8 @@ k_g1_forward_t(
         float vc1 = (lane < 3) ? s.v_cur[lane + 32] : 0.0f;
         bool bad_v = g1_is_nonfinite(vc0) || fabsf(vc0) > 1.0e6f
                   || (lane < 3 && (g1_is_nonfinite(vc1) || fabsf(vc1) > 1.0e6f))
-                  || g1_is_nonfinite(s.q[lane])
-                  || (lane + 32 < G1_NQ && g1_is_nonfinite(s.q[lane + 32]));
+                  || g1_is_nonfinite(my_q0)
+                  || (lane + 32 < G1_NQ && g1_is_nonfinite(my_q1));
         if (G1_UNIFORM(g1_any(bad_v))) {
             any_bad = true;
             bad_sub = sub;
@@ -1860,10 +1893,10 @@ k_g1_forward_t(
         if (G1_UNIFORM(cfg.record_tape != 0 && tape_buf != nullptr)) {
             // Note: Wc_p, Vc_p are ALREADY exact at final v_cur thanks to incremental FMA update!
             G1SubstepTape& tp = tape_buf[(size_t)sub * (size_t)cfg.num_worlds + world];
-            tp.q_in[lane] = s.q[lane];
-            if (lane + 32 < G1_NQ) tp.q_in[lane + 32] = s.q[lane + 32];
-            tp.v_in[lane] = s.v[lane];
-            if (lane < 3) tp.v_in[lane + 32] = s.v[lane + 32];
+            tp.q_in[lane] = my_q0;
+            if (lane + 32 < G1_NQ) tp.q_in[lane + 32] = my_q1;
+            tp.v_in[lane] = my_v0;
+            if (lane < 3) tp.v_in[lane + 32] = my_v1;
             tp.v_star[lane] = vc0;
             if (lane < 3) tp.v_star[lane + 32] = vc1;
 
@@ -1914,29 +1947,47 @@ k_g1_forward_t(
         }
 
         // --------------------------------------------------------------------
-        // Semi-Implicit Euler Integration (directly into s.q, s.v for next substep!)
+        // Semi-Implicit Euler Integration (directly into my_q0/1, my_v0/1 registers!)
         // --------------------------------------------------------------------
-        s.v[lane] = vc0;
-        if (lane < 3) s.v[lane + 32] = vc1;
-        if (lane < 3) {
-            s.q[lane] = fmaf(h, vc0, s.q[lane]);
-        } else if (lane >= 6) {
-            s.q[lane + 1] = fmaf(h, vc0, s.q[lane + 1]);
-        }
-        if (lane < 3) {
-            s.q[lane + 33] = fmaf(h, vc1, s.q[lane + 33]);
-        }
-        if (lane == 0) {
-            float4 q_cur = make_float4(s.q[3], s.q[4], s.q[5], s.q[6]);
-            float4 wq    = make_float4(s.v_cur[3], s.v_cur[4], s.v_cur[5], 0.0f);
-            float4 dq    = q4_mul(q_cur, wq);
+        my_v0 = vc0;
+        my_v1 = vc1;
+        {
+            float4 q_cur = make_float4(
+                g1_shfl_idx_c<3>(my_q0), g1_shfl_idx_c<4>(my_q0),
+                g1_shfl_idx_c<5>(my_q0), g1_shfl_idx_c<6>(my_q0)
+            );
+            float4 wq = make_float4(
+                g1_shfl_idx_c<3>(vc0), g1_shfl_idx_c<4>(vc0),
+                g1_shfl_idx_c<5>(vc0), 0.0f
+            );
+            float4 dq = q4_mul(q_cur, wq);
             float4 q_nxt = q4_norm(make_float4(
                 fmaf(dq.x, 0.5f * h, q_cur.x),
                 fmaf(dq.y, 0.5f * h, q_cur.y),
                 fmaf(dq.z, 0.5f * h, q_cur.z),
                 fmaf(dq.w, 0.5f * h, q_cur.w)
             ));
-            s.q[3] = q_nxt.x; s.q[4] = q_nxt.y; s.q[5] = q_nxt.z; s.q[6] = q_nxt.w;
+            float vc_prev  = __shfl_up_sync(G1_FULL_MASK, vc0, 1);
+            float vc_31    = g1_shfl_idx_c<31>(vc0);
+            float vc1_prev = __shfl_up_sync(G1_FULL_MASK, vc1, 1);
+            if (lane < 3) {
+                my_q0 = fmaf(h, vc0, my_q0);
+            } else if (lane == 3) {
+                my_q0 = q_nxt.x;
+            } else if (lane == 4) {
+                my_q0 = q_nxt.y;
+            } else if (lane == 5) {
+                my_q0 = q_nxt.z;
+            } else if (lane == 6) {
+                my_q0 = q_nxt.w;
+            } else {
+                my_q0 = fmaf(h, vc_prev, my_q0);
+            }
+            if (lane == 0) {
+                my_q1 = fmaf(h, vc_31, my_q1);
+            } else if (lane < 4) {
+                my_q1 = fmaf(h, vc1_prev, my_q1);
+            }
         }
         use_ws_cur = (cfg.warm_start != 0); // warm-start next substep from s.v_cur!
         g1_syncwarp();
@@ -1964,14 +2015,14 @@ k_g1_forward_t(
         }
         return;
     }
-    q_out_buf[q_base + lane] = s.q[lane];
-    if (lane + 32 < G1_NQ) q_out_buf[q_base + lane + 32] = s.q[lane + 32];
-    v_out_buf[v_base + lane] = s.v[lane];
-    if (lane < 3) v_out_buf[v_base + lane + 32] = s.v[lane + 32];
+    q_out_buf[q_base + lane] = my_q0;
+    if (lane + 32 < G1_NQ) q_out_buf[q_base + lane + 32] = my_q1;
+    v_out_buf[v_base + lane] = my_v0;
+    if (lane < 3) v_out_buf[v_base + lane + 32] = my_v1;
 
     if (ws_v_out_buf != nullptr) {
-        ws_v_out_buf[v_base + lane] = (cfg.warm_start != 0) ? s.v[lane] : 0.0f;
-        if (lane < 3) ws_v_out_buf[v_base + lane + 32] = (cfg.warm_start != 0) ? s.v[lane + 32] : 0.0f;
+        ws_v_out_buf[v_base + lane] = (cfg.warm_start != 0) ? my_v0 : 0.0f;
+        if (lane < 3) ws_v_out_buf[v_base + lane + 32] = (cfg.warm_start != 0) ? my_v1 : 0.0f;
     }
     if (iter_out_buf && lane == 0) {
         iter_out_buf[world] = last_iters;

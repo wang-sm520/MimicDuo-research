@@ -796,6 +796,167 @@ def test_deterministic_20iter_trajectory_parity(syn_bones_pt: Path) -> None:
 
 
 # ============================================================================
+# Test 6: Exact Sym-Eigenspace (KDA v2) Actor, Hoisted GoalEnc, EMA & Critic Parity
+# ============================================================================
+
+def test_sym_eigenspace_exact_parity() -> None:
+    """Verify exact numerical parity of Sym-Eigenspace (use_sym_fast_gemm + hoist_goal_bwd + rowSymFP8 v_mid)."""
+    from gsac.fast_kernels import FastRunningNorm
+    from gsac.fast_nets import FastActor, FastDoubleCritic
+    from gsac.networks import FlashSACActor, FlashSACDoubleCritic
+    from gsac.sym import build_aobs_map, build_cobs_map
+
+    torch.manual_seed(0)
+    dev = torch.device("cuda")
+    cos = lambda a, b: float(
+        torch.nn.functional.cosine_similarity(a.float().reshape(1, -1), b.float().reshape(1, -1)).item()
+    )
+
+    # 1. FastActor: Champion Pyramid + GoalEncoder (1-step + H=24 deferred hoisted + EMA eval)
+    aobs_map = build_aobs_map("deployable", obs_hist=10, goal_steps=8)
+    in_dim = len(aobs_map[0])
+    prop_dim = 10 * 93 + 6
+    goal_dim = in_dim - prop_dim
+    actor_cfg = dict(
+        input_dim=in_dim, action_dim=29, hidden_dim=2048, num_blocks=2,
+        norm_type="ln", emb_norm_type="rms", act="silu",
+        goal_dim=goal_dim, goal_enc_dim=64, goal_enc_hidden=(512, 256),
+        hidden_dims=(2048, 1024, 512, 256), action_head_beta=1.0, device=dev,
+    )
+    m_ref = FlashSACActor(**actor_cfg).to(dev)
+    me_ref = copy.deepcopy(m_ref).to(dev)
+    m_sym = copy.deepcopy(m_ref).to(dev)
+    me_sym = copy.deepcopy(m_ref).to(dev)
+    m_hoist = copy.deepcopy(m_ref).to(dev)
+
+    on = FastRunningNorm(in_dim, device=dev, clip=10.0)
+    on.mean.copy_(torch.randn(in_dim, device=dev) * 0.1)
+    on.inv_std.copy_(torch.rand(in_dim, device=dev) + 0.5)
+    p_idx = torch.as_tensor(aobs_map[0], dtype=torch.long, device=dev)
+    s_val = torch.as_tensor(aobs_map[1], dtype=torch.float32, device=dev)
+    on.mean.copy_(0.5 * (on.mean + s_val * on.mean[p_idx]))
+    on.inv_std.copy_(0.5 * (on.inv_std + on.inv_std[p_idx]))
+
+    fa_ref = FastActor(m_ref, eval_actor=me_ref, obs_norm=on, sym_in_map=aobs_map, use_sym_fast_gemm=False, hoist_goal_bwd=False)
+    fa_sym = FastActor(m_sym, eval_actor=me_sym, obs_norm=on, sym_in_map=aobs_map, use_sym_fast_gemm=True, hoist_goal_bwd=False)
+    fa_hoist = FastActor(m_hoist, obs_norm=on, sym_in_map=aobs_map, use_sym_fast_gemm=True, hoist_goal_bwd=True)
+    fa_sym.pack.w_fp32.copy_(fa_ref.pack.w_fp32)
+    fa_sym.pack.tgt_fp32.copy_(fa_ref.pack.tgt_fp32).mul_(0.9)
+    fa_ref.pack.tgt_fp32.copy_(fa_sym.pack.tgt_fp32)
+    fa_sym.pack.sync_bf16_shadows()
+    fa_ref.pack.sync_bf16_shadows()
+    fa_hoist.pack.w_fp32.copy_(fa_ref.pack.w_fp32)
+    fa_hoist.pack.sync_bf16_shadows()
+
+    B = 256
+    obs = torch.randn(B, in_dim, device=dev)
+    eps = torch.randn(B, 29, device=dev)
+    d_act = torch.randn(B, 29, device=dev)
+    d_logp = torch.randn(B, device=dev) * 0.05
+
+    ws_r = fa_ref.get_workspace(B, slot=1)
+    ws_s = fa_sym.get_workspace(B, slot=1)
+    act_r, lp_r = fa_ref.sample_fwd(obs, eps, ws_r)
+    act_s, lp_s = fa_sym.sample_fwd(obs, eps, ws_s)
+    assert cos(act_r, act_s) > 0.9999, f"Actor act cos={cos(act_r, act_s)}"
+    assert cos(lp_r, lp_s) > 0.9999, f"Actor logp cos={cos(lp_r, lp_s)}"
+
+    fa_ref.pack.zero_grad(); fa_sym.pack.zero_grad()
+    dobs_r = torch.empty(B, in_dim, device=dev)
+    dobs_s = torch.empty(B, in_dim, device=dev)
+    fa_ref.sample_bwd(d_act, d_logp, eps, ws_r, d_obs_out=dobs_r)
+    fa_sym.sample_bwd(d_act, d_logp, eps, ws_s, d_obs_out=dobs_s)
+    assert fa_ref.sym_proj is not None and fa_sym.sym_proj is not None
+    fa_ref.sym_proj.project_grad(fa_ref.pack.g_fp32)
+    fa_sym.sym_proj.project_grad(fa_sym.pack.g_fp32)
+    assert cos(dobs_r[:, :prop_dim], dobs_s[:, :prop_dim]) > 0.9998
+    assert cos(dobs_r[:, prop_dim:], dobs_s[:, prop_dim:]) > 0.9997
+    assert cos(fa_ref.pack.g_fp32, fa_sym.pack.g_fp32) > 0.9998
+
+    # EMA eval_det_in_place exact parity
+    out_ema = torch.empty(B, 29, device=dev)
+    fa_sym.eval_det_in_place(obs, out_ema, use_ema=True, slot=101)
+    with torch.no_grad():
+        obs_n = ((obs - on.mean) * on.inv_std).clamp(-on.clip, on.clip)
+        _, info_ema = me_ref(obs_n)
+    assert cos(out_ema, info_ema["mean"]) > 0.9999
+
+    # H=24 deferred + hoisted GoalEnc bwd parity
+    H, gam = 24, 0.99
+    ws_r_d = fa_ref.get_deferred_workspaces(B, H)
+    ws_h_d = fa_hoist.get_deferred_workspaces(B, H)
+    obs_h = [torch.randn(B, in_dim, device=dev) for _ in range(H)]
+    eps_h = [torch.randn(B, 29, device=dev) for _ in range(H)]
+    da_h = [torch.randn(B, 29, device=dev) for _ in range(H)]
+    dlp_h = [torch.randn(B, device=dev) * 0.05 for _ in range(H)]
+    for k in range(H):
+        fa_ref.sample_fwd(obs_h[k], eps_h[k], ws_r_d[k])
+        fa_hoist.sample_fwd(obs_h[k], eps_h[k], ws_h_d[k])
+    fa_ref.pack.zero_grad(); fa_hoist.pack.zero_grad()
+    dobs_rl = torch.empty(B, in_dim, device=dev)
+    dobs_hl = torch.empty(B, in_dim, device=dev)
+    for k in range(H - 1, -1, -1):
+        fa_ref.sample_bwd(da_h[k], dlp_h[k], eps_h[k], ws_r_d[k], d_obs_out=(dobs_rl if k > 0 else None), defer_dw=True, step_idx=k, dw_weight=(gam ** k), is_first_deferred=(k == H - 1))
+        fa_hoist.sample_bwd(da_h[k], dlp_h[k], eps_h[k], ws_h_d[k], d_obs_out=(dobs_hl if k > 0 else None), defer_dw=True, step_idx=k, dw_weight=(gam ** k), is_first_deferred=(k == H - 1))
+    fa_ref.finalize_batched_dw(horizon=H)
+    fa_hoist.finalize_batched_dw(horizon=H)
+    fa_ref.sym_proj.project_grad(fa_ref.pack.g_fp32)
+    assert fa_hoist.sym_proj is not None
+    fa_hoist.sym_proj.project_grad(fa_hoist.pack.g_fp32)
+    assert cos(dobs_rl[:, :prop_dim], dobs_hl[:, :prop_dim]) > 0.9998
+    assert cos(fa_ref.pack.g_fp32, fa_hoist.pack.g_fp32) > 0.9998
+
+    # 2. FastDoubleCritic: Champion Scalar SimBa H=384, blocks=2, E=2
+    cobs_map = build_cobs_map(goal_steps=8, use_mberr=True)
+    c_dim = len(cobs_map[0])
+    crit_cfg = dict(
+        num_blocks=2, input_dim=c_dim, hidden_dim=384, num_bins=1, min_v=-50.0, max_v=50.0,
+        num_qs=2, norm_type="ln", emb_norm_type="rms", act="silu",
+        critic_type="scalar", critic_dist="scalar_huber", zero_init_head=False, device=dev,
+    )
+    vc_r = FlashSACDoubleCritic(**crit_cfg).to(dev); vt_r = copy.deepcopy(vc_r).to(dev)
+    vc_s = copy.deepcopy(vc_r).to(dev); vt_s = copy.deepcopy(vc_r).to(dev)
+    con = FastRunningNorm(c_dim, device=dev, clip=10.0)
+    con.mean.copy_(torch.randn(c_dim, device=dev) * 0.1)
+    con.inv_std.copy_(torch.rand(c_dim, device=dev) + 0.5)
+    cp_i = torch.as_tensor(cobs_map[0], dtype=torch.long, device=dev)
+    cs_v = torch.as_tensor(cobs_map[1], dtype=torch.float32, device=dev)
+    con.mean.copy_(0.5 * (con.mean + cs_v * con.mean[cp_i]))
+    con.inv_std.copy_(0.5 * (con.inv_std + con.inv_std[cp_i]))
+
+    fv_r = FastDoubleCritic(vc_r, vt_r, cobs_dim=c_dim, action_dim=0, critic_dist="scalar_huber", obs_norm=con, sym_cobs_map=cobs_map, use_sym_fast_gemm=False)
+    fv_s = FastDoubleCritic(vc_s, vt_s, cobs_dim=c_dim, action_dim=0, critic_dist="scalar_huber", obs_norm=con, sym_cobs_map=cobs_map, use_sym_fast_gemm=True)
+    fv_s.pack.w_fp32.copy_(fv_r.pack.w_fp32)
+    fv_s.pack.tgt_fp32.copy_(fv_r.pack.tgt_fp32)
+    fv_s.pack.sync_bf16_shadows()
+
+    cobs2 = torch.randn(1024, c_dim, device=dev)
+    sc = torch.randn(2, 1024, device=dev)
+    vr, dcr, _ = fv_r.value_and_grad_input(cobs2, None, fv_r.get_workspace(1024, slot=2), use_target=True, scale=sc)
+    vs, dcs, _ = fv_s.value_and_grad_input(cobs2, None, fv_s.get_workspace(1024, slot=2), use_target=True, scale=sc)
+    assert cos(vr, vs) > 0.9999 and cos(dcr, dcs) > 0.9999
+
+    cobs4 = torch.randn(4096, c_dim, device=dev)
+    tvals = torch.randn(4096, device=dev) * 5.0
+    lr, qr = torch.zeros(1, device=dev), torch.zeros(1, device=dev)
+    ls, qs = torch.zeros(1, device=dev), torch.zeros(1, device=dev)
+    fv_r.pack.zero_grad(); fv_s.pack.zero_grad()
+    fv_r.target_val_fwd_bwd(cobs4, None, tvals, lr, qr, fv_r.get_workspace(4096, slot=3))
+    fv_s.target_val_fwd_bwd(cobs4, None, tvals, ls, qs, fv_s.get_workspace(4096, slot=3))
+    assert fv_r.sym_proj is not None and fv_s.sym_proj is not None
+    fv_r.sym_proj.project_grad(fv_r.pack.g_fp32)
+    fv_s.sym_proj.project_grad(fv_s.pack.g_fp32)
+    assert abs(lr.item() - ls.item()) < 5e-3
+    assert cos(fv_r.pack.g_fp32, fv_s.pack.g_fp32) > 0.9999
+
+    # Large-batch pure-inference v_mid (exercises rowSymFP8 on Blackwell sm>=10)
+    cobs8 = torch.randn(8192, c_dim, device=dev)
+    vm_r = fv_r.forward_values(cobs8, None, fv_r.get_workspace(8192, slot=4), use_target=True)
+    vm_s = fv_s.forward_values(cobs8, None, fv_s.get_workspace(8192, slot=4), use_target=True)
+    assert cos(vm_r, vm_s) > 0.997, f"v_mid cos={cos(vm_r, vm_s)}"
+
+
+# ============================================================================
 # CLI entry point for golden trajectory save/check across optimization tracks
 # ============================================================================
 

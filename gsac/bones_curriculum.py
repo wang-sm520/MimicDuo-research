@@ -646,6 +646,7 @@ if _HAS_TRITON:
         step = n_progs * BLOCK
         base = pid * BLOCK
         ones = tl.full((BLOCK,), 1, tl.int32)
+        zero_cnt = tl.full((), 0, tl.int32)
         while base < N_ELEMS:
             offs = base + tl.arange(0, BLOCK)
             m = offs < N_ELEMS
@@ -656,8 +657,12 @@ if _HAS_TRITON:
             smask = tl.where((bits & 0x80000000) != 0, tl.full((BLOCK,), 0xFFFFFFFF, tl.uint32), tl.full((BLOCK,), 0x80000000, tl.uint32))
             key = bits ^ smask
             b1 = (key >> 21).to(tl.int32)
-            tl.atomic_add(HIST1_ptr + b1, ones, mask=m)
+            is_z = m & (b1 == 1024)
+            zero_cnt = zero_cnt + tl.sum(tl.where(is_z, 1, 0), axis=0)
+            tl.atomic_add(HIST1_ptr + b1, ones, mask=m & (~is_z))
             base += step
+        if zero_cnt > 0:
+            tl.atomic_add(HIST1_ptr + 1024, zero_cnt)
 
     @triton.jit
     def _radix_q_scan_p1_kernel(
@@ -718,6 +723,8 @@ if _HAS_TRITON:
         step = n_progs * BLOCK
         base = pid * BLOCK
         ones = tl.full((BLOCK,), 1, tl.int32)
+        z_lo = tl.full((), 0, tl.int32)
+        z_hi = tl.full((), 0, tl.int32)
         while base < N_ELEMS:
             offs = base + tl.arange(0, BLOCK)
             m = offs < N_ELEMS
@@ -730,11 +737,19 @@ if _HAS_TRITON:
             b1 = (key >> 21).to(tl.int32)
             b2 = ((key >> 10) & 0x7FF).to(tl.int32)
             m_lo = m & (b1 == p1_lo)
-            tl.atomic_add(HIST2_LO_ptr + b2, ones, mask=m_lo)
+            iz_lo = m_lo & (b2 == 0)
+            z_lo = z_lo + tl.sum(tl.where(iz_lo, 1, 0), axis=0)
+            tl.atomic_add(HIST2_LO_ptr + b2, ones, mask=m_lo & (~iz_lo))
             if diff:
                 m_hi = m & (b1 == p1_hi)
-                tl.atomic_add(HIST2_HI_ptr + b2, ones, mask=m_hi)
+                iz_hi = m_hi & (b2 == 0)
+                z_hi = z_hi + tl.sum(tl.where(iz_hi, 1, 0), axis=0)
+                tl.atomic_add(HIST2_HI_ptr + b2, ones, mask=m_hi & (~iz_hi))
             base += step
+        if z_lo > 0:
+            tl.atomic_add(HIST2_LO_ptr, z_lo)
+        if diff & (z_hi > 0):
+            tl.atomic_add(HIST2_HI_ptr, z_hi)
 
     @triton.jit
     def _radix_q_scan_p2_kernel(
@@ -800,6 +815,8 @@ if _HAS_TRITON:
         step = n_progs * BLOCK
         base = pid * BLOCK
         ones = tl.full((BLOCK,), 1, tl.int32)
+        z_lo = tl.full((), 0, tl.int32)
+        z_hi = tl.full((), 0, tl.int32)
         while base < N_ELEMS:
             offs = base + tl.arange(0, BLOCK)
             m = offs < N_ELEMS
@@ -812,11 +829,19 @@ if _HAS_TRITON:
             pre22 = (key >> 10).to(tl.int32)
             b3 = (key & 0x3FF).to(tl.int32)
             m_lo = m & (pre22 == pre22_lo)
-            tl.atomic_add(HIST3_LO_ptr + b3, ones, mask=m_lo)
+            iz_lo = m_lo & (b3 == 0)
+            z_lo = z_lo + tl.sum(tl.where(iz_lo, 1, 0), axis=0)
+            tl.atomic_add(HIST3_LO_ptr + b3, ones, mask=m_lo & (~iz_lo))
             if diff:
                 m_hi = m & (pre22 == pre22_hi)
-                tl.atomic_add(HIST3_HI_ptr + b3, ones, mask=m_hi)
+                iz_hi = m_hi & (b3 == 0)
+                z_hi = z_hi + tl.sum(tl.where(iz_hi, 1, 0), axis=0)
+                tl.atomic_add(HIST3_HI_ptr + b3, ones, mask=m_hi & (~iz_hi))
             base += step
+        if z_lo > 0:
+            tl.atomic_add(HIST3_LO_ptr, z_lo)
+        if diff & (z_hi > 0):
+            tl.atomic_add(HIST3_HI_ptr, z_hi)
 
     @triton.jit
     def _radix_q_finish_p3_kernel(
@@ -1553,6 +1578,178 @@ if _HAS_TRITON:
                 tl.store(HARD_TOT_ptr, tl.load(HARD_TOT_ptr) + dn_h)
                 tl.store(HARD_DELTA_ptr, tl.full((), 0, tl.int32))
 
+    @triton.jit
+    def _exam_collect_fin_kernel(
+        FIN_ptr,           # [N_FIN] int64 slot indices
+        SLOT_CLIP_ptr,     # [W] int32 clip ids
+        SPEAK_ptr,         # [W] fp32 (>= 0)
+        SDANGER_ptr,       # [W] fp32 (>= 0)
+        SBODY_ptr,         # [W] fp32 (>= 0)
+        SFF_ptr,           # [W] int32 (-1 if passed)
+        CLIP_RISK_I32_ptr, # [N_CLIPS] int32 view of non-negative fp32
+        CLIP_DANG_I32_ptr, # [N_CLIPS] int32 view of non-negative fp32
+        CLIP_BODY_I32_ptr, # [N_CLIPS] int32 view of non-negative fp32
+        FF_MIN_ptr,        # [N_CLIPS] int32
+        N_FIN,
+        BLOCK: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        m = offs < N_FIN
+        idx = tl.load(FIN_ptr + offs, mask=m, other=0).to(tl.int64)
+        c = tl.load(SLOT_CLIP_ptr + idx, mask=m, other=0).to(tl.int64)
+        sp = tl.maximum(tl.load(SPEAK_ptr + idx, mask=m, other=0.0), 0.0)
+        sd = tl.maximum(tl.load(SDANGER_ptr + idx, mask=m, other=0.0), 0.0)
+        sb = tl.maximum(tl.load(SBODY_ptr + idx, mask=m, other=0.0), 0.0)
+        ff = tl.load(SFF_ptr + idx, mask=m, other=-1)
+        tl.atomic_max(CLIP_RISK_I32_ptr + c, sp.to(tl.int32, bitcast=True), mask=m)
+        tl.atomic_max(CLIP_DANG_I32_ptr + c, sd.to(tl.int32, bitcast=True), mask=m)
+        tl.atomic_max(CLIP_BODY_I32_ptr + c, sb.to(tl.int32, bitcast=True), mask=m)
+        tl.atomic_min(FF_MIN_ptr + c, ff, mask=m & (ff >= 0))
+
+    @triton.jit
+    def _exam_peak_frame_fin_kernel(
+        FIN_ptr,           # [N_FIN] int64 slot indices
+        SLOT_CLIP_ptr,     # [W] int32 clip ids
+        SPEAK_ptr,         # [W] fp32
+        SPF_ptr,           # [W] int64
+        CLIP_RISK_ptr,     # [N_CLIPS] fp32
+        PEAK_FRAME_ptr,    # [N_CLIPS] int64
+        N_FIN,
+        BLOCK: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        m = offs < N_FIN
+        idx = tl.load(FIN_ptr + offs, mask=m, other=0).to(tl.int64)
+        c = tl.load(SLOT_CLIP_ptr + idx, mask=m, other=0).to(tl.int64)
+        sp = tl.load(SPEAK_ptr + idx, mask=m, other=0.0)
+        cr = tl.load(CLIP_RISK_ptr + c, mask=m, other=0.0)
+        pf = tl.load(SPF_ptr + idx, mask=m, other=0)
+        tl.store(PEAK_FRAME_ptr + c, pf, mask=m & (sp >= cr))
+
+    @triton.jit
+    def _exam_refill_scatter_kernel(
+        IDS_ptr,          # [TAKE] int64 destination slot ids (unused if DIRECT_SEQ=1)
+        F0_ptr,           # [TAKE] int32 start frames
+        END0_ptr,         # [TAKE] int32 end frames
+        CLIP0_ptr,        # [TAKE] int32 clip ids
+        Q0_ptr,           # [TAKE, 36] fp32
+        V0_ptr,           # [TAKE, 35] fp32
+        PROP0_ptr,        # [TAKE, 93] fp32
+        ANC0_ptr,         # [TAKE, ANC_STRIDE] fp32 (anc6 at offset 3..9)
+        GL0_ptr,          # [TAKE, GOAL_DIM] fp32/bf16
+        # Destination live slot buffers
+        F_CUR_ptr,
+        END_CUR_ptr,
+        SLOT_CLIP_ptr,
+        Q_CUR_ptr,
+        V_CUR_ptr,
+        WS_CUR_ptr,
+        PA_CUR_ptr,
+        AOBS_ptr,
+        SPEAK_ptr,
+        SDANGER_ptr,
+        SBODY_ptr,
+        SPF_ptr,
+        SFF_ptr,
+        DONE_ptr,
+        # Optional Oracle checkpoint ring buffers
+        CK_Q_ptr,
+        CK_V_ptr,
+        CK_PA_ptr,
+        CK_F_ptr,
+        CK_CLIP_ptr,
+        CK_VALID_ptr,
+        CK_HIST_ptr,
+        H_HIST: tl.constexpr,
+        HIST_DIM: tl.constexpr,
+        OBS_ORI_HIST: tl.constexpr,
+        GOAL_DIM: tl.constexpr,
+        AOBS_DIM: tl.constexpr,
+        ANC_STRIDE: tl.constexpr,
+        CK_SLOTS: tl.constexpr,
+        HAS_ORACLE: tl.constexpr,
+        USE_ORACLE_HIST: tl.constexpr,
+        BLOCK_G: tl.constexpr,
+    ):
+        i = tl.program_id(0).to(tl.int64)
+        dst = tl.load(IDS_ptr + i).to(tl.int64)
+
+        f0 = tl.load(F0_ptr + i)
+        e0 = tl.load(END0_ptr + i)
+        c0 = tl.load(CLIP0_ptr + i)
+        tl.store(F_CUR_ptr + dst, f0)
+        tl.store(END_CUR_ptr + dst, e0)
+        tl.store(SLOT_CLIP_ptr + dst, c0)
+        tl.store(SPEAK_ptr + dst, tl.full((), 0.0, tl.float32))
+        tl.store(SDANGER_ptr + dst, tl.full((), 0.0, tl.float32))
+        tl.store(SBODY_ptr + dst, tl.full((), 0.0, tl.float32))
+        tl.store(SPF_ptr + dst, f0.to(tl.int64))
+        tl.store(SFF_ptr + dst, tl.full((), -1, tl.int32))
+        tl.store(DONE_ptr + dst, tl.full((), 0, tl.uint8))
+
+        o64 = tl.arange(0, 64)
+        m36 = o64 < 36
+        m35 = o64 < 35
+        o32 = tl.arange(0, 32)
+        m29 = o32 < 29
+        q0 = tl.load(Q0_ptr + i * 36 + o64, mask=m36, other=0.0)
+        v0 = tl.load(V0_ptr + i * 35 + o64, mask=m35, other=0.0)
+        z35 = tl.zeros((64,), dtype=tl.float32)
+        z29 = tl.zeros((32,), dtype=tl.float32)
+        tl.store(Q_CUR_ptr + dst * 36 + o64, q0, mask=m36)
+        tl.store(V_CUR_ptr + dst * 35 + o64, v0, mask=m35)
+        tl.store(WS_CUR_ptr + dst * 35 + o64, z35, mask=m35)
+        tl.store(PA_CUR_ptr + dst * 29 + o32, z29, mask=m29)
+
+        # Tile obs history + anc6 + goal directly into AOBS_ptr[dst]
+        o128 = tl.arange(0, 128)
+        m93 = o128 < 93
+        p0 = tl.load(PROP0_ptr + i * 93 + o128, mask=m93, other=0.0)
+        o8 = tl.arange(0, 8)
+        m6 = o8 < 6
+        a6 = tl.load(ANC0_ptr + i * ANC_STRIDE + 3 + o8, mask=m6, other=0.0)
+
+        h_off: tl.constexpr = H_HIST * HIST_DIM
+        aobs_base = dst * AOBS_DIM
+        p0_out = p0.to(AOBS_ptr.dtype.element_ty)
+        a6_out = a6.to(AOBS_ptr.dtype.element_ty)
+        for j in range(0, H_HIST):
+            tl.store(AOBS_ptr + aobs_base + j * HIST_DIM + o128, p0_out, mask=m93)
+            if OBS_ORI_HIST:
+                tl.store(AOBS_ptr + aobs_base + j * HIST_DIM + 93 + o8, a6_out, mask=m6)
+        if OBS_ORI_HIST:
+            g_off_rel: tl.constexpr = h_off
+        else:
+            tl.store(AOBS_ptr + aobs_base + h_off + o8, a6_out, mask=m6)
+            g_off_rel: tl.constexpr = h_off + 6
+
+        g_base = aobs_base + g_off_rel
+        for off in range(0, GOAL_DIM, BLOCK_G):
+            idx = off + tl.arange(0, BLOCK_G)
+            mg = idx < GOAL_DIM
+            gv = tl.load(GL0_ptr + i * GOAL_DIM + idx, mask=mg, other=0.0).to(AOBS_ptr.dtype.element_ty)
+            tl.store(AOBS_ptr + g_base + idx, gv, mask=mg)
+
+        if HAS_ORACLE:
+            for s_idx in range(0, CK_SLOTS):
+                tl.store(CK_VALID_ptr + dst * CK_SLOTS + s_idx, tl.where(s_idx == 0, 1, 0).to(tl.uint8))
+            ck0 = dst * CK_SLOTS
+            tl.store(CK_Q_ptr + ck0 * 36 + o64, q0, mask=m36)
+            tl.store(CK_V_ptr + ck0 * 35 + o64, v0, mask=m35)
+            tl.store(CK_PA_ptr + ck0 * 29 + o32, z29, mask=m29)
+            tl.store(CK_F_ptr + ck0, f0)
+            tl.store(CK_CLIP_ptr + ck0, c0)
+            if USE_ORACLE_HIST:
+                p0_h = tl.minimum(tl.maximum(p0, -65000.0), 65000.0).to(tl.float16)
+                a6_h = tl.minimum(tl.maximum(a6, -65000.0), 65000.0).to(tl.float16)
+                ck_hbase = ck0 * h_off
+                for j in range(0, H_HIST):
+                    tl.store(CK_HIST_ptr + ck_hbase + j * HIST_DIM + o128, p0_h, mask=m93)
+                    if OBS_ORI_HIST:
+                        tl.store(CK_HIST_ptr + ck_hbase + j * HIST_DIM + 93 + o8, a6_h, mask=m6)
+
 
 _RADIX_Q_SCRATCH: dict[torch.device, dict[str, torch.Tensor]] = {}
 
@@ -2014,6 +2211,7 @@ class BonesFailureCurriculum:
         self.review_active = torch.zeros((1,), dtype=torch.bool, device=dev)
         self.reverse_set = torch.zeros((self.reverse_top_k,), dtype=torch.int32, device=dev)
         self.reverse_len = torch.zeros((1,), dtype=torch.int32, device=dev)
+        self._reverse_len_host: int = 0
 
         # Stage-2 Frontier Practice fixed-address GPU caches + per-bin return EMA (for hard_floor_q softmax)
         self.clip_fail_frame = torch.full((self.n_clips,), -1, dtype=torch.int32, device=dev)
@@ -2588,7 +2786,7 @@ class BonesFailureCurriculum:
                 num_warps=4,
             )
 
-            block_w = 32
+            block_w = 4
             _curr_env_rollout_fused_kernel[(triton.cdiv(W, block_w),)](
                 f_pre_t, int(f_pre_t.stride(0)), int(f_pre_t.stride(1)),
                 f_po_t, int(f_po_t.stride(0)), int(f_po_t.stride(1)),
@@ -2972,7 +3170,7 @@ class BonesFailureCurriculum:
                 m = (f.sum() / n.sum().clamp_min(1e-9)).clamp(1e-4, 1.0 - 1e-4)
                 a = (f + m).clamp_min(1e-3)
                 b = ((n + 1.0 - f).clamp_min(0.0) + (1.0 - m)).clamp_min(1e-3)
-                draw = torch.distributions.Beta(a, b).sample()
+                draw = torch.distributions.Beta(a, b, validate_args=False).sample()
                 k = min(self.rv_capacity, int(idx.numel()))
                 top_vals, top_pos = torch.topk(draw, k)
                 top_idx = idx[top_pos]
@@ -2989,7 +3187,7 @@ class BonesFailureCurriculum:
                 m = (f.sum() / n.sum().clamp_min(1e-9)).clamp(1e-4, 1.0 - 1e-4)
                 a = (f + m).clamp_min(1e-3)
                 b = ((n + 1.0 - f).clamp_min(0.0) + (1.0 - m)).clamp_min(1e-3)
-                draw = torch.distributions.Beta(a, b).sample()
+                draw = torch.distributions.Beta(a, b, validate_args=False).sample()
                 k = min(self.rv_capacity, int(idx.numel()))
                 top_idx = idx[torch.topk(draw, k).indices]
                 _commit_review_cdf(top_idx, torch.ones((k,), dtype=torch.float64, device=self.device))
@@ -3004,8 +3202,9 @@ class BonesFailureCurriculum:
             k_eff = min(k_rev, n_cand)
             if k_eff <= 0:
                 self.reverse_len.fill_(0)
+                self._reverse_len_host = 0
                 return
-            cur_len = int(self.reverse_len[0].item())
+            cur_len = self._reverse_len_host
             if cur_len > 0:
                 prev = self.reverse_set[:cur_len].long()
                 top = self.reverse_max_lead + 1
@@ -3034,6 +3233,7 @@ class BonesFailureCurriculum:
                 if n_ch < self.reverse_top_k:
                     self.reverse_set[n_ch:].copy_(chosen[0].to(torch.int32))
             self.reverse_len.fill_(n_ch)
+            self._reverse_len_host = n_ch
             return
 
         sim = self.sim_failures
@@ -3052,9 +3252,10 @@ class BonesFailureCurriculum:
 
         if k_eff <= 0:
             self.reverse_len.fill_(0)
+            self._reverse_len_host = 0
             return
 
-        cur_len = int(self.reverse_len[0].item())
+        cur_len = self._reverse_len_host
         if cur_len > 0:
             prev = self.reverse_set[:cur_len].long()
             top = self.reverse_max_lead + 1
@@ -3076,6 +3277,7 @@ class BonesFailureCurriculum:
             if n_ch < self.reverse_top_k:
                 self.reverse_set[n_ch:].copy_(chosen[0].to(torch.int32))
         self.reverse_len.fill_(n_ch)
+        self._reverse_len_host = n_ch
 
     @torch.no_grad()
     def observe_exam(
@@ -3690,6 +3892,8 @@ class G1CudaFullLibraryExam:
         self._ws_cache: dict[str, Any] | None = None
         self._fast_actor_cache: _ExamFastActor | None = None
         self._exam_graph: torch.cuda.CUDAGraph | None = None
+        self._exam_graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        self._exam_buckets: list[int] = []
         self._exam_graph_key: tuple[Any, ...] | None = None
         self._exam_mat_stream: torch.cuda.Stream | None = (
             torch.cuda.Stream(device=dev) if dev.type == "cuda" else None
@@ -3722,6 +3926,8 @@ class G1CudaFullLibraryExam:
         from g1cuda.sim import G1_NUM_LINKS
 
         self._exam_graph = None
+        self._exam_graphs = {}
+        self._exam_buckets = []
         self._exam_graph_key = None
         ws: dict[str, Any] = {
             "W": W,
@@ -3925,7 +4131,9 @@ class G1CudaFullLibraryExam:
 
         order = torch.argsort((seg_end - seg_start).long(), descending=True, stable=True)
         total_segs = int(order.shape[0])
-        W = min(self.width, total_segs)
+        W_live = min(self.width, total_segs)
+        # Keep workspace & bucketed CUDA graphs pinned to self.width whenever self.width >= 256 and already allocated (or total_segs >= 256)
+        W = self.width if (self._use_triton and self.width >= 256 and (total_segs >= 256 or (self._ws_cache is not None and self._ws_cache["W"] == self.width))) else W_live
 
         if is_inc_sweep:
             clip_risk = self._pers_clip_risk.clone()
@@ -4044,6 +4252,8 @@ class G1CudaFullLibraryExam:
                 if self._fast_actor_cache is None or self._fast_actor_cache.sig != fa_sig:
                     self._fast_actor_cache = _ExamFastActor(actor_mod, W, bool(use_bf16_actor), dev)
                     self._exam_graph = None
+                    self._exam_graphs = {}
+                    self._exam_buckets = []
                     self._exam_graph_key = None
                 self._fast_actor_cache.sync_weights(actor_mod, obs_norm=obs_norm)
                 fast_actor = self._fast_actor_cache
@@ -4102,27 +4312,46 @@ class G1CudaFullLibraryExam:
                 _materialize_ref_fast(f_s, direct_goal_into_aobs=False)
                 return _kin_obs_fast(q_s, v_s, pa_s, int(f_s.shape[0]), f_s=f_s)
 
-            def _init_slots_fast(sg: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+            def _fill_slots_fused(sg: torch.Tensor, dst_ids: torch.Tensor | None) -> None:
                 n_w_loc = int(sg.shape[0])
                 f0 = seg_start[sg]
-                qp, qv, _ = lib.decode_qpos_qvel(f0, out_qpos=m_qpos[:n_w_loc], out_qvel=m_qvel[:n_w_loc], engine=self.sim)
-                q0_s = qp.clone()
-                v0_s = qv.clone()
+                e0 = seg_end[sg]
+                c0 = seg_clip[sg].to(torch.int32)
+                # Reuse fixed-address q_n_buf / v_n_buf / zero_eb scratch (zero dynamic allocs!)
+                q0_s = q_n_buf[:n_w_loc]
+                v0_s = v_n_buf[:n_w_loc]
+                lib.decode_qpos_qvel(f0, out_qpos=q0_s, out_qvel=v0_s, engine=self.sim)
                 if self.leg_separator is not None:
                     is_first = f0 == lib.starts_i32[seg_clip[sg]]
                     self.leg_separator.separate_inplace(q0_s, active_mask=is_first)
-                pa0_s = torch.zeros((n_w_loc, G1_NU), dtype=torch.float32, device=dev)
-                prop0, anc6_0, gl0, _, _ = _compute_prop_anc_goal_fast(q0_s, v0_s, pa0_s, f0)
-                ao0 = torch.empty((n_w_loc, self.aobs_dim), dtype=aobs_dt, device=dev)
-                if self.obs_ori_hist:
-                    fr0 = torch.cat((prop0, anc6_0), dim=-1)
-                    ao0[:, :h_off].copy_(fr0.unsqueeze(1).expand(n_w_loc, self.obs_hist, self.hist_frame_dim).reshape(n_w_loc, h_off))
-                    ao0[:, h_off:].copy_(gl0)
-                else:
-                    ao0[:, :h_off].copy_(prop0.unsqueeze(1).expand(n_w_loc, self.obs_hist, BM_PROPRIO_DIM).reshape(n_w_loc, h_off))
-                    ao0[:, h_off : h_off + 6].copy_(anc6_0)
-                    ao0[:, h_off + 6 :].copy_(gl0)
-                return f0, q0_s, v0_s, pa0_s, ao0
+                _compute_prop_anc_goal_fast(q0_s, v0_s, zero_eb[:n_w_loc], f0)
+                _exam_refill_scatter_kernel[(n_w_loc,)](
+                    dst_ids if dst_ids is not None else idx_iota[:n_w_loc],
+                    f0, e0, c0,
+                    q0_s, v0_s,
+                    out_prop[:n_w_loc], out_anc[:n_w_loc], m_goal[:n_w_loc],
+                    f_cur, end_cur, slot_clip_cur,
+                    q_cur, v_cur, ws_cur, pa_cur, aobs_buf,
+                    speak, sdanger, sbody, spf, sff, done.view(torch.uint8),
+                    ck_q if has_oracle else self._dummy_f32,
+                    ck_v if has_oracle else self._dummy_f32,
+                    ck_pa if has_oracle else self._dummy_f32,
+                    ck_f if has_oracle else self._dummy_i32,
+                    ck_clip if has_oracle else self._dummy_i32,
+                    ck_valid.view(torch.uint8) if has_oracle else self._dummy_u8,
+                    ck_hist.view(W, ck_slots_ws, h_off) if (has_oracle and ck_hist is not None) else self._dummy_f16,
+                    H_HIST=self.obs_hist,
+                    HIST_DIM=self.hist_frame_dim,
+                    OBS_ORI_HIST=1 if self.obs_ori_hist else 0,
+                    GOAL_DIM=goal_dim,
+                    AOBS_DIM=self.aobs_dim,
+                    ANC_STRIDE=BM_ANCHOR_DIM,
+                    CK_SLOTS=ck_slots_ws,
+                    HAS_ORACLE=1 if has_oracle else 0,
+                    USE_ORACLE_HIST=1 if use_oracle_hist else 0,
+                    BLOCK_G=128,
+                    num_warps=4,
+                )
 
             mat_stream = self._exam_mat_stream
             ev_fnext = self._ev_fnext
@@ -4346,7 +4575,8 @@ class G1CudaFullLibraryExam:
                     num_warps=1,
                 )
 
-            # Lazily capture refill_every-step CUDA Graph BEFORE initializing live slot state!
+            # KDA-v2: Lazily capture shared-pool bucketed CUDA Graphs (W down to 64) BEFORE initializing live state!
+            # Eliminates the ~900-step ungraphed eager tail (~1.04s CPU overhead per incremental exam!).
             use_graph_chunk = (W >= 256) and (self.refill_every >= 1)
             if use_graph_chunk:
                 if fast_actor is not None:
@@ -4381,117 +4611,131 @@ class G1CudaFullLibraryExam:
                         ws_cur.zero_()
                         pa_cur.zero_()
                         aobs_buf.zero_()
+                        buckets = [W]
+                        for _b in (24576, 16384, 12288, 8192, 6144, 4096, 3072, 2048, 1024, 512, 256, 128, 64):
+                            if _b < W and _b not in buckets:
+                                buckets.append(_b)
                         torch.cuda.synchronize(dev)
                         s_wu = torch.cuda.Stream(device=dev)
                         s_wu.wait_stream(torch.cuda.current_stream(dev))
                         with torch.cuda.stream(s_wu):
-                            _exam_one_step(W)
+                            for _b in buckets:
+                                _exam_one_step(_b)
                         torch.cuda.current_stream(dev).wait_stream(s_wu)
                         torch.cuda.synchronize(dev)
-                        g_ex = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(g_ex):
+                        graphs_map: dict[int, torch.cuda.CUDAGraph] = {}
+                        g_full = torch.cuda.CUDAGraph()
+                        with torch.cuda.graph(g_full):
                             for _ in range(self.refill_every):
                                 _exam_one_step(W)
+                        graphs_map[W] = g_full
+                        shared_pool = g_full.pool()
+                        for _b in buckets[1:]:
+                            g_b = torch.cuda.CUDAGraph()
+                            with torch.cuda.graph(g_b, pool=shared_pool):
+                                for _ in range(self.refill_every):
+                                    _exam_one_step(_b)
+                            graphs_map[_b] = g_b
                         torch.cuda.synchronize(dev)
-                        self._exam_graph = g_ex
+                        self._exam_graph = g_full
+                        self._exam_graphs = graphs_map
+                        self._exam_buckets = buckets
                         self._exam_graph_key = g_key
                         step_idx_t.zero_()
                 finally:
                     if was_training_cap:
                         actor_mod.train()
 
-            slot_seg = order[:W].clone()
-            f0, q0, v0, pa0, ao0 = _init_slots_fast(slot_seg)
-            f_cur.copy_(f0)
-            q_cur.copy_(q0)
-            v_cur.copy_(v0)
-            ws_cur.zero_()
-            pa_cur.copy_(pa0)
-            aobs_buf.copy_(ao0)
-            end_cur.copy_(seg_end[slot_seg])
-            slot_clip_cur.copy_(seg_clip[slot_seg].to(torch.int32))
-            speak.zero_()
-            sdanger.zero_()
-            sbody.zero_()
-            spf.copy_(f0.long())
-            sff.fill_(-1)
-            done.zero_()
-            if has_oracle:
-                assert ck_q is not None and ck_v is not None and ck_pa is not None
-                assert ck_f is not None and ck_clip is not None and ck_valid is not None
-                ck_valid.zero_()
-                ck_q[:, 0].copy_(q0)
-                ck_v[:, 0].copy_(v0)
-                ck_pa[:, 0].copy_(pa0)
-                ck_f[:, 0].copy_(f0)
-                ck_clip[:, 0].copy_(slot_clip_cur)
-                ck_valid[:, 0].fill_(True)
-                if ck_hist is not None:
-                    ck_hist[:, 0].copy_(ao0[:, :h_off].float().clamp(-65000.0, 65000.0).to(torch.float16).view(W, self.obs_hist, self.hist_frame_dim))
+            def _pad_inactive_slots(start_i: int, end_i: int) -> None:
+                if start_i < end_i:
+                    active[start_i:end_i].zero_()
+                    done[start_i:end_i].fill_(True)
+                    f_cur[start_i:end_i].zero_()
+                    end_cur[start_i:end_i].zero_()
+                    q_cur[start_i:end_i].zero_()
+                    q_cur[start_i:end_i, 2] = 0.78
+                    q_cur[start_i:end_i, 6] = 1.0
+                    v_cur[start_i:end_i].zero_()
+                    ws_cur[start_i:end_i].zero_()
+                    pa_cur[start_i:end_i].zero_()
+                    aobs_buf[start_i:end_i].zero_()
 
-            active.fill_(True)
-            nxt = W
+            def _pick_bucket(n_alive: int) -> int:
+                if not use_graph_chunk or not self._exam_buckets:
+                    return n_alive
+                chosen = self._exam_buckets[0]
+                for _b in self._exam_buckets:
+                    if _b >= n_alive:
+                        chosen = _b
+                    else:
+                        break
+                return chosen
+
+            n_init = min(W, total_segs)
+            n_w = _pick_bucket(n_init) if n_init < W else W
+            slot_seg = order[:n_init].clone()
+            _fill_slots_fused(slot_seg, None)
+            active[:n_init].fill_(True)
+            _pad_inactive_slots(n_init, n_w)
+
+            nxt = n_init
             steps = 0
-            n_w = W
             was_training = actor_mod.training
             actor_mod.eval()
             try:
                 while True:
-                    if use_graph_chunk and n_w == W and self._exam_graph is not None:
-                        self._exam_graph.replay()
-                        steps += self.refill_every
+                    g_cur = self._exam_graphs.get(n_w) if use_graph_chunk else None
+                    if g_cur is not None:
+                        # During pure tail draining (nxt >= total_segs), replay small bucket graphs 2x/4x
+                        # between .nonzero() syncs (100% bit-exact since done/inactive slots are strict no-ops!)
+                        n_rep = (4 if n_w <= 256 else (2 if n_w <= 1024 else 1)) if (nxt >= total_segs) else 1
+                        for _ in range(n_rep):
+                            g_cur.replay()
+                        steps += self.refill_every * n_rep
                     else:
                         for _ in range(self.refill_every):
                             _exam_one_step(n_w)
                             steps += 1
 
                     fin = (done[:n_w] & active[:n_w]).nonzero(as_tuple=False).flatten()
-                    if fin.numel() > 0:
-                        c_fin = seg_clip[slot_seg[fin]]
-                        clip_risk.scatter_reduce_(0, c_fin, speak[fin], reduce="amax", include_self=True)
-                        clip_danger.scatter_reduce_(0, c_fin, sdanger[fin], reduce="amax", include_self=True)
-                        clip_body_peak.scatter_reduce_(0, c_fin, sbody[fin], reduce="amax", include_self=True)
-                        top_m = speak[fin] >= clip_risk[c_fin]
-                        if bool(top_m.any()):
-                            peak_frame.index_put_((c_fin[top_m],), spf[fin][top_m])
-                        ff_ok = sff[fin] >= 0
-                        if bool(ff_ok.any()):
-                            ff_min_tmp.scatter_reduce_(0, c_fin[ff_ok], sff[fin][ff_ok], reduce="amin", include_self=True)
+                    n_fin = int(fin.numel())
+                    if n_fin > 0:
+                        _grid_fin = (triton.cdiv(n_fin, 256),)
+                        _exam_collect_fin_kernel[_grid_fin](
+                            fin,
+                            slot_clip_cur,
+                            speak,
+                            sdanger,
+                            sbody,
+                            sff,
+                            clip_risk.view(torch.int32),
+                            clip_danger.view(torch.int32),
+                            clip_body_peak.view(torch.int32),
+                            ff_min_tmp,
+                            n_fin,
+                            BLOCK=256,
+                            num_warps=4,
+                        )
+                        _exam_peak_frame_fin_kernel[_grid_fin](
+                            fin,
+                            slot_clip_cur,
+                            speak,
+                            spf,
+                            clip_risk,
+                            peak_frame,
+                            n_fin,
+                            BLOCK=256,
+                            num_warps=4,
+                        )
 
-                        take = min(int(fin.numel()), total_segs - nxt)
+                        take = min(n_fin, total_segs - nxt)
                         if take > 0:
                             ids = fin[:take]
                             sg = order[nxt : nxt + take]
                             nxt += take
-                            f0_r, q0_r, v0_r, pa0_r, ao0_r = _init_slots_fast(sg)
-                            f_cur[ids] = f0_r
-                            q_cur[ids] = q0_r
-                            v_cur[ids] = v0_r
-                            ws_cur[ids] = 0.0
-                            pa_cur[ids] = pa0_r
-                            aobs_buf[ids] = ao0_r
-                            end_cur[ids] = seg_end[sg]
                             slot_seg[ids] = sg
-                            slot_clip_cur[ids] = seg_clip[sg].to(torch.int32)
-                            speak[ids] = 0.0
-                            sdanger[ids] = 0.0
-                            sbody[ids] = 0.0
-                            spf[ids] = f0_r.long()
-                            sff[ids] = -1
-                            done[ids] = False
-                            if has_oracle:
-                                assert ck_q is not None and ck_v is not None and ck_pa is not None
-                                assert ck_f is not None and ck_clip is not None and ck_valid is not None
-                                ck_valid[ids] = False
-                                ck_q[ids, 0] = q0_r
-                                ck_v[ids, 0] = v0_r
-                                ck_pa[ids, 0] = pa0_r
-                                ck_f[ids, 0] = f0_r
-                                ck_clip[ids, 0] = seg_clip[sg].to(torch.int32)
-                                ck_valid[ids, 0] = True
-                                if ck_hist is not None:
-                                    ck_hist[ids, 0] = ao0_r[:, :h_off].float().clamp(-65000.0, 65000.0).to(torch.float16).view(take, self.obs_hist, self.hist_frame_dim)
-                        if take < int(fin.numel()):
+                            _fill_slots_fused(sg, ids)
+                        if take < n_fin:
                             active[fin[take:]] = False
 
                     if nxt >= total_segs:
@@ -4499,8 +4743,10 @@ class G1CudaFullLibraryExam:
                         n_al = int(alive.numel())
                         if n_al == 0:
                             break
-                        if n_al <= max(n_w // 2, 1):
-                            # Compact live slots in-place into [:n_al] while preserving fixed-address buffers!
+                        next_w = _pick_bucket(n_al)
+                        should_compact = (next_w < n_w) if use_graph_chunk else (n_al <= max(n_w // 2, 1))
+                        if should_compact:
+                            # Compact live slots in-place into [:n_al] and pad [n_al:next_w] for bucketed CUDA Graph!
                             f_cur[:n_al].copy_(f_cur[alive])
                             q_cur[:n_al].copy_(q_cur[alive])
                             v_cur[:n_al].copy_(v_cur[alive])
@@ -4528,7 +4774,8 @@ class G1CudaFullLibraryExam:
                                 ck_valid[:n_al].copy_(ck_valid[alive])
                                 if ck_hist is not None:
                                     ck_hist[:n_al].copy_(ck_hist[alive])
-                            n_w = n_al
+                            _pad_inactive_slots(n_al, next_w)
+                            n_w = next_w
             finally:
                 if was_training:
                     actor_mod.train()

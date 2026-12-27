@@ -489,7 +489,7 @@ class RealPhysicsEMAStream:
             residual_action=self.residual_action,
             action_rate_setpoint=True,
             tp_w=0.0,
-            fwd_wpb=4,
+            fwd_wpb=2,
             max_mclip_rows=32,
         )
         if self._engine_supports_anchor_pelvis:
@@ -637,14 +637,15 @@ class RealPhysicsEMAStream:
         self.fail_count_t = torch.zeros((1,), dtype=torch.int32, device=dev)
         self.total_steps = 0
 
-        # Internal cached CUDA graphs for standalone step() calls (zero eager launch tax!)
+        # Internal cached CUDA graphs for standalone step() & _refresh_reset_pool() calls (zero eager launch tax!)
         self._step_graph_plain: torch.cuda.CUDAGraph | None = None
         self._step_graph_refresh: torch.cuda.CUDAGraph | None = None
         self._step_graph_key: tuple[Any, ...] | None = None
+        self._refresh_pool_graph: torch.cuda.CUDAGraph | None = None
 
         # Initialize all stream worlds to clean frame-0 clip starts & prefill initial reset pool
         self.reset_all()
-        self._refresh_reset_pool()
+        self._refresh_reset_pool_eager()
         self._step_calls = 0
 
     @torch.no_grad()
@@ -692,6 +693,7 @@ class RealPhysicsEMAStream:
         self._step_graph_plain = None
         self._step_graph_refresh = None
         self._step_graph_key = None
+        self._refresh_pool_graph = None
 
     @torch.no_grad()
     def _gather_goal_into(self, frames_i32: torch.Tensor, out_goal: torch.Tensor) -> None:
@@ -857,7 +859,7 @@ class RealPhysicsEMAStream:
         return torch.searchsorted(self.clip_cdf, u, right=True).clamp(0, self.n_clips - 1).to(torch.int32)
 
     @torch.no_grad()
-    def _refresh_reset_pool(self) -> None:
+    def _refresh_reset_pool_eager(self) -> None:
         c_ids = self._sample_clip_ids(self.width)
         self._build_frame0_pool(
             c_ids,
@@ -869,6 +871,28 @@ class RealPhysicsEMAStream:
             self._rst_prop_f16,
             self._rst_aobs,
         )
+
+    @torch.no_grad()
+    def _refresh_reset_pool(self) -> None:
+        if self.device.type != "cuda" or torch.cuda.is_current_stream_capturing():
+            self._refresh_reset_pool_eager()
+            return
+        if self._refresh_pool_graph is None:
+            dev = self.device
+            rng_st = torch.cuda.get_rng_state(dev)
+            s_wu = torch.cuda.Stream(device=dev)
+            s_wu.wait_stream(torch.cuda.current_stream(dev))
+            with torch.cuda.stream(s_wu):
+                self._refresh_reset_pool_eager()
+            torch.cuda.current_stream(dev).wait_stream(s_wu)
+            torch.cuda.synchronize(dev)
+            torch.cuda.set_rng_state(rng_st, dev)
+            g_ref = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g_ref):
+                self._refresh_reset_pool_eager()
+            torch.cuda.synchronize(dev)
+            self._refresh_pool_graph = g_ref
+        self._refresh_pool_graph.replay()
 
     @torch.no_grad()
     def reset_all(self, clip_ids: torch.Tensor | None = None) -> None:
@@ -904,6 +928,10 @@ class RealPhysicsEMAStream:
         obs_norm: Any | None = None,
     ) -> None:
         """Fused BF16 Tensor-Core deterministic forward directly on FastActor's EMA (or online) shadows."""
+        if getattr(fast_actor, "use_sym_fast_gemm", False):
+            eff_norm = fast_actor.obs_norm if fast_actor.obs_norm is not None else obs_norm
+            fast_actor.eval_det_in_place(aobs, out_act, use_ema=use_ema, obs_norm_override=eff_norm, slot=101)
+            return
         b = int(aobs.shape[0])
         ws = fast_actor.get_workspace(b, slot=101)
         use_tgt = bool(use_ema and fast_actor.pack.has_target)
@@ -1520,7 +1548,7 @@ class RealPhysicsEMAStream:
         try:
             for s in range(n_steps):
                 if (s % ref_ev) == 0:
-                    self._refresh_reset_pool()
+                    self._refresh_reset_pool_eager()
                 self._step_once(actor_mod, obs_norm, track_counts=True, use_ema=use_ema)
         finally:
             if was_training and hasattr(actor_mod, "train"):
