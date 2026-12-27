@@ -29,3 +29,5 @@ MUJOCO_LOG.TXT
 third_party/
 tmp_*/
 data/
+release_repro_out/
+eval_out/

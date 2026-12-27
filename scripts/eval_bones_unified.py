@@ -2636,15 +2636,22 @@ class XMimicV4Adapter(PolicyAdapter):
 
 
 def _resolve_library_file(filename: str) -> Path:
-    candidates = [
-        Path("/mnt/gfs/home/yufei/Uni-SuperMimic/data/library") / filename,
+    candidates: list[Path] = []
+    if filename == "bones_seed_compact.pt" and os.environ.get("BONES_PT"):
+        candidates.append(Path(os.environ["BONES_PT"]).expanduser())
+    if os.environ.get("MOTION_DATA_DIR"):
+        candidates.append(Path(os.environ["MOTION_DATA_DIR"]).expanduser() / filename)
+    candidates.extend([
+        GSAC_ROOT / "data" / "library" / filename,
         Path(unisupermimic_g1.__file__).resolve().parents[3] / "data" / "library" / filename,
-        Path("/home/user/ws/locomotion/mbrl/Uni-SuperMimic/data/library") / filename,
-    ]
+    ])
     for p in candidates:
         if p.is_file():
             return p
-    raise FileNotFoundError(f"Could not find motion library {filename!r} in {[str(c) for c in candidates]}")
+    raise FileNotFoundError(
+        f"Could not find motion library {filename!r} in {[str(c) for c in candidates]}. "
+        "Pass --motion-pt /path/to/file.pt or set BONES_PT / MOTION_DATA_DIR."
+    )
 
 
 def _stratified_subset_indices(lengths: Sequence[int], subset: int) -> list[int]:
@@ -2683,7 +2690,11 @@ def resolve_motion_files(
             raise FileNotFoundError(f"--motion-pt not found: {mp}")
         compact_path = mp
     elif dataset == "lafan1":
-        lafan_dir = Path(unisupermimic_g1.__file__).resolve().parent / "assets/motions/g1/lafan1_supermimic"
+        lafan_dir = (
+            Path(os.environ["LAFAN1_DIR"]).expanduser()
+            if os.environ.get("LAFAN1_DIR")
+            else Path(unisupermimic_g1.__file__).resolve().parent / "assets/motions/g1/lafan1_supermimic"
+        )
         files = sorted(glob.glob(str(lafan_dir / "*.csv")))
         if not files:
             raise FileNotFoundError(f"No LAFAN1 CSVs found in {lafan_dir}")

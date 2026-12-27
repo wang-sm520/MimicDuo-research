@@ -11,6 +11,7 @@ SEED="${SEED:-0}"
 DEVICE="${DEVICE:-cuda:0}"
 
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+export MIMICDUO_PROCESS_START_EPOCH="${MIMICDUO_PROCESS_START_EPOCH:-$(date +%s.%N)}"
 cd "$ROOT"
 
 exec "$PYTHON" -m gsac.sapo_train \

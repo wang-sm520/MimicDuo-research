@@ -759,21 +759,40 @@ k_g1_forward_t(
     const int world = blockIdx.x * WPB + warp_in_blk;
     if (world >= cfg.num_worlds) return;
 
-    if (G1_UNIFORM(failed_buf && failed_buf[world] != 0)) {
-        if (cfg.record_tape && tape_buf && lane == 0) {
-            for (int sub = 0; sub < cfg.substeps; ++sub) {
-                tape_buf[(size_t)sub * (size_t)cfg.num_worlds + world].n_contacts_flags = G1_FLAG_FAILED;
-            }
-        }
-        if (cfg.stats_counters != nullptr && lane == 0) atomicAdd(cfg.stats_counters + 1, 1u);
-        return;
-    }
-
     const G1CudaModel* __restrict__ model = cfg.model;
     FwdNewtonSmem& s = *(reinterpret_cast<FwdNewtonSmem*>(smem_raw) + warp_in_blk);
     const size_t q_base = (size_t)world * G1_NQ;
     const size_t v_base = (size_t)world * G1_NV;
     const size_t u_base = (size_t)world * G1_NU;
+
+    // Failed-row contract:
+    //  - clear_ws != 0 resets failed_buf[world] = 0 (aligned with clear_warm_start() / clear_failed()).
+    //  - clear_ws == 0 with failed_buf[world] != 0 stays latched failed and deterministically writes
+    //    NAN to q_out/v_out, 0 to ws_v_out/iter_out, and G1_FLAG_FAILED to tape_buf (no uninitialized output).
+    if (failed_buf != nullptr) {
+        if (G1_UNIFORM(clear_ws != 0)) {
+            if (lane == 0) failed_buf[world] = 0;
+        } else if (G1_UNIFORM(failed_buf[world] != 0)) {
+            q_out_buf[q_base + lane] = NAN;
+            if (lane + 32 < G1_NQ) q_out_buf[q_base + lane + 32] = NAN;
+            v_out_buf[v_base + lane] = NAN;
+            if (lane < 3) v_out_buf[v_base + lane + 32] = NAN;
+            if (ws_v_out_buf != nullptr) {
+                ws_v_out_buf[v_base + lane] = 0.0f;
+                if (lane < 3) ws_v_out_buf[v_base + lane + 32] = 0.0f;
+            }
+            if (lane == 0) {
+                if (iter_out_buf != nullptr) iter_out_buf[world] = 0;
+                if (cfg.record_tape && tape_buf) {
+                    for (int sub = 0; sub < cfg.substeps; ++sub) {
+                        tape_buf[(size_t)sub * (size_t)cfg.num_worlds + world].n_contacts_flags = G1_FLAG_FAILED;
+                    }
+                }
+                if (cfg.stats_counters != nullptr) atomicAdd(cfg.stats_counters + 1, 1u);
+            }
+            return;
+        }
+    }
 
     // Load initial state (q, v), per-world DR (com_off, mu_robot), and ctrl into registers!
     s.q[lane] = q_in_buf[q_base + lane];
@@ -795,6 +814,7 @@ k_g1_forward_t(
             }
             if (lane == 0) {
                 if (failed_buf) failed_buf[world] = 1;
+                if (iter_out_buf != nullptr) iter_out_buf[world] = 0;
                 if (cfg.record_tape && tape_buf) {
                     for (int sub = 0; sub < cfg.substeps; ++sub) {
                         tape_buf[(size_t)sub * (size_t)cfg.num_worlds + world].n_contacts_flags = G1_FLAG_FAILED;
@@ -1934,6 +1954,7 @@ k_g1_forward_t(
         }
         if (lane == 0) {
             if (failed_buf) failed_buf[world] = 1;
+            if (iter_out_buf != nullptr) iter_out_buf[world] = 0;
             if (cfg.record_tape && tape_buf) {
                 for (int s2 = bad_sub; s2 < cfg.substeps; ++s2) {
                     tape_buf[(size_t)s2 * (size_t)cfg.num_worlds + world].n_contacts_flags = G1_FLAG_FAILED;

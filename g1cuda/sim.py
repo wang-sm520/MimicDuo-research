@@ -406,8 +406,20 @@ class G1CudaSim:
         }
 
     def clear_warm_start(self) -> None:
+        """Reset warm-start velocities and clear latched per-world failure flags."""
         self._ws_v.zero_()
         self._failed.zero_()
+
+    def clear_failed(self, worlds: torch.Tensor | None = None) -> None:
+        """Clear latched per-world failure flags (all worlds or selected indices/mask).
+
+        Preserves warm-start velocities for unrelated worlds; equivalent to passing
+        ``clear_ws=True`` for failure recovery without touching healthy warm-start state.
+        """
+        if worlds is None:
+            self._failed.zero_()
+        else:
+            self._failed[worlds] = 0
 
     def set_friction(self, mu_robot: torch.Tensor | None, *, floor_friction: float | None = None) -> None:
         self._mu_robot = None if mu_robot is None else mu_robot.to(device=self.device, dtype=torch.float32).contiguous()
@@ -553,7 +565,17 @@ class G1CudaSim:
         impulse_clip: float | None = None,
         adj_vel_damp: float | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Differentiable step (q[W,36], v[W,35], ctrl[W,29]) -> (q_next, v_next)."""
+        """Differentiable step (q[W,36], v[W,35], ctrl[W,29]) -> (q_next, v_next).
+
+        Failed-row contract:
+          - If ``clear_ws=False`` and world ``w`` already has ``failed_mask[w]==True``,
+            the kernel stays latched failed and deterministically writes ``NaN`` to
+            ``q_next[w]`` and ``v_next[w]`` (zeroing ``ws_v[w]`` and ``last_iters[w]``)
+            and marks ``tape[*, w]`` with ``G1_FLAG_FAILED`` so empty output buffers
+            never expose stale or uninitialized memory.
+          - Passing ``clear_ws=True`` (or calling ``clear_failed()`` / ``clear_warm_start()``
+            beforehand) resets ``failed_mask`` and recovers failed rows on valid finite inputs.
+        """
         return _G1CudaStepFn.apply(
             q, v, ctrl, self,
             self.substeps if substeps is None else int(substeps),
@@ -578,7 +600,13 @@ class G1CudaSim:
         record_tape: bool = False,
         tape_u8: torch.Tensor | None = None,
     ) -> None:
-        """Zero-allocation forward step directly into preallocated buffers (ideal for CUDA graphs)."""
+        """Zero-allocation forward step directly into preallocated buffers (ideal for CUDA graphs).
+
+        Follows the same failed-row output and recovery contract as :meth:`step`:
+        latched failed rows (``clear_ws=False``) deterministically overwrite ``q_out``/``v_out``
+        with ``NaN`` (never leaving caller-supplied sentinel/stale values intact), while
+        ``clear_ws=True`` or ``clear_failed()`` / ``clear_warm_start()`` clears failure flags.
+        """
         self._launch_forward_raw(
             q_in, v_in, ctrl, q_out, v_out,
             substeps=self.substeps if substeps is None else int(substeps),

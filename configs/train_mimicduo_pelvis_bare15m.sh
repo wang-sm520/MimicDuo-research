@@ -5,5 +5,6 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export OUT_DIR="${OUT_DIR:-$ROOT/runs/mimicduo_pelvis_bare_15m_s${SEED:-0}}"
+export MIMICDUO_PROCESS_START_EPOCH="${MIMICDUO_PROCESS_START_EPOCH:-$(date +%s.%N)}"
 
 exec bash "$ROOT/configs/train_mimicduo_pelvis_15m.sh" --bare-sim "$@"

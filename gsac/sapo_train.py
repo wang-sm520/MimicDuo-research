@@ -24,9 +24,12 @@ import ctypes
 import inspect
 import json
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any
+
+_MODULE_START_EPOCH: float = time.time()
 
 import numpy as np
 import torch
@@ -2957,7 +2960,8 @@ class SAPOTrainer:
         train_wall_s: float,
         compile_s: float,
         compact: bool = False,
-    ) -> Path:
+        process_start_epoch: float | None = None,
+    ) -> tuple[Path, float]:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
@@ -2995,6 +2999,7 @@ class SAPOTrainer:
             "wall_s": float(train_wall_s),
             "train_wall_s": float(train_wall_s),
             "compile_s": float(compile_s),
+            "process_to_ckpt_est_s": round(time.time() - process_start_epoch, 3) if process_start_epoch is not None else None,
             "peak_vram_gb": float(peak_vram_gb),
             "actor_arch": actor_arch,
             "cfg": cfg_meta,
@@ -3015,7 +3020,8 @@ class SAPOTrainer:
             payload["critic_obs_norm"] = self.critic_obs_norm.state_dict() if self.critic_obs_norm is not None else None
         torch.save(payload, tmp)
         tmp.replace(p)
-        return p
+        done_epoch = time.time()
+        return p, done_epoch
 
     def read_metrics(self) -> dict[str, float]:
         torch.cuda.synchronize()
@@ -3219,8 +3225,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Budget & Optional 2-Stage Physics
     ap.add_argument("--iters", type=int, default=100000)
-    ap.add_argument("--max-wall-s", type=float, default=575.0)
-    ap.add_argument("--max-wall-mins", type=float, default=None)
+    ap.add_argument("--max-wall-s", type=float, default=575.0,
+                    help="Internal pure-training clock limit in seconds (excludes startup/warmup/capture; exact E2E timestamps logged to wallclock_events.jsonl)")
+    ap.add_argument("--max-wall-mins", type=float, default=None,
+                    help="Internal pure-training clock limit in minutes (overrides --max-wall-s; excludes startup/warmup/capture)")
+    ap.add_argument("--max-e2e-mins", type=float, default=0.0,
+                    help="Optional strict process-start-to-stop E2E wall-clock limit in minutes (0 = disabled)")
     ap.add_argument("--log-every", type=int, default=200)
     ap.add_argument("--ckpt-every", type=int, default=0)
     ap.add_argument("--ckpt-wall-mins", nargs="*", default=[])
@@ -3233,6 +3243,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
+    env_start = os.environ.get("MIMICDUO_PROCESS_START_EPOCH")
+    process_start_epoch = float(env_start) if env_start else _MODULE_START_EPOCH
     args = build_parser().parse_args(argv)
     apply_bare_sim_overrides(args)
     torch.manual_seed(args.seed)
@@ -3243,9 +3255,25 @@ def main(argv: list[str] | None = None) -> None:
 
     out_dir = Path(args.out).resolve()
     (out_dir / "ckpt").mkdir(parents=True, exist_ok=True)
+    events_path = out_dir / "wallclock_events.jsonl"
+
+    def _log_wc_event(event: str, **extra: Any) -> None:
+        now_ep = float(extra.pop("epoch_s", time.time()))
+        rec = {
+            "event": event,
+            "epoch_s": round(now_ep, 6),
+            "process_to_event_s": round(now_ep - process_start_epoch, 3),
+            **extra,
+        }
+        with events_path.open("a", encoding="utf-8") as ef:
+            ef.write(json.dumps(rec) + "\n")
+
+    _log_wc_event("process_start", epoch_s=process_start_epoch, seed=int(args.seed))
 
     tr = SAPOTrainer(args)
     cap_s = tr.warmup_and_capture()
+    cap_done_epoch = time.time()
+    _log_wc_event("capture_done", epoch_s=cap_done_epoch, capture_s=round(cap_s, 3))
     peak_vram_gb = round(torch.cuda.max_memory_allocated(tr.device) / 1e9, 3)
     run_cfg: dict[str, Any] = {
         "args": vars(args),
@@ -3255,6 +3283,8 @@ def main(argv: list[str] | None = None) -> None:
         "action_dim": tr.task.action_dim,
         "n_clips": tr.task.n_clips,
         "n_frames": tr.task.n_frames,
+        "process_start_epoch": round(process_start_epoch, 6),
+        "setup_and_capture_s": round(cap_done_epoch - process_start_epoch, 3),
         "capture_s": round(cap_s, 3),
         "compile_s": round(cap_s, 3),
         "peak_vram_gb": peak_vram_gb,
@@ -3490,29 +3520,55 @@ def main(argv: list[str] | None = None) -> None:
         if hit_ck_wall:
             while next_ck_idx < len(ckpt_sched) and train_wall_s >= ckpt_sched[next_ck_idx][0]:
                 tag_ck = ckpt_sched[next_ck_idx][1]
-                tr.save_checkpoint(
+                ck_p, ck_done_ep = tr.save_checkpoint(
                     out_dir / "ckpt" / f"{tag_ck}.pt",
                     it_num=it, train_wall_s=train_wall_s, compile_s=cap_s, compact=True,
+                    process_start_epoch=process_start_epoch,
                 )
-                print(f"[MimicDuo] saved wall-clock ckpt {tag_ck}.pt @ wall={train_wall_s:.1f}s it={it}", flush=True)
+                e2e_ck_s = ck_done_ep - process_start_epoch
+                _log_wc_event(
+                    "checkpoint_saved", epoch_s=ck_done_ep, ckpt=ck_p.name,
+                    iter=int(it), pure_train_s=round(train_wall_s, 3),
+                    process_to_ckpt_s=round(e2e_ck_s, 3),
+                )
+                print(
+                    f"[MimicDuo] saved wall-clock ckpt {tag_ck}.pt @ wall={train_wall_s:.1f}s "
+                    f"e2e={e2e_ck_s:.1f}s it={it}",
+                    flush=True,
+                )
                 next_ck_idx += 1
             last_t = time.perf_counter()
         elif args.ckpt_every > 0 and (it % args.ckpt_every == 0):
-            tr.save_checkpoint(
+            ck_p, ck_done_ep = tr.save_checkpoint(
                 out_dir / "ckpt" / f"it_{it:06d}.pt",
                 it_num=it, train_wall_s=train_wall_s, compile_s=cap_s,
+                process_start_epoch=process_start_epoch,
+            )
+            _log_wc_event(
+                "checkpoint_saved", epoch_s=ck_done_ep, ckpt=ck_p.name,
+                iter=int(it), pure_train_s=round(train_wall_s, 3),
+                process_to_ckpt_s=round(ck_done_ep - process_start_epoch, 3),
             )
             last_t = time.perf_counter()
 
-        if hit_max:
+        hit_e2e = (float(args.max_e2e_mins) > 0.0) and ((time.time() - process_start_epoch) >= float(args.max_e2e_mins) * 60.0)
+        if hit_max or hit_e2e:
             break
 
     torch.cuda.synchronize()
-    tr.save_checkpoint(
+    fin_p, fin_done_ep = tr.save_checkpoint(
         out_dir / "ckpt" / "final.pt",
         it_num=final_it, train_wall_s=train_wall_s, compile_s=cap_s,
+        process_start_epoch=process_start_epoch,
     )
+    _log_wc_event(
+        "checkpoint_saved", epoch_s=fin_done_ep, ckpt=fin_p.name,
+        iter=int(final_it), pure_train_s=round(train_wall_s, 3),
+        process_to_ckpt_s=round(fin_done_ep - process_start_epoch, 3),
+    )
+    _log_wc_event("train_done", epoch_s=fin_done_ep, iter=int(final_it), pure_train_s=round(train_wall_s, 3))
     run_cfg["train_wall_s"] = round(train_wall_s, 3)
+    run_cfg["total_process_e2e_s"] = round(fin_done_ep - process_start_epoch, 3)
     run_cfg["peak_vram_gb"] = round(torch.cuda.max_memory_allocated(tr.device) / 1e9, 3)
     (out_dir / "config.json").write_text(json.dumps(run_cfg, indent=2) + "\n")
     log_f.close()

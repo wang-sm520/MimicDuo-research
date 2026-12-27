@@ -1,0 +1,71 @@
+{
+  "dataset": "BONES-SEED (Unitree G1 retargeted compact .pt)",
+  "n_clips": 129487,
+  "total_frames": 47343979,
+  "fps": 50,
+  "total_hours": 263.0221,
+  "ref_shape": [
+    47343979,
+    71
+  ],
+  "ref_dtype": "torch.float16",
+  "length_stats_frames": {
+    "min": 29,
+    "p1": 98,
+    "p5": 126,
+    "p25": 202,
+    "median": 288,
+    "mean": 365.627,
+    "p75": 418,
+    "p95": 781,
+    "p99": 1538,
+    "max": 8979
+  },
+  "sha256_ordered_name_length_tsv": "3d40a68421f2a872c792c51f4b9b62ebd139bf8f3aab6f8228b8aabfc8f578f9",
+  "sha256_sorted_name_length_tsv": "3d40a68421f2a872c792c51f4b9b62ebd139bf8f3aab6f8228b8aabfc8f578f9",
+  "first_5_clips": [
+    {
+      "name": "Idle_Left_001__A017",
+      "length": 3827
+    },
+    {
+      "name": "Idle_Left_001__A017_M",
+      "length": 3827
+    },
+    {
+      "name": "Idle_Left_001__A018",
+      "length": 3595
+    },
+    {
+      "name": "Idle_Left_001__A018_M",
+      "length": 3595
+    },
+    {
+      "name": "Idle_Left_001__A019",
+      "length": 3827
+    }
+  ],
+  "last_5_clips": [
+    {
+      "name": "zoidberg_scuttle_R_001__A529_M",
+      "length": 350
+    },
+    {
+      "name": "zoidberg_scuttle_R_001__A530",
+      "length": 380
+    },
+    {
+      "name": "zoidberg_scuttle_R_001__A530_M",
+      "length": 380
+    },
+    {
+      "name": "zoidberg_scuttle_R_001__A531",
+      "length": 422
+    },
+    {
+      "name": "zoidberg_scuttle_R_001__A531_M",
+      "length": 422
+    }
+  ],
+  "note": "Metadata-only dataset fingerprint (clip names/lengths hash; contains zero licensed motion tensors). Note that upstream MimicNow (arXiv:2612.39768) evaluates 129,514 clips, whereas our unified benchmark library contains 129,487 clips (47,343,979 frames)."
+}

@@ -1291,3 +1291,146 @@ def test_5_empirical_frequency_gate_hardtail2471() -> None:
         )
     finally:
         eng.close()
+
+
+# ============================================================================
+# TEST 6: Failed-Row Output Determinism & Both Reset/Recovery Semantics (Issue #3)
+# ============================================================================
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_6_failed_row_output_and_recovery_semantics() -> None:
+    """Verify deterministic failed-row NaN overwrite (zero sentinel/uninit leakage)
+    and identical recovery semantics across BOTH `clear_ws=True` AND explicit
+    `clear_failed()` / `clear_warm_start()`.
+    """
+    dev = torch.device("cuda:0")
+    W = 8
+    bad_idx = torch.tensor([1, 4, 7], dtype=torch.long, device=dev)
+    bad_mask = torch.zeros((W,), dtype=torch.bool, device=dev)
+    bad_mask[bad_idx] = True
+    good_mask = ~bad_mask
+
+    sim = G1CudaSim(
+        W, substeps=2, dt=0.005, max_iterations=12, solver_tol=1e-4,
+        floor_friction=1.0, use_implicit_stiffness=True, warm_start=True,
+        device=dev, model_path=BAKED_SM,
+    )
+    sim_ref = G1CudaSim(
+        W, substeps=2, dt=0.005, max_iterations=12, solver_tol=1e-4,
+        floor_friction=1.0, use_implicit_stiffness=True, warm_start=True,
+        device=dev, model_path=BAKED_SM,
+    )
+    try:
+        # Construct valid finite standing pose & finite controls
+        torch.manual_seed(606)
+        q_ok = torch.zeros((W, G1_NQ), dtype=torch.float32, device=dev)
+        q_ok[:, 2] = 0.793
+        q_ok[:, 6] = 1.0  # xyzw identity quaternion
+        v_ok = torch.zeros((W, G1_NV), dtype=torch.float32, device=dev)
+        u_ok = 0.02 * torch.randn((W, G1_NU), dtype=torch.float32, device=dev)
+
+        # Clean reference baseline (clear_ws=True)
+        q_ref, v_ref = sim_ref.step(q_ok, v_ok, u_ok, substeps=2, clear_ws=True)
+        torch.cuda.synchronize(dev)
+        assert torch.isfinite(q_ref).all() and torch.isfinite(v_ref).all()
+
+        # ------------------------------------------------------------------
+        # Phase 1: Trigger failure on `bad_idx` via non-finite ctrl
+        # ------------------------------------------------------------------
+        u_bad = u_ok.clone()
+        u_bad[bad_idx, 0] = float("nan")
+        q1, v1 = sim.step(q_ok, v_ok, u_bad, substeps=2, clear_ws=True)
+        torch.cuda.synchronize(dev)
+        assert torch.equal(sim.failed_mask, bad_mask), f"failed_mask mismatch: {sim.failed_mask}"
+        assert torch.isnan(q1[bad_mask]).all() and torch.isnan(v1[bad_mask]).all()
+        assert torch.isfinite(q1[good_mask]).all() and torch.isfinite(v1[good_mask]).all()
+
+        # ------------------------------------------------------------------
+        # Phase 2: Latched failure (`clear_ws=False`) + FINITE input + PRE-FILLED SENTINEL
+        # ------------------------------------------------------------------
+        SENTINEL = 12345.678
+        q_sent = torch.full((W, G1_NQ), SENTINEL, dtype=torch.float32, device=dev)
+        v_sent = torch.full((W, G1_NV), SENTINEL, dtype=torch.float32, device=dev)
+        sim._iters.fill_(99)
+        tape = torch.zeros((2, W, sim.tape_bytes_per_substep), dtype=torch.uint8, device=dev)
+        sim.enable_stats()
+        sim.step_into(
+            q_ok, v_ok, u_ok, q_sent, v_sent,
+            substeps=2, clear_ws=False, record_tape=True, tape_u8=tape,
+        )
+        torch.cuda.synchronize(dev)
+        assert torch.equal(sim.failed_mask, bad_mask), "Latched failed rows must remain failed when clear_ws=False"
+        assert torch.isnan(q_sent[bad_mask]).all(), "Failed rows in step_into MUST overwrite sentinel q_out with NaN"
+        assert torch.isnan(v_sent[bad_mask]).all(), "Failed rows in step_into MUST overwrite sentinel v_out with NaN"
+        assert not (q_sent[bad_mask] == SENTINEL).any(), "Sentinel value leaked into failed q_out!"
+        assert not (v_sent[bad_mask] == SENTINEL).any(), "Sentinel value leaked into failed v_out!"
+        assert int(sim.last_iters[bad_mask].abs().max().item()) == 0, "Failed rows must zero iter_out"
+        assert float(sim._ws_v[bad_mask].abs().max().item()) == 0.0, "Failed rows must zero ws_v"
+        assert sim.read_stats()["failed"] == len(bad_idx)
+        assert torch.isfinite(q_sent[good_mask]).all() and torch.isfinite(v_sent[good_mask]).all()
+
+        # Also check generic `sim.step(..., clear_ws=False)` (allocates torch.empty_like) + backward grad isolation
+        q_in_g = q_ok.detach().clone().requires_grad_(True)
+        v_in_g = v_ok.detach().clone().requires_grad_(True)
+        u_in_g = u_ok.detach().clone().requires_grad_(True)
+        q2, v2 = sim.step(q_in_g, v_in_g, u_in_g, substeps=2, clear_ws=False)
+        torch.cuda.synchronize(dev)
+        assert torch.isnan(q2[bad_mask]).all() and torch.isnan(v2[bad_mask]).all()
+        assert torch.isfinite(q2[good_mask]).all() and torch.isfinite(v2[good_mask]).all()
+        # Pass finite upstream cotangents (simulating masked loss) -> failed rows MUST get exact 0 grad!
+        gq_up = torch.ones_like(q2)
+        gv_up = torch.ones_like(v2)
+        torch.autograd.backward((q2, v2), (gq_up, gv_up))
+        torch.cuda.synchronize(dev)
+        assert torch.equal(sim.adj_failed_mask, bad_mask)
+        assert float(q_in_g.grad[bad_mask].abs().max().item()) == 0.0
+        assert float(v_in_g.grad[bad_mask].abs().max().item()) == 0.0
+        assert float(u_in_g.grad[bad_mask].abs().max().item()) == 0.0
+        assert torch.isfinite(u_in_g.grad[good_mask]).all()
+
+        # ------------------------------------------------------------------
+        # Phase 3a: Recovery Path 1 — `clear_ws=True` WITHOUT clear_warm_start()/clear_failed()
+        # ------------------------------------------------------------------
+        q_rec1 = torch.full((W, G1_NQ), SENTINEL, dtype=torch.float32, device=dev)
+        v_rec1 = torch.full((W, G1_NV), SENTINEL, dtype=torch.float32, device=dev)
+        sim.step_into(q_ok, v_ok, u_ok, q_rec1, v_rec1, substeps=2, clear_ws=True)
+        torch.cuda.synchronize(dev)
+        assert not sim.failed_mask.any(), "clear_ws=True MUST clear latched failed_mask!"
+        assert torch.isfinite(q_rec1).all() and torch.isfinite(v_rec1).all()
+        assert float((q_rec1 - q_ref).abs().max().item()) == 0.0
+        assert float((v_rec1 - v_ref).abs().max().item()) == 0.0
+
+        # ------------------------------------------------------------------
+        # Phase 3b: Recovery Path 2 — explicit `clear_failed()` then `clear_ws=False`
+        # ------------------------------------------------------------------
+        sim.step(q_ok, v_ok, u_bad, substeps=2, clear_ws=True)
+        assert torch.equal(sim.failed_mask, bad_mask)
+        sim.clear_failed(bad_idx)
+        assert not sim.failed_mask.any()
+        q_rec2 = torch.full((W, G1_NQ), SENTINEL, dtype=torch.float32, device=dev)
+        v_rec2 = torch.full((W, G1_NV), SENTINEL, dtype=torch.float32, device=dev)
+        sim.step_into(q_ok, v_ok, u_ok, q_rec2, v_rec2, substeps=2, clear_ws=False)
+        torch.cuda.synchronize(dev)
+        assert not sim.failed_mask.any()
+        assert torch.isfinite(q_rec2).all() and torch.isfinite(v_rec2).all()
+        assert float((q_rec2[bad_mask] - q_ref[bad_mask]).abs().max().item()) == 0.0
+        assert float((v_rec2[bad_mask] - v_ref[bad_mask]).abs().max().item()) == 0.0
+
+        # ------------------------------------------------------------------
+        # Phase 3c: Recovery Path 3 — explicit `clear_warm_start()` then `clear_ws=False`
+        # ------------------------------------------------------------------
+        sim.step(q_ok, v_ok, u_bad, substeps=2, clear_ws=True)
+        assert torch.equal(sim.failed_mask, bad_mask)
+        sim.clear_warm_start()
+        assert not sim.failed_mask.any()
+        q_rec3 = torch.full((W, G1_NQ), SENTINEL, dtype=torch.float32, device=dev)
+        v_rec3 = torch.full((W, G1_NV), SENTINEL, dtype=torch.float32, device=dev)
+        sim.step_into(q_ok, v_ok, u_ok, q_rec3, v_rec3, substeps=2, clear_ws=False)
+        torch.cuda.synchronize(dev)
+        assert not sim.failed_mask.any()
+        assert torch.isfinite(q_rec3).all() and torch.isfinite(v_rec3).all()
+        assert float((q_rec3 - q_ref).abs().max().item()) == 0.0
+        assert float((v_rec3 - v_ref).abs().max().item()) == 0.0
+    finally:
+        sim.close()
+        sim_ref.close()
