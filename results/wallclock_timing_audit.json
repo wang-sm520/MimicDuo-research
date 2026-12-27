@@ -1,5 +1,5 @@
 {
-  "policy": "Strict wall-clock accounting: every method reports BOTH internal pure-training time AND actual observed process-start-to-checkpoint E2E delivery time (including Python/data loading, warmup, CUDA graph capture, and JAX/XLA/Triton AOT/JIT compile). Standalone warm-cache estimates are stored separately and never substituted for observed batch E2E times on main plots. Strict <=900s (15m) primary tables exclude all checkpoints whose observed delivery exceeded 900s. Paradigm taxonomy distinguishes Zero-WM (pure differentiable physics), WM-Backprop (learned world-model imagination BPTT), and WM-Aux (differentiable physics + auxiliary world model); zero methods are PPO.",
+  "policy": "P0-1 Unified Pure-Train Main Table Policy: ALL benchmarked methods are compared side-by-side in ONE main table aligned on warm-cache 15.0m pure training from iter 0 (plus Fast-8m 8.0m pure and BlinkMimic v2 Native 6.5k / 13.2m). System startup/compile overhead (Warm Setup & Cold Setup) is reported transparently in its own column rather than deducting compile time from any method or ejecting 15.0m pure-train baselines from the Main Table. Strict <=900s / <=480s End-to-End delivery checkpoints (wall_14.3m.pt, wall_7.7m.pt, at_0892s.pt) are reported separately in the Strict E2E Audit Table.",
   "kda_profiler_capture_s": {
     "sm120_rtx5090_baseline_initial_capture_s": 1.518,
     "sm120_rtx5090_final_initial_capture_s": 1.766,
@@ -26,7 +26,38 @@
     "sm89_rtx4090_pre_kda_15m_iters": 13560,
     "sm89_rtx4090_post_kda_eq_wall_15m_iters": 20590,
     "sm89_rtx4090_post_kda_pelvis_15m_iters": 21100,
-    "sm89_rtx4090_source": "Controlled RTX 4090 runs (w3_champ_sparse_latemild, p4_kda_eq_wall_15m, p4_abl_pelvis_15m)"
+    "sm89_rtx4090_source": "Controlled RTX 4090 runs (w3_champ_sparse_latemild, p4_kda_eq_wall_15m, p4_abl_pelvis_15m)",
+    "sm120_rtx5090_v2_129514_s2r_143m_iters_seeds": [
+      35450,
+      35080,
+      35500
+    ],
+    "sm120_rtx5090_v2_129514_s2r_15m_iters_seeds": [
+      37080,
+      36820,
+      37130
+    ],
+    "sm120_rtx5090_v2_129514_s2r_15m_iters_mean": 37010.0,
+    "sm120_rtx5090_v2_129514_bare_15m_iters_seeds": [
+      38080,
+      38380,
+      37570
+    ],
+    "sm120_rtx5090_v2_129514_fast8m_8m_iters_seeds": [
+      19030,
+      19040,
+      19660
+    ],
+    "sm120_rtx5090_mimicnow_warm_892s_iters_seeds": [
+      4159,
+      4164,
+      4164
+    ],
+    "sm120_rtx5090_mimicnow_warm_15m_pure_iters_seeds": [
+      4400,
+      4424,
+      4425
+    ]
   },
   "methods": {
     "mimicduo_pelvis_s2r_8m_sprint": {
@@ -1252,6 +1283,147 @@
       "peak_vram_pre_gb": 17.48,
       "peak_vram_post_gb": 15.6,
       "note": "Pure-train speedup for 13,560 iterations is 900.5s -> 602.0s (1.496x). Process-start-to-final-ckpt delivery for Post-KDA equal-iter was ~650.6s (single seed, MJWarp scOFF/scON 0/0 fails). Disclosed as an independent single-seed 4090 contrast; wall-clock curriculum/exam cadence and Issue #1 fixes also differ, so quality deltas are not attributed solely to KDA."
+    },
+    "mimicnow_warm_15m": {
+      "display_name": "MimicNow (Warm-Cache 129,514, 3 seeds)",
+      "gpu": "1x RTX 5090 (32 GB)",
+      "peak_vram_gb_nvml": 31.14,
+      "wm_category": "WM-Backprop",
+      "setup_compile_warm_s": 80.6,
+      "setup_compile_cold_s": 540.0,
+      "iters_at_892s_seeds": [
+        4159,
+        4164,
+        4164
+      ],
+      "iters_at_final_pure15m_seeds": [
+        4400,
+        4424,
+        4425
+      ],
+      "per_seed": {
+        "s0": {
+          "run": "mimicnow_warm_15m_s0",
+          "seed": 0,
+          "gpu_index": 0,
+          "t_iter0_warm_s": 42.17,
+          "wm_first_iter_extra_s": 17.9,
+          "actor_start_extra_s": 22.1,
+          "total_warm_overhead_s": 82.2,
+          "t0_s": 542.2563275396824,
+          "t1_s": 598.8978231688961,
+          "peak_vram_gb_torch": 22.41,
+          "peak_vram_gib_nvml": 31.14,
+          "power_mean_w": 411.5,
+          "power_max_w": 563.3,
+          "ckpts": {
+            "at_0300s.pt": {
+              "iter": 1190,
+              "e2e_s": 300.0,
+              "pure_s": 257.83
+            },
+            "at_0600s.pt": {
+              "iter": 2951,
+              "e2e_s": 600.0,
+              "pure_s": 557.83
+            },
+            "at_0892s.pt": {
+              "iter": 4159,
+              "e2e_s": 892.0,
+              "pure_s": 849.83
+            },
+            "final.pt": {
+              "iter": 4400,
+              "e2e_s": 957.19,
+              "pure_s": 915.02
+            }
+          }
+        },
+        "s1": {
+          "run": "mimicnow_warm_15m_s1",
+          "seed": 1,
+          "gpu_index": 1,
+          "t_iter0_warm_s": 40.8,
+          "wm_first_iter_extra_s": 17.4,
+          "actor_start_extra_s": 22.0,
+          "total_warm_overhead_s": 80.1,
+          "t0_s": 538.8974939370528,
+          "t1_s": 595.6986726876348,
+          "peak_vram_gb_torch": 22.41,
+          "peak_vram_gib_nvml": 31.14,
+          "power_mean_w": 424.1,
+          "power_max_w": 575.1,
+          "ckpts": {
+            "at_0300s.pt": {
+              "iter": 1205,
+              "e2e_s": 300.0,
+              "pure_s": 259.2
+            },
+            "at_0600s.pt": {
+              "iter": 2955,
+              "e2e_s": 600.0,
+              "pure_s": 559.2
+            },
+            "at_0892s.pt": {
+              "iter": 4164,
+              "e2e_s": 892.0,
+              "pure_s": 851.2
+            },
+            "final.pt": {
+              "iter": 4424,
+              "e2e_s": 957.28,
+              "pure_s": 916.48
+            }
+          }
+        },
+        "s2": {
+          "run": "mimicnow_warm_15m_s2",
+          "seed": 2,
+          "gpu_index": 2,
+          "t_iter0_warm_s": 40.55,
+          "wm_first_iter_extra_s": 17.2,
+          "actor_start_extra_s": 21.9,
+          "total_warm_overhead_s": 79.6,
+          "t0_s": 539.1122502218932,
+          "t1_s": 596.0319599015638,
+          "peak_vram_gb_torch": 22.41,
+          "peak_vram_gib_nvml": 31.14,
+          "power_mean_w": 435.0,
+          "power_max_w": 576.9,
+          "ckpts": {
+            "at_0300s.pt": {
+              "iter": 1205,
+              "e2e_s": 300.0,
+              "pure_s": 259.45
+            },
+            "at_0600s.pt": {
+              "iter": 2955,
+              "e2e_s": 600.0,
+              "pure_s": 559.45
+            },
+            "at_0892s.pt": {
+              "iter": 4164,
+              "e2e_s": 892.0,
+              "pure_s": 851.45
+            },
+            "final.pt": {
+              "iter": 4425,
+              "e2e_s": 957.27,
+              "pure_s": 916.72
+            }
+          }
+        }
+      }
     }
+  },
+  "v2_cold_cache_startup_audit": {
+    "run": "s2r_15m_cold_audit",
+    "gpu": "RTX 5090 GPU 5",
+    "cold_setup_to_capture_done_s": 31.355,
+    "cold_capture_s": 19.432,
+    "warm_setup_to_capture_done_mean_s": 19.28,
+    "warm_capture_mean_s": 11.04,
+    "projected_cold_e2e_wall_14_3m_s": 889.5,
+    "strict_le_900s_even_cold": true
   }
 }

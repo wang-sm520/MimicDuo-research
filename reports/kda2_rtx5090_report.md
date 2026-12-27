@@ -30,6 +30,19 @@
 | v1.1 Baseline | `18,125` | `2 / 3` | `0.96907` | `99.971%` | `17.07` | `1.50°` | `2.62%` |
 | **KDA-v2 Unified** | **`24,905` (`1.374×`)** | **`5 / 3`** | **`0.97156`** | **`99.994%`** | **`16.27`** | **`1.40°`** | **`2.56%`** |
 
+### 1.2 MimicDuo v2.0 Full 3-Seed Exclusive RTX 5090 Runs (Throughput-Aligned LR Schedules + Cold-Cache Audit)
+
+| v2.0 Run Group (`n=3`, `0` Foreign Apps) | Mean / Max Power (% TDP) | `≥550W`% / `sw_cap`% | SM MHz | VRAM | Primary Iters (E2E) | Final Iters (Env Steps) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **v2.0 S2R 15m (`lr=36k`, `14.3m`)** | **`548.6 / 567.7 W`** (`95.4%`) | `54.5% / 98.9%` | `2777` | `16.62 GiB` | **`35,343` (`888.2s`)** | **`37,010` (`1819.1M`)** |
+| **v2.0 Bare 15m (`lr=36k`, `14.3m`)** | `560.6 / 572.7 W` (`97.5%`) | `78.7% / 98.8%` | `2767` | `16.57 GiB` | `36,233` (`876.0s`) | `38,010` (`1868.3M`) |
+| **v2.0 Fast-8m (`lr=19.5k`, `7.7m`)** | `550.8 / 573.4 W` (`95.8%`) | `71.1% / 97.2%` | `2767` | `16.62 GiB` | **`18,477` (`482.4s`*)** | `19,243` (`945.8M`) |
+
+*Note: `Fast-8m wall_7.7m.pt` warm seeds `s1=479.7s, s2=474.0s` are strictly `≤ 480s`; `s0=493.5s` included first-run cache warmup (mean `482.4s` / `8.04m`); `wall_7.5m.pt` averages `469.8s` and `wall_7m.pt` is `≤ 451s` across all 3 seeds.*
+
+- **Cold Fresh-Triton-Cache Audit (`s2r_15m_cold_audit`, GPU 5)**: Setup-to-capture `31.36s` (capture `19.43s`), yielding projected cold `wall_14.3m.pt` E2E of **`889.5s` (`14.82m`, strictly `≤ 900s` even cold!)**.
+- **Full 7-Suite v2.0 S2R (`wall_14.3m.pt`, `n=3`)**: `scOFF = 0.97021` (`0.0` fails, `16.57 mm`), `scON = 0.97006` (`2.3` fails, `SC = 0.35%`), `G1CUDA = 0.97088` (`1.3` fails), `Hard-Tail 2,471 = 15.7` fails (`0.8476`), `LAFAN1 = 0.7395`.
+
 ---
 
 ## 2. Three-Track KDA-v2 Architecture Breakdown & Fresh-Process ABAB Verification

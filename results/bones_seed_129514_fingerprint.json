@@ -1,0 +1,16 @@
+{
+  "dataset": "BONES-SEED official 129,514 subset (Qiayuan Liao / SuperMimic / MimicNow)",
+  "catalog_sha256": "a507daa44611020df8e4e6e13ffdf4c93ca6ee41ecc714a48d471cda450c4ef1",
+  "n_clips": 129514,
+  "total_frames": 47334592,
+  "fps": 50.0,
+  "total_hours": 262.97,
+  "ref_shape": [
+    47334592,
+    71
+  ],
+  "ref_dtype": "float16",
+  "motion_names_sha256": "331eed692d9ff317f0e063a549717f01af8eabbc92613ed389b9774b595c7321",
+  "sha256_sorted_name_length_tsv": "6128daf19d403b954d85fada1fb519d52650524d553443a728a61b7e5d102c30",
+  "verify_5_shared_clips_max_abs_diff": 0.0009765625
+}

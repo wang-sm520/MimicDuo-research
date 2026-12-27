@@ -39,7 +39,7 @@ exec "$PYTHON" -m gsac.sapo_train \
   --lr-critic 5e-4 \
   --lr-actor-end 3e-5 \
   --lr-critic-end 3e-5 \
-  --lr-decay-iters 28000 \
+  --lr-decay-iters 36000 \
   --actor-ema-tau 0.005 \
   --ema-tau-start 0.08 \
   --ema-ramp-steps 5500 \
@@ -111,6 +111,6 @@ exec "$PYTHON" -m gsac.sapo_train \
   --actor-fail-tau-g 0.03 \
   --iters 100000 \
   --max-wall-mins 15 \
-  --ckpt-wall-mins 2,3,5,6,10,12.4,14.3,15 \
+  --ckpt-wall-mins 2,3,5,6,8,10,12.4,14.3,15 \
   --log-every 200 \
   "$@"

@@ -3223,7 +3223,8 @@ def run_unified_evaluation(
     failed = (clip_failed_cnt[:num_clips] > 0).cpu().numpy()
     ori_bad = clip_ori_bad_cnt[:num_clips].cpu().numpy()
     clip_mpjpe_m = clip_l_mpjpe_sum[:num_clips].cpu().numpy() / np.maximum(steps, 1)
-    clip_sc = (clip_sc_cnt[:num_clips] > 0).cpu().numpy()
+    clip_sc_steps = clip_sc_cnt[:num_clips].cpu().numpy()
+    clip_sc = clip_sc_steps > 0
     clip_lens = motion.clip_len.cpu().numpy()
 
     max_steps_per_clip = clip_lens - 1
@@ -3245,6 +3246,22 @@ def run_unified_evaluation(
             "mean_mpjpe_mm": round(float(clip_mpjpe_m[int(i)] * 1000.0), 3),
         }
         for i in worst_idx
+    ]
+    failed_idx = np.where(failed)[0]
+    if failed_idx.size > 0:
+        failed_idx = failed_idx[np.argsort(norm_returns[failed_idx], kind="stable")][:250]
+    failed_clips_list = [
+        {
+            "clip_idx": int(i),
+            "name": str(motion.names[int(i)]),
+            "norm_return": round(float(norm_returns[int(i)]), 6),
+            "steps": int(steps[int(i)]),
+            "clip_len": int(clip_lens[int(i)]),
+            "mean_mpjpe_mm": round(float(clip_mpjpe_m[int(i)] * 1000.0), 3),
+            "ori_bad_steps": int(ori_bad[int(i)]),
+            "sc_steps": int(clip_sc_steps[int(i)]),
+        }
+        for i in failed_idx
     ]
 
     denom_steps = max(float(tot_steps.item()), 1.0)
@@ -3272,6 +3289,7 @@ def run_unified_evaluation(
         "ret_median": round(float(q_vals[4]), 6),
         "ret_p90": round(float(q_vals[5]), 6),
         "worst10_clips": worst10,
+        "failed_clips": failed_clips_list,
         # Kinematics & deployment smoothness (14 TRACKED_BODIES)
         "E_g_mpjpe_mm": round(float(tot_g_mpjpe.item()) / denom_steps * 1000.0, 3),
         "E_mpjpe_mm": round(float(tot_l_mpjpe.item()) / denom_steps * 1000.0, 3),
@@ -3451,6 +3469,41 @@ def main(argv: list[str] | None = None) -> None:
 
         if args.save_per_clip:
             result["per_clip"] = per_clip
+
+        # Auto-attach exact 129,420 intersection summary whenever evaluating full 129,514 or 129,487 store
+        audit_diff_p = GSAC_ROOT / "results" / "bones_seed_129514_vs_129487_audit.json"
+        if num_clips in (129514, 129487) and audit_diff_p.is_file():
+            ad = json.loads(audit_diff_p.read_text(encoding="utf-8"))
+            excl_set = set(ad["only_in_official_129514_clips"] if num_clips == 129514 else ad["only_in_unisupermimic_129487_clips"])
+            inter_items = [v for k, v in per_clip.items() if k not in excl_set]
+            diff_items = [(k, v) for k, v in per_clip.items() if k in excl_set]
+            if len(inter_items) == 129420:
+                ir = np.array([v["norm_return"] for v in inter_items], dtype=np.float64)
+                ifail = np.array([v["failed"] for v in inter_items], dtype=bool)
+                ist = np.array([v["strict_success"] for v in inter_items], dtype=bool)
+                iq = np.quantile(ir, [0.0, 0.01, 0.05, 0.10, 0.50, 0.90])
+                result["intersection_129420"] = {
+                    "n_clips": len(inter_items),
+                    "n_failed": int(ifail.sum()),
+                    "success_rate_pct": round(100.0 * (1.0 - float(ifail.mean())), 4),
+                    "strict_success_rate_pct": round(100.0 * float(ist.mean()), 4),
+                    "norm_return": round(float(ir.mean()), 6),
+                    "ret_min": round(float(iq[0]), 6),
+                    "ret_p1": round(float(iq[1]), 6),
+                    "ret_p5": round(float(iq[2]), 6),
+                    "ret_p10": round(float(iq[3]), 6),
+                    "ret_median": round(float(iq[4]), 6),
+                    "ret_p90": round(float(iq[5]), 6),
+                    "mean_clip_mpjpe_mm": round(float(np.mean([v["mean_mpjpe_mm"] for v in inter_items])), 3),
+                    "clips_with_self_contact_pct": round(100.0 * float(np.mean([v["has_self_contact"] for v in inter_items])), 4),
+                }
+                result["diff_only_subset"] = {
+                    "label": "only_in_129514_94" if num_clips == 129514 else "only_in_129487_67",
+                    "n_clips": len(diff_items),
+                    "n_failed": int(sum(1 for _, v in diff_items if v["failed"])),
+                    "norm_return": round(float(np.mean([v["norm_return"] for _, v in diff_items])), 6) if diff_items else None,
+                    "failed_names": [k for k, v in diff_items if v["failed"]],
+                }
 
         if args.out is not None:
             _atomic_write_json(args.out.resolve(), result)

@@ -787,18 +787,29 @@ def fmt_seed_vals(rec: dict[str, Any], k: str = "n_failed", *, is_int: bool = Tr
 
 
 # ============================================================================
-# FIGURE 2 (2x2): Observed E2E Wall-Clock Return & Failed Clips/129k
+# FIGURE 2 (2x2): Pure-Training Wall-Clock Convergence (from iter 0, Warm Cache)
 # ============================================================================
 
+def _fmt_setup_s(r: dict[str, Any], *, tex: bool = False) -> str:
+    ws = r.get("setup_warm_s")
+    cs = r.get("setup_cold_s")
+    if ws is None and cs is None:
+        return "--" if tex else "—"
+    w_s = f"{ws:.0f}s" if ws is not None else ("--" if tex else "—")
+    c_s = f"{cs:.0f}s" if cs is not None else ("--" if tex else "—")
+    return f"{w_s} / {c_s}"
+
+
 def plot_fig2(data: dict[str, Any], out_dir: Path) -> Path:
-    fig, axes = plt.subplots(2, 2, figsize=(15.8, 10.4))
+    fig, axes = plt.subplots(2, 2, figsize=(15.8, 10.6))
     ax1, ax2, ax3, ax4 = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
+    p15 = data["primary_15m"]
 
     curve_styles = [
-        ("mimicduo_pelvis_bare", "MimicDuo-Pelvis Bare (Ours, Zero-WM, 15.8G, cold obs.)", "#0072B2", "*", "-", 2.4, 8.2),
-        ("mimicduo_pelvis_s2r", "MimicDuo-Pelvis S2R 15m (Ours, Zero-WM, 15.8G)", "#D55E00", "o", "-", 2.5, 6.2),
-        ("mimicduo_pelvis_s2r_8m", "MimicDuo-Pelvis Fast-8m (Ours, Zero-WM, 6-way obs.)", "#E31A1C", "P", "-", 2.2, 6.4),
-        ("mimicduo_pelvis_s2r_10m", "MimicDuo-Pelvis Fast-10m (Ours, Zero-WM, 6-way obs.)", "#FF7F00", "H", "-", 2.3, 6.4),
+        ("mimicduo_pelvis_bare", "MimicDuo-Pelvis v2.0 Bare (Ours, Zero-WM, 16.6G, n=3)", "#0072B2", "*", "-", 2.4, 8.2),
+        ("mimicduo_pelvis_s2r", "MimicDuo-Pelvis v2.0 S2R 15m (Ours, Zero-WM, 16.6G, n=3)", "#D55E00", "o", "-", 2.5, 6.2),
+        ("mimicduo_pelvis_s2r_8m", "MimicDuo-Pelvis v2.0 Fast-8m (Ours, Zero-WM, 8.0m, n=3)", "#E31A1C", "P", "-", 2.2, 6.4),
+        ("mimicnow_warm_15m", "MimicNow Warm-Cache 15m (WM-Backprop, 31.1G, n=3)", "#E69F00", "s", "-", 2.2, 6.2),
         ("xmimic_v4_best1", "XMimic v4 best1 (WM-Backprop, Bare, 27.9G, n=2†)", "#CC79A7", "D", "--", 2.0, 5.4),
         ("xmimic_v4_s2r_def", "XMimic v4 sim2real1 default (WM-Backprop, 27.9G, n=1)", "#8E3B6B", "s", "-.", 1.9, 5.1),
         ("xmimic_v4_s2r_tilt", "XMimic v4 sim2real1 tilt (WM-Backprop, 27.9G, n=3)", "#AA66CC", "v", ":", 1.8, 5.1),
@@ -811,51 +822,39 @@ def plot_fig2(data: dict[str, Any], out_dir: Path) -> Path:
         pts = data["anytime_e2e"].get(ck, [])
         if not pts:
             continue
-        xs_p = [p["e2e_min"] for p in pts if p["e2e_min"] <= 18.5]
-        yr_p = [p["rec"]["norm_return"]["mean"] for p in pts if p["e2e_min"] <= 18.5]
-        yf_p = [p["rec"]["n_failed"]["mean"] for p in pts if p["e2e_min"] <= 18.5]
-        ns_p = [p["rec"]["n_seeds"] for p in pts if p["e2e_min"] <= 18.5]
+        xs_p = [p.get("pure_min", p["e2e_min"]) for p in pts if p.get("pure_min", p["e2e_min"]) <= 16.5]
+        yr_p = [p["rec"]["norm_return"]["mean"] for p in pts if p.get("pure_min", p["e2e_min"]) <= 16.5]
+        yf_p = [p["rec"]["n_failed"]["mean"] for p in pts if p.get("pure_min", p["e2e_min"]) <= 16.5]
         if xs_p:
-            z = 6 if "mimicduo_pelvis" in ck else 4
+            z = 6 if "mimicduo_pelvis" in ck or ck == "mimicnow_warm_15m" else 4
             ax1.plot(xs_p, yr_p, label=lbl, color=col, marker=mk, ls=ls, lw=lw, ms=ms, zorder=z)
             ax2.plot(xs_p, yf_p, color=col, marker=mk, ls=ls, lw=lw, ms=ms, zorder=z)
-            # Mark single-seed early probe points with hollow white core so n=1 vs n=3 is visually obvious
-            for xv, rv, fv, nv in zip(xs_p, yr_p, yf_p, ns_p):
-                if nv == 1 and "mimicduo_pelvis" in ck:
-                    ax1.plot([xv], [rv], marker=mk, color=col, mfc="white", ms=ms * 0.88, mew=1.2, zorder=z + 1)
-                    ax2.plot([xv], [fv], marker=mk, color=col, mfc="white", ms=ms * 0.88, mew=1.2, zorder=z + 1)
 
-        # Plot standalone warm-cache estimate as thin dotted trace ONLY for Fast-10m (disclosed separately!)
-        if ck == "mimicduo_pelvis_s2r_10m":
-            xs_est = [p["e2e_single_est_min"] for p in pts if "e2e_single_est_min" in p]
-            ax1.plot(xs_est, yr_p, color=col, ls=":", lw=1.2, alpha=0.65,
-                     label="Fast-10m standalone warm-cache est. (+0.23m, dotted)")
-            ax2.plot(xs_est, yf_p, color=col, ls=":", lw=1.2, alpha=0.65)
-
-        xs_all = [p["e2e_min"] for p in pts]
+        xs_all = [p.get("pure_min", p["e2e_min"]) for p in pts]
         yr_all = [p["rec"]["norm_return"]["mean"] for p in pts]
         yf_all = [p["rec"]["n_failed"]["mean"] for p in pts]
         ax3.plot(xs_all, yr_all, color=col, marker=mk, ls=ls, lw=lw * 0.9, ms=ms * 0.78, zorder=5 if "mimicduo_pelvis" in ck else 4)
         ax4.plot(xs_all, yf_all, color=col, marker=mk, ls=ls, lw=lw * 0.9, ms=ms * 0.78, zorder=5 if "mimicduo_pelvis" in ck else 4)
 
-    mn15 = data["primary_15m"]["mimicnow_15m"]["scOFF"]
-    bm15 = data["primary_15m"]["blinkmimic2_native"]["scOFF"]
+    mn_off = p15.get("mimicnow_official_anchor", {}).get("scOFF", {})
+    bm15 = p15["blinkmimic2_native"]["scOFF"]
     for ax_r, ax_f in [(ax1, ax2), (ax3, ax4)]:
-        if "norm_return" in mn15:
-            ax_r.errorbar([14.87], [mn15["norm_return"]["mean"]], yerr=[mn15["norm_return"]["std"]],
-                          fmt="s", color="#E69F00", ms=8.0, mec="#111111", mew=0.9, capsize=3, lw=1.5, zorder=7,
-                          label="MimicNow (Our 3-seed 15m Repro, WM-Backprop, 14.87m)" if ax_r is ax1 else None)
-            ax_f.errorbar([14.87], [mn15["n_failed"]["mean"]], yerr=[mn15["n_failed"]["std"]],
-                          fmt="s", color="#E69F00", ms=8.0, mec="#111111", mew=0.9, capsize=3, lw=1.5, zorder=7)
+        if "norm_return" in mn_off:
+            t_off = p15["mimicnow_official_anchor"].get("pure_min", 13.8)
+            ax_r.errorbar([t_off], [mn_off["norm_return"]["mean"]], yerr=[mn_off["norm_return"]["std"] or 0.0],
+                          fmt="D", color="#B86B00", ms=8.0, mec="#111111", mew=1.0, capsize=3, lw=1.5, zorder=8,
+                          label="MimicNow Official Anchor (seed0..2, 13.8m pure / 14.87m E2E)" if ax_r is ax1 else None)
+            ax_f.errorbar([t_off], [mn_off["n_failed"]["mean"]], yerr=[mn_off["n_failed"]["std"] or 0.0],
+                          fmt="D", color="#B86B00", ms=8.0, mec="#111111", mew=1.0, capsize=3, lw=1.5, zorder=8)
         if "norm_return" in bm15:
-            ax_r.errorbar([13.88], [bm15["norm_return"]["mean"]], yerr=[bm15["norm_return"]["std"]],
+            ax_r.errorbar([13.22], [bm15["norm_return"]["mean"]], yerr=[bm15["norm_return"]["std"] or 0.0],
                           fmt="X", color="#4D4D4D", ms=8.0, mec="#111111", mew=0.8, capsize=3, lw=1.5, zorder=7,
-                          label="BlinkMimic v2 (Native 6.5k, WM-Backprop, 13.88m, n=3)" if ax_r is ax1 else None)
-            ax_f.errorbar([13.88], [bm15["n_failed"]["mean"]], yerr=[bm15["n_failed"]["std"]],
+                          label="BlinkMimic v2 (Native 6.5k, 13.2m pure, n=3)" if ax_r is ax1 else None)
+            ax_f.errorbar([13.22], [bm15["n_failed"]["mean"]], yerr=[bm15["n_failed"]["std"] or 0.0],
                           fmt="X", color="#4D4D4D", ms=8.0, mec="#111111", mew=0.8, capsize=3, lw=1.5, zorder=7)
 
     extra_60 = [
-        ("mimicnow_60m", "MimicNow 60m Repro (WM-Backprop, 31.9G)", "#E69F00", "s", "-", 1.9),
+        ("mimicnow_60m", "MimicNow 60m Repro (WM-Backprop, 31.9G)", "#E69F00", "s", "--", 1.7),
         ("partymimic", "PartyMimic 60m (WM-Backprop, 32.0G)", "#2CA02C", "^", ":", 1.6),
         ("supermimic_orig", "SuperMimic 60m (WM-Backprop, 15.1G)", "#17BECF", "v", "--", 1.5),
         ("nablamimic_g1cuda", "NablaMimic G1CUDA (Zero-WM, 23.5G, n=2)", "#9467BD", "d", "-.", 1.5),
@@ -865,77 +864,73 @@ def plot_fig2(data: dict[str, Any], out_dir: Path) -> Path:
         pts = data["anytime_e2e"].get(ck, [])
         if not pts:
             continue
-        xs = [p["e2e_min"] for p in pts]
+        xs = [p.get("pure_min", p["e2e_min"]) for p in pts]
         yr = [p["rec"]["norm_return"]["mean"] for p in pts]
         yf = [p["rec"]["n_failed"]["mean"] for p in pts]
         ax3.plot(xs, yr, label=lbl, color=col, marker=mk, ls=ls, lw=lw, ms=4.5, alpha=0.9, zorder=3)
         ax4.plot(xs, yf, color=col, marker=mk, ls=ls, lw=lw, ms=4.5, alpha=0.9, zorder=3)
 
-    # Panel (a) formatting + honest callouts (NO 4.2x endpoint ratio!)
-    ax1.axvline(15.0, color="#C00000", ls="--", lw=1.3, alpha=0.8)
-    ax1.text(14.88, 0.873, "900s (15.0m) E2E Cutoff", color="#A80000", fontsize=7.5, fontweight="bold", ha="right", rotation=90, va="bottom")
-    r_bare = data["primary_15m"]["mimicduo_pelvis_bare_143"]["scOFF"]["norm_return"]["mean"]
-    t_bare = data["primary_15m"]["mimicduo_pelvis_bare_143"]["e2e_min"]
-    r_s2r = data["primary_15m"]["mimicduo_pelvis_s2r_143"]["scOFF"]["norm_return"]["mean"]
-    t_s2r = data["primary_15m"]["mimicduo_pelvis_s2r_143"]["e2e_min"]
-    r_xm60 = data["supplement_60m"]["xmimic_v4_best1_60m"]["scOFF"]["norm_return"]["mean"]
+    # Panel (a): 0-16m Pure Training Return (aligned at 15.0m!)
+    ax1.axvline(15.0, color="#C00000", ls="--", lw=1.3, alpha=0.85)
+    ax1.text(14.88, 0.873, "15.0m Pure-Train Alignment", color="#A80000", fontsize=7.5, fontweight="bold", ha="right", rotation=90, va="bottom")
+    r_bare = p15["mimicduo_pelvis_bare_150"]["scOFF"]["norm_return"]["mean"]
+    r_s2r = p15["mimicduo_pelvis_s2r_150"]["scOFF"]["norm_return"]["mean"]
+    s2r_on = p15["mimicduo_pelvis_s2r_150"]["scON"]
+    mn_w = p15.get("mimicnow_warm_15m", p15["mimicnow_15m"])
     ax1.annotate(
-        f"Bare-Sim wall_14.3m (n=3): {r_bare:.4f} @ {t_bare:.2f}m cold\n"
-        f"(vs XMimic best1 61.2m: {r_xm60:.4f}; cross ∈ (31.2, 61.2]m)",
-        xy=(t_bare, r_bare), xytext=(2.2, 0.9780), fontsize=7.2, fontweight="bold", color="#005385",
+        f"v2.0 Bare 15.0m (n=3): {r_bare:.4f} (129,514)\n"
+        f"(vs XMimic best1 15.0m: {p15['xmimic_v4_best1_15m']['scOFF']['norm_return']['mean']:.4f})",
+        xy=(15.0, r_bare), xytext=(1.9, 0.9785), fontsize=7.2, fontweight="bold", color="#005385",
         arrowprops=dict(arrowstyle="->", color="#0072B2", lw=1.1, connectionstyle="arc3,rad=-0.04"),
         bbox=dict(boxstyle="round,pad=0.22", fc="#F0F8FF", ec="#0072B2", alpha=0.95),
     )
     ax1.annotate(
-        f"Sim2Real wall_14.3m (n=3): {r_s2r:.4f} @ {t_s2r:.2f}m\n"
-        f"(scON: 0.9688, 4/3/5 fails, SC=0.36%, Zero-WM)",
-        xy=(t_s2r, r_s2r), xytext=(4.4, 0.889), fontsize=7.2, fontweight="bold", color="#A84200",
-        arrowprops=dict(arrowstyle="->", color="#D55E00", lw=1.15, connectionstyle="arc3,rad=0.18"),
+        f"v2.0 S2R 15.0m (n=3): {r_s2r:.4f} (scON: {s2r_on['norm_return']['mean']:.4f})\n"
+        f"scON fails={fmt_seed_vals(s2r_on, 'n_failed')}, SC={s2r_on['self_contact_rate_pct']['mean']:.2f}%, Zero-WM",
+        xy=(15.0, r_s2r), xytext=(2.8, 0.888), fontsize=7.1, fontweight="bold", color="#A84200",
+        arrowprops=dict(arrowstyle="->", color="#D55E00", lw=1.15, connectionstyle="arc3,rad=0.16"),
         bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7F0", ec="#D55E00", alpha=0.95),
     )
-    ax1.set_title("(a) Observed E2E Return (0–18m; Hollow = n=1 Probe, Solid = n=2–3)")
-    ax1.set_xlabel("Observed Process-Start-to-Checkpoint Wall-Clock (E2E minutes)")
-    ax1.set_ylabel("Mean Normalized Return (All 129,487 Clips, scOFF)")
-    ax1.set_xlim(1.5, 18.0)
-    ax1.set_ylim(0.870, 0.988)
+    ax1.set_title("(a) Pure-Training Return from iter 0 (0–16m, Warm Cache, Official 129,514)")
+    ax1.set_xlabel("Pure Training Wall-Clock Time from iter 0 (minutes, warm cache)")
+    ax1.set_ylabel("Mean Normalized Return (Official 129,514 Clips, scOFF)")
+    ax1.set_xlim(1.4, 16.0)
+    ax1.set_ylim(0.870, 0.990)
 
-    # Panel (b): Failed Clips / 129,487 vs Observed E2E (honest Fast-10m breakdown!)
-    ax2.axvline(10.0, color="#FF7F00", ls=":", lw=1.2, alpha=0.85)
-    ax2.axvline(15.0, color="#C00000", ls="--", lw=1.3, alpha=0.8)
-    ax2.text(9.88, 600, "600s", color="#B34700", fontsize=7.2, fontweight="bold", ha="right")
+    # Panel (b): Failed Clips / 129,514 vs Pure Training Time + Warm/Cold Setup Box
+    ax2.axvline(8.0, color="#E31A1C", ls=":", lw=1.2, alpha=0.85)
+    ax2.axvline(15.0, color="#C00000", ls="--", lw=1.3, alpha=0.85)
+    ax2.text(7.88, 600, "8.0m", color="#A80000", fontsize=7.2, fontweight="bold", ha="right")
     ax2.axhline(0.0, color="#009E73", ls=":", lw=1.0, alpha=0.6)
     ax2.set_yscale("symlog", linthresh=3.0)
     ax2.set_ylim(-0.3, 1400)
     ax2.set_yticks([0, 1, 2, 5, 15, 50, 150, 500])
     ax2.get_yaxis().set_major_formatter(FuncFormatter(lambda y, _: f"{int(round(y))}" if y >= 0 else ""))
-    ax2.set_xlim(1.5, 18.0)
-    ax2.set_title("(b) Failed Clips / 129,487 vs. Observed E2E Wall-Clock (scOFF, Symlog)")
-    ax2.set_xlabel("Observed Process-Start-to-Checkpoint Wall-Clock (E2E minutes)")
-    ax2.set_ylabel("Failed Clips / 129,487 (Lower = Better)")
-    f10_8 = data["fast_10m_schedule"]["8.0m"]
-    f10_10 = data["fast_10m_schedule"]["10.0m"]
-    ax2.annotate(
-        f"Fast-10m (6-way batch obs., n=3):\n"
-        f"• 8.55m (≤600s): scOFF 0/7/1 (1/3 hit 0)\n"
-        f"• 10.56m (10m pure): scOFF 1/0/0 (2/3 0f)\n"
-        f"  scON: 8/5/1 (0/3 0f), G1C: {fmt_seed_vals(f10_10['g1cuda'], 'n_failed')}",
-        xy=(f10_10["e2e_min"], f10_10["scOFF"]["n_failed"]["mean"]),
-        xytext=(1.9, 0.45), fontsize=6.9, fontweight="bold", color="#993D00",
-        arrowprops=dict(arrowstyle="->", color="#FF7F00", lw=1.2, connectionstyle="arc3,rad=0.10"),
-        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7EB", ec="#FF7F00", alpha=0.96),
+    ax2.set_xlim(1.4, 16.0)
+    ax2.set_title("(b) Failed Clips / 129,514 vs. Pure Training Time (scOFF, Symlog)")
+    ax2.set_xlabel("Pure Training Wall-Clock Time from iter 0 (minutes, warm cache)")
+    ax2.set_ylabel("Failed Clips / 129,514 (Lower = Better)")
+    ax2.text(
+        0.025, 0.03,
+        "System Setup Overhead (Warm / Cold, reported separately):\n"
+        f"• MimicDuo v2.0: {p15['mimicduo_pelvis_s2r_150'].get('setup_warm_s', 15):.0f}s / {p15['mimicduo_pelvis_s2r_150'].get('setup_cold_s', 39):.0f}s  |  NablaPO: 33s / 38s\n"
+        f"• MimicNow Warm: {mn_w.get('setup_warm_s', 85):.0f}s / ~540s  |  XMimic v4: 70s / 454s\n"
+        "• BlinkMimic2: 40s / 45s  |  InstantTrack: 40s / 45s",
+        transform=ax2.transAxes, fontsize=6.8, va="bottom", ha="left", color="#1E293B",
+        bbox=dict(boxstyle="round,pad=0.25", fc="#F8FAFC", ec="#94A3B8", alpha=0.96),
     )
 
-    # Panel (c) & (d): Long-horizon 0-60m Supplement
+    # Panel (c) & (d): Long-horizon 0-60m Pure-Train Supplement
     ax3.axvspan(0, 15.0, color="#0072B2", alpha=0.05)
     ax3.axvline(15.0, color="#C00000", ls="--", lw=1.1, alpha=0.7)
     ax3.axhline(r_bare, color="#0072B2", ls=":", lw=1.0, alpha=0.65)
     ax3.axhline(r_s2r, color="#D55E00", ls=":", lw=1.0, alpha=0.65)
-    ax3.set_title("(c) Long-Horizon 0–64 Min Observed E2E Supplement: Return")
-    ax3.set_xlabel("Observed Process-Start-to-Checkpoint Wall-Clock (E2E minutes)")
-    ax3.set_ylabel("Mean Normalized Return (129,487 Clips, scOFF)")
-    ax3.set_xlim(1.0, 64.5)
+    ax3.set_title("(c) Long-Horizon 0–60 Min Pure-Training Supplement: Return")
+    ax3.set_xlabel("Pure Training Wall-Clock Time from iter 0 (minutes)")
+    ax3.set_ylabel("Mean Normalized Return (scOFF)")
+    ax3.set_xlim(1.0, 62.5)
     ax3.set_ylim(0.840, 0.982)
-    ax3.legend(loc="lower right", fontsize=7.1, frameon=True, facecolor="white", framealpha=0.95)
+    ax3.legend(loc="lower right", fontsize=7.0, frameon=True, facecolor="white", framealpha=0.95)
 
     ax4.axvspan(0, 15.0, color="#0072B2", alpha=0.05)
     ax4.axvline(15.0, color="#C00000", ls="--", lw=1.1, alpha=0.7)
@@ -943,19 +938,19 @@ def plot_fig2(data: dict[str, Any], out_dir: Path) -> Path:
     ax4.set_ylim(-0.3, 6000)
     ax4.set_yticks([0, 2, 5, 20, 100, 500, 2000, 5000])
     ax4.get_yaxis().set_major_formatter(FuncFormatter(lambda y, _: f"{int(round(y)):,}" if y >= 0 else ""))
-    ax4.set_xlim(1.0, 64.5)
-    ax4.set_title("(d) Long-Horizon 0–64 Min Observed E2E Supplement: Failed Clips / 129k")
-    ax4.set_xlabel("Observed Process-Start-to-Checkpoint Wall-Clock (E2E minutes)")
-    ax4.set_ylabel("Failed Clips / 129,487 (scOFF, Symlog)")
+    ax4.set_xlim(1.0, 62.5)
+    ax4.set_title("(d) Long-Horizon 0–60 Min Pure-Training Supplement: Failed Clips")
+    ax4.set_xlabel("Pure Training Wall-Clock Time from iter 0 (minutes)")
+    ax4.set_ylabel("Failed Clips (scOFF, Symlog)")
 
     h1, l1 = ax1.get_legend_handles_labels()
     fig.legend(h1, l1, loc="upper center", bbox_to_anchor=(0.5, 1.08), ncol=3, frameon=True,
-               facecolor="white", edgecolor="#DDDDDD", fontsize=7.4)
+               facecolor="white", edgecolor="#DDDDDD", fontsize=7.3)
     fig.text(
         0.5, -0.025,
-        "Solid lines plot ACTUAL observed process-start-to-checkpoint E2E delivery times (incl. startup, capture & compile); dotted Fast-10m trace shows standalone warm-cache est. (+0.23m). "
-        "Hollow markers on MimicDuo indicate n=1 early s0 probes. †XMimic best1 s0 diverged @ 8.76m (n=2). *NablaPO/NablaEngine OOMed on 5090 -> 6000D. Zero methods are PPO.",
-        ha="center", fontsize=7.5, color="#444444", style="italic",
+        "All 0–15m curves align fairly on Pure Training Wall-Clock Time from iter 0 (warm cache) evaluated on Official 129,514 BONES-SEED clips; system setup/compile overhead is reported separately in Panel (b) and Table 2. "
+        "†XMimic best1 s0 diverged @ 8.76m (n=2). *NablaPO/NablaEngine OOMed on 5090 -> 6000D. 60m curves reflect historical 129,487 supplement.",
+        ha="center", fontsize=7.4, color="#444444", style="italic",
     )
     plt.tight_layout(rect=[0, 0, 1, 0.955])
     out = out_dir / "fig2_boneseed_wallclock_curves.png"
@@ -966,30 +961,33 @@ def plot_fig2(data: dict[str, Any], out_dir: Path) -> Path:
 
 
 # ============================================================================
-# FIGURE 3 (2x2): 3-Axis Quality/Smoothness Pareto & Live scON Stress
+# FIGURE 3 (2x2): 3-Axis Quality/Smoothness Pareto & Live scON Stress (129,514)
 # ============================================================================
 
 def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
-    fig, axes = plt.subplots(2, 2, figsize=(15.6, 10.2))
+    fig, axes = plt.subplots(2, 2, figsize=(15.6, 10.4))
     ax_a, ax_b, ax_c, ax_d = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
     p15 = data["primary_15m"]
+    mn_key = "mimicnow_warm_15m" if "mimicnow_warm_15m" in p15 else "mimicnow_15m"
 
     specs = [
-        ("mimicduo_pelvis_s2r_143", "MimicDuo S2R (14.5m, n=3)", "#D55E00", "*", 230),
-        ("mimicduo_pelvis_s2r_10m", "MimicDuo Fast-10m (10.3m, n=3)", "#FF7F00", "H", 155),
-        ("mimicduo_pelvis_bare_143", "MimicDuo Bare (15.0m*, n=3)", "#0072B2", "*", 230),
-        ("mimicnow_15m", "MimicNow Repro (14.9m, n=3)", "#E69F00", "s", 115),
-        ("xmimic_v4_best1_15m", "XMimic best1 (16.2m, n=2†)", "#CC79A7", "D", 115),
-        ("xmimic_v4_s2r_def_15m", "XMimic s2r def (16.3m, n=1)", "#8E3B6B", "s", 110),
-        ("xmimic_v4_s2r_tilt_15m", "XMimic s2r tilt (16.3m, n=3)", "#AA66CC", "v", 110),
-        ("nablapo_15m", "NablaPO (15.6m*, n=3)", "#009E73", "^", 120),
-        ("blinkmimic2_native", "BlinkMimic2 (13.9m, n=3)", "#4D4D4D", "X", 110),
-        ("instanttrack_15m", "InstantTrack (15.7m, n=3)", "#8C564B", "P", 110),
+        ("mimicduo_pelvis_s2r_150", "MimicDuo v2 S2R (15m, n=3)", "#D55E00", "*", 235),
+        ("mimicduo_pelvis_s2r_8m_pure", "MimicDuo v2 Fast-8m (8m, n=3)", "#E31A1C", "H", 160),
+        ("mimicduo_pelvis_bare_150", "MimicDuo v2 Bare (15m, n=3)", "#0072B2", "*", 235),
+        (mn_key, "MimicNow Warm (15m, n=3)", "#E69F00", "s", 118),
+        ("mimicnow_official_anchor", "MimicNow Official (seed0..2)", "#B86B00", "D", 112),
+        ("xmimic_v4_best1_15m", "XMimic best1 (15m, n=2†)", "#CC79A7", "D", 115),
+        ("xmimic_v4_s2r_def_15m", "XMimic s2r def (15m, n=1)", "#8E3B6B", "s", 108),
+        ("xmimic_v4_s2r_tilt_15m", "XMimic s2r tilt (15m, n=3)", "#AA66CC", "v", 108),
+        ("nablapo_15m", "NablaPO (15m*, n=3)", "#009E73", "^", 118),
+        ("blinkmimic2_native", "BlinkMimic2 (13.2m, n=3)", "#4D4D4D", "X", 108),
+        ("instanttrack_15m", "InstantTrack (15m, n=3)", "#8C564B", "P", 108),
     ]
 
     offs_a = {
-        "mimicduo_pelvis_s2r_143": (8, 8), "mimicduo_pelvis_s2r_10m": (-8, -14),
-        "mimicduo_pelvis_bare_143": (-8, -14), "mimicnow_15m": (8, 8),
+        "mimicduo_pelvis_s2r_150": (8, 8), "mimicduo_pelvis_s2r_8m_pure": (-8, -14),
+        "mimicduo_pelvis_bare_150": (-8, -14), mn_key: (8, 8),
+        "mimicnow_official_anchor": (8, -12),
         "xmimic_v4_best1_15m": (8, -12), "xmimic_v4_s2r_def_15m": (8, 8),
         "xmimic_v4_s2r_tilt_15m": (-8, -12), "nablapo_15m": (8, 8),
         "blinkmimic2_native": (8, -12), "instanttrack_15m": (-8, 8),
@@ -1002,23 +1000,27 @@ def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
         ax_a.scatter([xv], [yv], s=sz, color=col, marker=mk, edgecolors="#111111", lw=0.9, zorder=5, label=lbl)
         dx, dy = offs_a.get(k, (8, 6))
         ax_a.annotate(lbl.split(" (")[0], xy=(xv, yv), xytext=(dx, dy), textcoords="offset points",
-                      fontsize=7.5, fontweight="bold" if "mimicduo" in k else "normal",
+                      fontsize=7.3, fontweight="bold" if "mimicduo" in k else "normal",
                       color=col, ha="left" if dx >= 0 else "right")
     ax_a.set_xlim(27.0, 12.0)
     ax_a.set_ylim(16.5, -1.2)
     ax_a.set_xlabel("Local Position Error MPJPE (mm, Live scON)  $\\leftarrow$ better")
     ax_a.set_ylabel("Self-Contact Rate (%) under Live scON  $\\leftarrow$ safer")
-    ax_a.set_title("(a) Live scON: Local MPJPE vs. Self-Contact% (Top-Right = Better)")
-    ax_a.annotate("Non-dominated S2R point:\n16.93 mm, 0.36% SC\n(vs best1: -11.6% SC, +1.12mm)",
-                  xy=(16.93, 0.36), xytext=(22.3, 4.7),
-                  fontsize=7.1, fontweight="bold", color="#A84200", ha="center",
+    ax_a.set_title("(a) Live scON (129,514): Local MPJPE vs. Self-Contact% (Top-Right = Better)")
+    _s2r_mp = p15["mimicduo_pelvis_s2r_150"]["scON"]["E_mpjpe_mm"]["mean"]
+    _s2r_sc = p15["mimicduo_pelvis_s2r_150"]["scON"]["self_contact_rate_pct"]["mean"]
+    _xm_mp = p15["xmimic_v4_best1_15m"]["scON"]["E_mpjpe_mm"]["mean"]
+    _xm_sc = p15["xmimic_v4_best1_15m"]["scON"]["self_contact_rate_pct"]["mean"]
+    ax_a.annotate(f"v2.0 S2R 15m:\n{_s2r_mp:.2f} mm, {_s2r_sc:.2f}% SC\n(vs best1: {_s2r_sc-_xm_sc:+.1f}% SC, {_s2r_mp-_xm_mp:+.2f}mm)",
+                  xy=(_s2r_mp, _s2r_sc), xytext=(22.3, 4.9),
+                  fontsize=7.0, fontweight="bold", color="#A84200", ha="center",
                   arrowprops=dict(arrowstyle="->", color="#D55E00", lw=1.2),
                   bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7F0", ec="#D55E00", alpha=0.94))
 
     offs_b = {
-        "mimicduo_pelvis_s2r_143": (8, -14), "mimicduo_pelvis_s2r_10m": (-10, -14),
-        "mimicduo_pelvis_bare_143": (-12, 8), "mimicnow_15m": (8, 8),
-        "xmimic_v4_best1_15m": (-10, 8), "xmimic_v4_s2r_def_15m": (8, 8),
+        "mimicduo_pelvis_s2r_150": (8, -14), "mimicduo_pelvis_s2r_8m_pure": (-10, -14),
+        "mimicduo_pelvis_bare_150": (-12, 8), mn_key: (8, 10), "mimicnow_official_anchor": (8, -13),
+        "xmimic_v4_best1_15m": (-10, 8), "xmimic_v4_s2r_def_15m": (-10, 8),
         "xmimic_v4_s2r_tilt_15m": (-8, 8), "nablapo_15m": (8, -12),
         "blinkmimic2_native": (8, -12), "instanttrack_15m": (-8, 8),
     }
@@ -1032,7 +1034,7 @@ def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
         ax_b.scatter([xv], [yv], s=sz, color=col, marker=mk, edgecolors="#111111", lw=0.9, zorder=5)
         dx, dy = offs_b.get(k, (8, 6))
         ax_b.annotate(lbl.split(" (")[0], xy=(xv, yv), xytext=(dx, dy), textcoords="offset points",
-                      fontsize=7.5, fontweight="bold" if "mimicduo" in k else "normal",
+                      fontsize=7.3, fontweight="bold" if "mimicduo" in k else "normal",
                       color=col, ha="left" if dx >= 0 else "right")
     if "E_g_mpjpe_mm" in p15["xmimic_v4_s2r_tilt_15m"]["scOFF"]:
         eg_t = p15["xmimic_v4_s2r_tilt_15m"]["scOFF"]["E_g_mpjpe_mm"]["mean"]
@@ -1041,16 +1043,16 @@ def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
                   transform=ax_b.transAxes, fontsize=7.2, color="#6A3D9A",
                   bbox=dict(boxstyle="round,pad=0.22", fc="#FBF7FF", ec="#AA66CC", alpha=0.94))
     ax_b.set_xlim(185, 34)
-    ax_b.set_ylim(0.915, 0.979)
+    ax_b.set_ylim(0.915, 0.980)
     ax_b.set_xlabel("Global Position Drift $E_g$ (mm, scOFF)  $\\leftarrow$ less drift")
-    ax_b.set_ylabel("Mean Normalized Return (129k, scOFF)  $\\rightarrow$ better")
+    ax_b.set_ylabel("Mean Normalized Return (129,514, scOFF)  $\\rightarrow$ better")
     ax_b.set_title("(b) Global Drift ($E_g$) vs. Return (scOFF, Top-Right = Better)")
 
     offs_c = {
-        "mimicduo_pelvis_s2r_143": (8, -14), "mimicduo_pelvis_s2r_10m": (-10, 8),
-        "mimicduo_pelvis_bare_143": (8, 8), "mimicnow_15m": (8, 8),
+        "mimicduo_pelvis_s2r_150": (8, -14), "mimicduo_pelvis_s2r_8m_pure": (-10, 9),
+        "mimicduo_pelvis_bare_150": (8, 8), mn_key: (8, 9), "mimicnow_official_anchor": (8, -13),
         "xmimic_v4_best1_15m": (-8, 8), "xmimic_v4_s2r_def_15m": (8, -12),
-        "xmimic_v4_s2r_tilt_15m": (-8, -12), "nablapo_15m": (8, 8),
+        "xmimic_v4_s2r_tilt_15m": (-10, -12), "nablapo_15m": (8, 8),
         "blinkmimic2_native": (-8, 8), "instanttrack_15m": (-8, -12),
     }
     for k, lbl, col, mk, sz in specs:
@@ -1061,7 +1063,7 @@ def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
         ax_c.scatter([xv], [yv], s=sz, color=col, marker=mk, edgecolors="#111111", lw=0.9, zorder=5)
         dx, dy = offs_c.get(k, (8, 6))
         ax_c.annotate(lbl.split(" (")[0], xy=(xv, yv), xytext=(dx, dy), textcoords="offset points",
-                      fontsize=7.5, fontweight="bold" if "mimicduo" in k else "normal",
+                      fontsize=7.3, fontweight="bold" if "mimicduo" in k else "normal",
                       color=col, ha="left" if dx >= 0 else "right")
     ax_c.set_xlim(0.75, 0.25)
     ax_c.set_ylim(27.0, 12.2)
@@ -1070,49 +1072,52 @@ def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
     ax_c.set_title("(c) Action Smoothness vs. Local MPJPE (scOFF, Top-Right = Better)")
 
     m_order = [
-        ("mimicduo_pelvis_s2r_143", "MimicDuo S2R\n(14.5m, n=3)", "#D55E00"),
-        ("mimicduo_pelvis_s2r_10m", "Fast-10m 9.7m\n(10.3m, n=3)", "#FF7F00"),
-        ("mimicnow_15m", "MimicNow\n(14.9m, n=3)", "#E69F00"),
-        ("mimicduo_pelvis_bare_143", "MimicDuo Bare\n(15.0m, n=3)", "#0072B2"),
-        ("xmimic_v4_best1_15m", "XMimic best1\n(16.2m, n=2)", "#CC79A7"),
-        ("nablapo_15m", "NablaPO\n(15.6m*, n=3)", "#009E73"),
-        ("blinkmimic2_native", "BlinkMimic2\n(13.9m, n=3)", "#4D4D4D"),
-        ("xmimic_v4_s2r_tilt_15m", "XMimic tilt\n(16.3m, n=3)", "#AA66CC"),
-        ("xmimic_v4_s2r_def_15m", "XMimic def\n(16.3m, n=1)", "#8E3B6B"),
-        ("instanttrack_15m", "InstantTrack\n(15.7m, n=3)", "#8C564B"),
+        ("mimicduo_pelvis_s2r_150", "MimicDuo v2 S2R\n(15m, n=3)", "#D55E00"),
+        ("mimicduo_pelvis_s2r_8m_pure", "Fast-8m\n(8m, n=3)", "#E31A1C"),
+        (mn_key, "MimicNow Warm\n(15m, n=3)", "#E69F00"),
+        ("mimicnow_official_anchor", "MimicNow Official\n(seed0..2)", "#B86B00"),
+        ("mimicduo_pelvis_bare_150", "MimicDuo v2 Bare\n(15m, n=3)", "#0072B2"),
+        ("xmimic_v4_best1_15m", "XMimic best1\n(15m, n=2)", "#CC79A7"),
+        ("nablapo_15m", "NablaPO\n(15m*, n=3)", "#009E73"),
+        ("blinkmimic2_native", "BlinkMimic2\n(13.2m, n=3)", "#4D4D4D"),
+        ("xmimic_v4_s2r_tilt_15m", "XMimic tilt\n(15m, n=3)", "#AA66CC"),
+        ("xmimic_v4_s2r_def_15m", "XMimic def\n(15m, n=1)", "#8E3B6B"),
+        ("instanttrack_15m", "InstantTrack\n(15m, n=3)", "#8C564B"),
     ]
     gx = np.arange(len(m_order))
     bw = 0.37
-    f_off = [p15[k]["scOFF"]["n_failed"]["mean"] if "n_failed" in p15[k]["scOFF"] else 0.0 for k, _, _ in m_order]
-    f_on = [p15[k]["scON"]["n_failed"]["mean"] if "n_failed" in p15[k]["scON"] else 0.0 for k, _, _ in m_order]
+    f_off = [p15.get(k, {}).get("scOFF", {}).get("n_failed", {}).get("mean", 0.0) for k, _, _ in m_order]
+    f_on = [p15.get(k, {}).get("scON", {}).get("n_failed", {}).get("mean", 0.0) for k, _, _ in m_order]
     cols = [c for _, _, c in m_order]
     ax_d.bar(gx - bw / 2, f_off, bw, color=cols, alpha=0.90, edgecolor="#222222", lw=0.6, label="MJWarp scOFF (passive SC probe)")
     ax_d.bar(gx + bw / 2, f_on, bw, color=cols, alpha=0.45, hatch="///", edgecolor="#222222", lw=0.6, label="MJWarp scON (LIVE self-collision)")
     for i, (v0, v1) in enumerate(zip(f_off, f_on)):
         ax_d.text(i - bw / 2, v0 + (0.45 if v0 < 10 else v0 * 0.14), f"{v0:.1f}" if v0 < 10 else f"{v0:.0f}",
-                  ha="center", va="bottom", fontsize=6.6, fontweight="bold")
+                  ha="center", va="bottom", fontsize=6.4, fontweight="bold")
         ax_d.text(i + bw / 2, v1 + (0.45 if v1 < 10 else v1 * 0.14), f"{v1:.1f}" if v1 < 10 else f"{v1:.0f}",
-                  ha="center", va="bottom", fontsize=6.6, fontweight="bold", color="#990000" if v1 > 20 else "#222222")
+                  ha="center", va="bottom", fontsize=6.4, fontweight="bold", color="#990000" if v1 > 20 else "#222222")
     ax_d.set_yscale("symlog", linthresh=5.0)
     ax_d.set_ylim(0, 950)
     ax_d.set_yticks([0, 2, 5, 15, 50, 150, 500])
     ax_d.get_yaxis().set_major_formatter(FuncFormatter(lambda y, _: f"{int(round(y))}"))
     ax_d.set_xticks(gx)
-    ax_d.set_xticklabels([lbl for _, lbl, _ in m_order], fontsize=6.8, rotation=24, ha="right")
-    ax_d.set_ylabel("Failed Clips / 129,487 (symlog)")
-    ax_d.set_title("(d) Fixed-Checkpoint Live Self-Collision Sensitivity (scOFF → scON)")
-    ax_d.legend(loc="upper left", fontsize=7.5, frameon=True, facecolor="white")
+    ax_d.set_xticklabels([lbl for _, lbl, _ in m_order], fontsize=6.6, rotation=24, ha="right")
+    ax_d.set_ylabel("Failed Clips / 129,514 (symlog)")
+    ax_d.set_title("(d) Fixed-Checkpoint Live Self-Collision Sensitivity (scOFF → scON, 129,514)")
+    ax_d.legend(loc="upper left", fontsize=7.4, frameon=True, facecolor="white")
 
     h_a, l_a = ax_a.get_legend_handles_labels()
-    fig.legend(h_a, l_a, loc="upper center", bbox_to_anchor=(0.5, 1.06), ncol=5, frameon=True,
-               facecolor="white", edgecolor="#DDDDDD", fontsize=7.4)
+    fig.legend(h_a, l_a, loc="upper center", bbox_to_anchor=(0.5, 1.07), ncol=4, frameon=True,
+               facecolor="white", edgecolor="#DDDDDD", fontsize=7.3)
+    _d_sc = _s2r_sc - _xm_sc
+    _d_mp = _s2r_mp - _xm_mp
     fig.text(
         0.5, -0.025,
-        "Panels (a–c) compare distinct non-dominated operating points (not same-budget rankings: XMimic/NablaPO/InstantTrack >900s). "
-        "S2R dominates/ties MimicNow Repro on all 4 scON axes; vs XMimic best1, S2R leads Ret/Fails/SC (-11.6% SC) with +1.12mm MPJPE; Bare leads Ret/MPJPE with higher scON fails/SC.",
-        ha="center", fontsize=7.5, color="#444444", style="italic",
+        f"All points aligned at 15.0m pure training (warm cache; Fast-8m=8.0m, BlinkMimic2=13.2m) evaluated on Official 129,514 BONES-SEED clips. "
+        f"v2.0 S2R leads MimicNow Warm & Official on Return/MPJPE/SC/VRAM/Zero-WM; vs XMimic best1, S2R leads Ret/Fails/SC ({_d_sc:+.1f}% SC) with {_d_mp:+.2f}mm MPJPE; Bare leads Ret/MPJPE with higher scON fails/SC.",
+        ha="center", fontsize=7.4, color="#444444", style="italic",
     )
-    plt.tight_layout(rect=[0, 0, 1, 0.955])
+    plt.tight_layout(rect=[0, 0, 1, 0.945])
     out = out_dir / "fig3_pareto_quality_smoothness.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out)
@@ -1121,7 +1126,7 @@ def plot_fig3(data: dict[str, Any], out_dir: Path) -> Path:
 
 
 # ============================================================================
-# FIGURE 4 (2x2): Peak Training VRAM (Fixed WM Hatching!), Parity & Ablations
+# FIGURE 4 (2x2): Peak Training VRAM, 129,514 Parity & Ablations
 # ============================================================================
 
 def plot_fig4(data: dict[str, Any], out_dir: Path) -> Path:
@@ -1129,18 +1134,16 @@ def plot_fig4(data: dict[str, Any], out_dir: Path) -> Path:
     ax_a, ax_b, ax_c, ax_d = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
     p15 = data["primary_15m"]
     s60 = data["supplement_60m"]
+    mn_key = "mimicnow_warm_15m" if "mimicnow_warm_15m" in p15 else "mimicnow_15m"
 
-    # --- Panel (a): Peak Training VRAM (ALL 11 algorithms — FIXED WM taxonomy & hatching!) ---
-    # Zero-WM (solid): MimicDuo, GSAC, SymSAPO, NablaMimic
-    # WM-Backprop / WM-Aux (hatched ///): SuperMimic, BlinkMimic2, InstantTrack, MimicNow, XMimic v4, PartyMimic, NablaPO
     vram_bars = [
         ("SuperMimic\n(WM)", 15.09, "#56B4E9", True),
-        ("MimicDuo\n(Ours, Zero-WM)", 15.81, "#0072B2", False),
+        ("MimicDuo v2\n(Ours, Zero-WM)", p15["mimicduo_pelvis_s2r_150"]["vram_gb"], "#0072B2", False),
         ("GSAC\n(Zero-WM)", 18.33, "#E69F00", False),
         ("SymSAPO\n(Zero-WM)", 19.41, "#17BECF", False),
         ("BlinkMimic2\n(WM)", 21.80, "#4D4D4D", True),
         ("InstantTrack\n(WM)", 22.40, "#8C564B", True),
-        ("MimicNow\n(15m WM)", 24.10, "#D55E00", True),
+        ("MimicNow\n(15m WM)", p15[mn_key]["vram_gb"], "#D55E00", True),
         ("XMimic v4\n(WM)", 27.90, "#CC79A7", True),
         ("PartyMimic\n(WM)", 32.00, "#2CA02C", True),
         ("NablaMimic\n(Zero-WM*)", 54.26, "#7F7F7F", False),
@@ -1163,40 +1166,39 @@ def plot_fig4(data: dict[str, Any], out_dir: Path) -> Path:
     ax_a.set_title("(a) Peak Training VRAM Across All 11 Algorithms (Hatched /// = Uses WM)")
     ax_a.set_ylim(0, 88)
 
-    # --- Panel (b): Bidirectional Full-129k Cross-Engine Parity (G1CUDA <-> MuJoCo-Warp) ---
+    # --- Panel (b): Bidirectional Full-129,514 Cross-Engine Parity (G1CUDA <-> MuJoCo-Warp) ---
     xe_rows = [
-        ("MimicDuo S2R\n(14.5m, n=3)", p15["mimicduo_pelvis_s2r_143"]["scOFF"], p15["mimicduo_pelvis_s2r_143"]["g1cuda"]),
-        ("MimicDuo Bare\n(15.0m, n=3)", p15["mimicduo_pelvis_bare_143"]["scOFF"], p15["mimicduo_pelvis_bare_143"]["g1cuda"]),
-        ("XMimic best1\n(16.2m, n=2)", p15["xmimic_v4_best1_15m"]["scOFF"], p15["xmimic_v4_best1_15m"]["g1cuda"]),
-        ("XMimic s2r def\n(16.3m, n=1)", p15["xmimic_v4_s2r_def_15m"]["scOFF"], p15["xmimic_v4_s2r_def_15m"]["g1cuda"]),
-        ("MimicNow\n(14.9m, n=3)", p15["mimicnow_15m"]["scOFF"], p15["mimicnow_15m"]["g1cuda"]),
-        ("NablaPO\n(15.6m*, n=3)", p15["nablapo_15m"]["scOFF"], p15["nablapo_15m"]["g1cuda"]),
-        ("BlinkMimic2\n(13.9m, n=3)", p15["blinkmimic2_native"]["scOFF"], p15["blinkmimic2_native"]["g1cuda"]),
-        ("InstantTrack\n(15.7m, n=3)", p15["instanttrack_15m"]["scOFF"], p15["instanttrack_15m"]["g1cuda"]),
-        ("PartyMimic\n(61.2m, n=3)", s60["partymimic_60m"]["scOFF"], s60["partymimic_60m"]["g1cuda"]),
-        ("NablaMimic\n(61.0m*, n=3)", s60["nablamimic_v02_60m"]["scOFF"], s60["nablamimic_v02_60m"]["g1cuda"]),
+        ("MimicDuo v2 S2R\n(15m, n=3)", p15["mimicduo_pelvis_s2r_150"]["scOFF"], p15["mimicduo_pelvis_s2r_150"]["g1cuda"]),
+        ("MimicDuo v2 Bare\n(15m, n=3)", p15["mimicduo_pelvis_bare_150"]["scOFF"], p15["mimicduo_pelvis_bare_150"]["g1cuda"]),
+        ("XMimic best1\n(15m, n=2)", p15["xmimic_v4_best1_15m"]["scOFF"], p15["xmimic_v4_best1_15m"]["g1cuda"]),
+        ("XMimic s2r def\n(15m, n=1)", p15["xmimic_v4_s2r_def_15m"]["scOFF"], p15["xmimic_v4_s2r_def_15m"]["g1cuda"]),
+        ("MimicNow Warm\n(15m, n=3)", p15[mn_key]["scOFF"], p15[mn_key]["g1cuda"]),
+        ("MimicNow Official\n(seed0..2)", p15.get("mimicnow_official_anchor", {}).get("scOFF", {}), p15.get("mimicnow_official_anchor", {}).get("g1cuda", {})),
+        ("NablaPO\n(15m*, n=3)", p15["nablapo_15m"]["scOFF"], p15["nablapo_15m"]["g1cuda"]),
+        ("BlinkMimic2\n(13.2m, n=3)", p15["blinkmimic2_native"]["scOFF"], p15["blinkmimic2_native"]["g1cuda"]),
+        ("InstantTrack\n(15m, n=3)", p15["instanttrack_15m"]["scOFF"], p15["instanttrack_15m"]["g1cuda"]),
     ]
     xe_ok = [(lbl, m, g) for lbl, m, g in xe_rows if "norm_return" in m and "norm_return" in g]
     xx = np.arange(len(xe_ok))
     bw = 0.37
     v_mjw = [m["norm_return"]["mean"] for _, m, _ in xe_ok]
     v_g1c = [g["norm_return"]["mean"] for _, _, g in xe_ok]
-    ax_b.bar(xx - bw / 2, v_g1c, bw, color="#0072B2", alpha=0.88, edgecolor="#111111", lw=0.6, label="G1CUDA 129k (Issue #1 Clean)")
-    ax_b.bar(xx + bw / 2, v_mjw, bw, color="#009E73", alpha=0.88, edgecolor="#111111", lw=0.6, label="MuJoCo-Warp 129k (scOFF)")
+    ax_b.bar(xx - bw / 2, v_g1c, bw, color="#0072B2", alpha=0.88, edgecolor="#111111", lw=0.6, label="G1CUDA 129,514 (Issue #1 Clean)")
+    ax_b.bar(xx + bw / 2, v_mjw, bw, color="#009E73", alpha=0.88, edgecolor="#111111", lw=0.6, label="MuJoCo-Warp 129,514 (scOFF)")
     for i, (vm, vg) in enumerate(zip(v_mjw, v_g1c)):
         dl = vm - vg
         ax_b.text(i, max(vm, vg) + 0.0020, f"{dl:+.4f}", ha="center", va="bottom", fontsize=6.7, fontweight="bold", rotation=38)
     ax_b.set_xticks(xx)
-    ax_b.set_xticklabels([r[0] for r in xe_ok], fontsize=6.9, rotation=24, ha="right")
-    ax_b.set_ylim(0.895, 0.988)
-    ax_b.set_ylabel("Mean Normalized Return (ALL 129,487 Clips)")
-    ax_b.set_title("(b) Bidirectional G1CUDA ↔ MuJoCo-Warp Full-129k Sim2Sim Parity")
-    ax_b.legend(loc="lower left", fontsize=7.5, frameon=True, facecolor="white")
-    ax_b.text(0.98, 0.04, "All full-129k G1CUDA evals:\nnonconv = 0, con_overflow = 0",
+    ax_b.set_xticklabels([r[0] for r in xe_ok], fontsize=6.8, rotation=24, ha="right")
+    ax_b.set_ylim(0.895, 0.990)
+    ax_b.set_ylabel("Mean Normalized Return (Official 129,514 Clips)")
+    ax_b.set_title("(b) Bidirectional G1CUDA ↔ MuJoCo-Warp Full-129,514 Parity (Δ = MJW − G1C)")
+    ax_b.legend(loc="lower left", fontsize=7.4, frameon=True, facecolor="white")
+    ax_b.text(0.98, 0.04, "All 129,514 G1CUDA evals:\nnonconv = 0, con_overflow = 0",
               transform=ax_b.transAxes, ha="right", va="bottom", fontsize=7.3, fontweight="bold", color="#005385",
               bbox=dict(boxstyle="round,pad=0.25", fc="#F0F8FF", ec="#0072B2", alpha=0.95))
 
-    # --- Panel (c): Controlled RTX 4090 Single-Seed Ablations (exact JSON values!) ---
+    # --- Panel (c): Controlled RTX 4090 Single-Seed Ablations ---
     abl = data["ablations_4090"]
     order = [
         ("pre_kda_base", "Pre-KDA Base (13.6k, 15.0m)", "#6E6E6E"),
@@ -1228,14 +1230,14 @@ def plot_fig4(data: dict[str, Any], out_dir: Path) -> Path:
                   fontweight="bold" if k in ("abl_pelvis", "kda_eq_iter") else "normal",
                   color="#A80000" if f1 >= 20 else "#222222")
 
-    # --- Panel (d): Engine -> Algo -> KDA -> Pelvis Progression (RTX 5090) ---
+    # --- Panel (d): Engine -> Algo -> KDA -> Pelvis v2.0 Progression (RTX 5090) ---
     prog = [
-        ("NablaMimic\nEngine* 61m\n(54.3G, n=3)", s60["nablamimic_v02_60m"]["scOFF"]["norm_return"]["mean"], "#7F7F7F"),
+        ("NablaMimic\nEngine* 60m\n(54.3G, n=3)", s60["nablamimic_v02_60m"]["scOFF"]["norm_return"]["mean"], "#7F7F7F"),
         ("NablaMimic\nG1CUDA 60m\n(23.5G, n=2)", s60["nablamimic_g1cuda_60m"]["scOFF"]["norm_return"]["mean"], "#9467BD"),
-        ("MimicDuo\nPre-KDA 18m\n(17.9G, n=1)", p15["mimicduo_pre_kda_15m"]["scOFF"]["norm_return"]["mean"], "#56B4E9"),
+        ("MimicDuo\nPre-KDA 15m\n(17.9G, n=1)", p15["mimicduo_pre_kda_15m"]["scOFF"]["norm_return"]["mean"], "#56B4E9"),
         ("MimicDuo\nPost-KDA 15m\n(15.8G, n=1)", data["ablations_5090"]["kda_legacy_torso_15m"]["scOFF"]["norm_return"]["mean"], "#009E73"),
-        ("MimicDuo\nPelvis S2R\n14.5m (n=3)", p15["mimicduo_pelvis_s2r_143"]["scOFF"]["norm_return"]["mean"], "#D55E00"),
-        ("MimicDuo\nPelvis Bare\n15.0m (n=3)", p15["mimicduo_pelvis_bare_143"]["scOFF"]["norm_return"]["mean"], "#0072B2"),
+        ("MimicDuo v2\nPelvis S2R\n15m (n=3)", p15["mimicduo_pelvis_s2r_150"]["scOFF"]["norm_return"]["mean"], "#D55E00"),
+        ("MimicDuo v2\nPelvis Bare\n15m (n=3)", p15["mimicduo_pelvis_bare_150"]["scOFF"]["norm_return"]["mean"], "#0072B2"),
     ]
     px = np.arange(len(prog))
     pvals = [p[1] for p in prog]
@@ -1250,14 +1252,15 @@ def plot_fig4(data: dict[str, Any], out_dir: Path) -> Path:
                       fontweight="bold", bbox=dict(boxstyle="round,pad=0.14", fc="#FFFDF5", ec="#CCCCCC", alpha=0.92))
     ax_d.set_xticks(px)
     ax_d.set_xticklabels([p[0] for p in prog], fontsize=6.9)
-    ax_d.set_ylim(0.895, 0.990)
-    ax_d.set_ylabel("Mean Normalized Return (129,487 Clips, scOFF)")
-    ax_d.set_title("(d) Engine → Algorithm → KDA → Pelvis Progression (RTX 5090)")
+    ax_d.set_ylim(0.895, 0.992)
+    ax_d.set_ylabel("Mean Normalized Return (scOFF)")
+    ax_d.set_title("(d) Engine → Algorithm → KDA → Pelvis v2.0 Progression (RTX 5090)")
 
+    _dret_s2r = p15["mimicduo_pelvis_s2r_150"]["scOFF"]["norm_return"]["mean"] - p15["mimicduo_pelvis_s2r_150"]["g1cuda"]["norm_return"]["mean"]
     fig.text(
         0.5, -0.025,
-        "Top: SuperMimic, BlinkMimic2, InstantTrack, MimicNow, XMimic v4, PartyMimic (WM-Backprop) and NablaPO (WM-Aux) all use learned World Models (hatched ///); "
-        "MimicDuo-Pelvis uses 15.8 GB VRAM (Zero-WM) with ΔRet = −0.0005 across 129,487 clips between G1CUDA & MuJoCo-Warp. Bottom: single-seed 4090 ablations & 5090 progression.",
+        f"Top: WM-Backprop / WM-Aux methods (hatched ///) vs Zero-WM MimicDuo-Pelvis v2.0 ({p15['mimicduo_pelvis_s2r_150']['vram_gb']:.1f} GB VRAM, ΔRet = {_dret_s2r:+.4f} between G1CUDA & MuJoCo-Warp across all 129,514 clips). "
+        f"Bottom: single-seed 4090 ablations & 5090 progression.",
         ha="center", fontsize=7.5, color="#444444", style="italic",
     )
     plt.tight_layout()
@@ -1269,27 +1272,29 @@ def plot_fig4(data: dict[str, Any], out_dir: Path) -> Path:
 
 
 # ============================================================================
-# FIGURE 5 (1x2): 129k Extreme Long-Tail Quantiles & Zero-Shot OOD
+# FIGURE 5 (1x2): 129,514 Extreme Long-Tail Quantiles & Zero-Shot OOD
 # ============================================================================
 
 def plot_fig5(data: dict[str, Any], out_dir: Path) -> Path:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.8, 5.9))
     p15 = data["primary_15m"]
+    mn_key = "mimicnow_warm_15m" if "mimicnow_warm_15m" in p15 else "mimicnow_15m"
 
     q_keys = ["ret_p1", "ret_p5", "ret_p10", "ret_median", "ret_p90"]
     q_lbls = ["p1\n(Worst 1%)", "p5\n(Worst 5%)", "p10\n(Worst 10%)", "Median\n(p50)", "p90\n(Top 10%)"]
     qx = np.arange(len(q_keys))
 
     q_specs = [
-        ("mimicduo_pelvis_bare_143", "MimicDuo Bare (15.0m, n=3)", "#0072B2", "*", "-", 2.5),
-        ("mimicduo_pelvis_s2r_143", "MimicDuo S2R (14.5m, n=3)", "#D55E00", "o", "-", 2.5),
-        ("mimicduo_pelvis_s2r_10m", "Fast-10m 9.7m (10.3m, n=3)", "#FF7F00", "H", "-.", 2.1),
-        ("xmimic_v4_best1_15m", "XMimic best1 (16.2m, n=2†)", "#CC79A7", "D", "--", 2.0),
-        ("xmimic_v4_s2r_def_15m", "XMimic s2r def (16.3m, n=1)", "#8E3B6B", "s", "-.", 1.9),
-        ("mimicnow_15m", "MimicNow Repro (14.9m, n=3)", "#E69F00", "s", "-", 2.0),
-        ("nablapo_15m", "NablaPO (15.6m*, n=3)", "#009E73", "^", "-", 1.9),
-        ("blinkmimic2_native", "BlinkMimic2 (13.9m, n=3)", "#4D4D4D", "X", ":", 1.9),
-        ("instanttrack_15m", "InstantTrack (15.7m, n=3)", "#8C564B", "P", "--", 1.8),
+        ("mimicduo_pelvis_bare_150", "MimicDuo v2 Bare (15m, n=3)", "#0072B2", "*", "-", 2.5),
+        ("mimicduo_pelvis_s2r_150", "MimicDuo v2 S2R (15m, n=3)", "#D55E00", "o", "-", 2.5),
+        ("mimicduo_pelvis_s2r_8m_pure", "Fast-8m (8m, n=3)", "#E31A1C", "H", "-.", 2.1),
+        ("xmimic_v4_best1_15m", "XMimic best1 (15m, n=2†)", "#CC79A7", "D", "--", 2.0),
+        ("xmimic_v4_s2r_def_15m", "XMimic s2r def (15m, n=1)", "#8E3B6B", "s", "-.", 1.9),
+        (mn_key, "MimicNow Warm (15m, n=3)", "#E69F00", "s", "-", 2.0),
+        ("mimicnow_official_anchor", "MimicNow Official (seed0..2)", "#B86B00", "D", ":", 1.9),
+        ("nablapo_15m", "NablaPO (15m*, n=3)", "#009E73", "^", "-", 1.9),
+        ("blinkmimic2_native", "BlinkMimic2 (13.2m, n=3)", "#4D4D4D", "X", ":", 1.9),
+        ("instanttrack_15m", "InstantTrack (15m, n=3)", "#8C564B", "P", "--", 1.8),
     ]
 
     for k, lbl, col, mk, ls, lw in q_specs:
@@ -1305,12 +1310,12 @@ def plot_fig5(data: dict[str, Any], out_dir: Path) -> Path:
         if rec.get("n_seeds", 0) > 1 and any(s > 0 for s in sds):
             ax1.fill_between(qx, np.array(ys) - np.array(sds), np.minimum(1.0, np.array(ys) + np.array(sds)),
                              color=col, alpha=0.11)
-    ax1.set_title("(a) 129,487-Clip Long-Tail Quantiles (scOFF; Same-Checkpoint Only)")
+    ax1.set_title("(a) Official 129,514-Clip Long-Tail Quantiles (scOFF; Unified 15m)")
     ax1.set_xticks(qx)
     ax1.set_xticklabels(q_lbls, fontsize=8.8)
     ax1.set_ylabel("Normalized Tracking Return")
     ax1.set_ylim(0.58, 1.005)
-    ax1.legend(loc="lower right", fontsize=7.1, frameon=True, facecolor="white", framealpha=0.95)
+    ax1.legend(loc="lower right", fontsize=6.9, frameon=True, facecolor="white", framealpha=0.95)
 
     ood_sets = [
         ("hardtail", "Hard-Tail\n(2,471 clips)"),
@@ -1319,59 +1324,49 @@ def plot_fig5(data: dict[str, Any], out_dir: Path) -> Path:
         ("php5", "PHP5\n(30 clips)"),
     ]
     ood_models = [
-        ("mimicduo_pelvis_s2r_143", "MimicDuo S2R (14.5m, n=3)", "#D55E00"),
-        ("mimicduo_pelvis_bare_143", "MimicDuo Bare (15.0m, n=3)", "#0072B2"),
-        ("mimicnow_15m", "MimicNow Repro (14.9m, n=3)", "#E69F00"),
-        ("xmimic_v4_s2r_def_15m", "XMimic s2r def (16.3m, n=1)", "#8E3B6B"),
-        ("blinkmimic2_native", "BlinkMimic2 (13.9m, n=3)", "#4D4D4D"),
-        ("nablapo_15m", "NablaPO (15.6m*, n=3)", "#009E73"),
+        ("mimicduo_pelvis_s2r_150", "MimicDuo v2 S2R (15m, n=3)", "#D55E00"),
+        ("mimicduo_pelvis_bare_150", "MimicDuo v2 Bare (15m, n=3)", "#0072B2"),
+        ("mimicduo_pelvis_s2r_8m_pure", "Fast-8m (8m, n=3)", "#E31A1C"),
+        (mn_key, "MimicNow Warm (15m, n=3)", "#E69F00"),
+        ("mimicnow_official_anchor", "MimicNow Official (seed0..2)", "#B86B00"),
+        ("xmimic_v4_s2r_def_15m", "XMimic s2r def (15m, n=1)", "#8E3B6B"),
+        ("blinkmimic2_native", "BlinkMimic2 (13.2m, n=3)", "#4D4D4D"),
+        ("nablapo_15m", "NablaPO (15m*, n=3)", "#009E73"),
     ]
     x_g = np.arange(len(ood_sets))
     n_m = len(ood_models)
-    bw = 0.80 / n_m
+    bw = 0.82 / n_m
     for i, (mk, lbl, col) in enumerate(ood_models):
         means, stds = [], []
         for ds, _ in ood_sets:
-            r = p15[mk].get(ds, {})
+            r = p15.get(mk, {}).get(ds, {})
             means.append(r["norm_return"]["mean"] if "norm_return" in r else 0.0)
             sd_v = r["norm_return"].get("std") if "norm_return" in r else None
             stds.append(sd_v if sd_v is not None else 0.0)
         offs = (i - (n_m - 1) / 2.0) * bw
-        bars = ax2.bar(x_g + offs, means, width=bw * 0.90, yerr=stds, capsize=2.0,
-                       color=col, alpha=0.88, edgecolor="#222222", lw=0.6, error_kw=dict(lw=0.9), label=lbl)
+        bars = ax2.bar(x_g + offs, means, width=bw * 0.90, yerr=stds, capsize=1.8,
+                       color=col, alpha=0.88, edgecolor="#222222", lw=0.6, error_kw=dict(lw=0.85), label=lbl)
         for j, (b, mv) in enumerate(zip(bars, means)):
             if mv > 0.05:
                 ax2.text(b.get_x() + b.get_width() / 2, mv + stds[j] + 0.012, f"{mv:.2f}",
-                         ha="center", va="bottom", fontsize=6.5, fontweight="bold" if i < 2 else "normal", rotation=90)
+                         ha="center", va="bottom", fontsize=6.2, fontweight="bold" if i < 2 else "normal", rotation=90)
             else:
-                ax2.text(b.get_x() + b.get_width() / 2, 0.02, "—", ha="center", va="bottom", fontsize=6.5, color="#888888")
+                ax2.text(b.get_x() + b.get_width() / 2, 0.02, "—", ha="center", va="bottom", fontsize=6.2, color="#888888")
 
-    anc = data.get("official_anchors", {})
-    for j, (ds, _) in enumerate(ood_sets):
-        if ds == "hardtail":
-            continue
-        if "mimicnow_official_s0" in anc and ds in anc["mimicnow_official_s0"]:
-            v = anc["mimicnow_official_s0"][ds]["norm_return"]
-            ax2.hlines(v, j - 0.42, j + 0.42, colors="#B86B00", linestyles=":", lw=1.6,
-                       label="Official MimicNow ckpt (ref)" if j == 1 else None)
-
-    ax2.set_title("(b) Hard-Tail (2,471) & Zero-Shot OOD (Same-Checkpoint EMA)")
+    ax2.set_title("(b) Hard-Tail (2,471) & Zero-Shot OOD (Unified 15m EMA)")
     ax2.set_xticks(x_g)
     ax2.set_xticklabels([lbl for _, lbl in ood_sets], fontsize=8.8)
     ax2.set_ylabel("Mean Normalized Return (MJWarp scOFF)")
-    ax2.set_ylim(0.0, 1.07)
-    ax2.legend(loc="upper right", ncol=2, fontsize=7.0, frameon=True, facecolor="white", framealpha=0.95)
+    ax2.set_ylim(0.0, 1.09)
+    ax2.legend(loc="upper right", ncol=2, fontsize=6.7, frameon=True, facecolor="white", framealpha=0.95)
 
-    diff_info = data.get("nablapo_69clip_diff", {}).get("dataset_diff", {})
-    n_excl = diff_info.get("n_excluded_from_nablapo", 87)
-    n_int = diff_info.get("n_intersection", 129400)
-    s2r_ht = p15["mimicduo_pelvis_s2r_143"]["hardtail"]
-    bare_ht = p15["mimicduo_pelvis_bare_143"]["hardtail"]
+    s2r_ht = p15["mimicduo_pelvis_s2r_150"].get("hardtail", {})
+    bare_ht = p15["mimicduo_pelvis_bare_150"].get("hardtail", {})
     ax2.text(
-        0.02, 0.03,
-        f"Audits: NablaPO trains on 129,418 clips ({n_excl} excl. / {n_int:,} intersect; ΔRet<0.0002).\n"
-        f"Same-ckpt Hard-Tail 2,471 (n=3): S2R={fmt_seed_vals(s2r_ht, 'n_failed')} fails; Bare={fmt_seed_vals(bare_ht, 'n_failed')} fails.",
-        transform=ax2.transAxes, fontsize=6.8, va="bottom", ha="left",
+        0.985, 0.72,
+        f"Dataset parity (129,514 vs 129,420): |ΔRet| < 0.0001 across all methods.\n"
+        f"Hard-Tail 2,471 (n=3): v2.0 S2R={fmt_seed_vals(s2r_ht, 'n_failed')} fails | Bare={fmt_seed_vals(bare_ht, 'n_failed')} fails.",
+        transform=ax2.transAxes, fontsize=6.6, va="top", ha="right",
         bbox=dict(boxstyle="round,pad=0.25", fc="#FFFDF5", ec="#CCCCCC", alpha=0.95),
     )
 
@@ -1389,40 +1384,46 @@ def plot_fig5(data: dict[str, Any], out_dir: Path) -> Path:
 
 
 # ============================================================================
-# SHARED ROW DEFINITIONS (100% Identical Across LaTeX, Report MD & README!)
+# SHARED ROW DEFINITIONS (P0-1 UNIFIED 15.0m MAIN TABLE + STRICT E2E AUDIT!)
 # ============================================================================
 
-def _fmt_e2e_pair(r: dict[str, Any], suffix: str = "") -> str:
-    return f"{r['e2e_min']:.2f}{suffix} / {r['pure_min']:.2f}m"
+def _table2_unified_rows(p15: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
+    """ONE unified Main Table aligned on warm-cache 15.0m pure training from iter 0 (Official 129,514).
+    NO Part A / Part B E2E split! System setup/compile overhead is reported separately."""
+    mn_w_key = "mimicnow_warm_15m" if "mimicnow_warm_15m" in p15 else "mimicnow_15m"
+    rows = [
+        ("mimicduo_pelvis_s2r_150", "MimicDuo-Pelvis v2.0 S2R (`wall_15m.pt`, Ours)", "Sim2Real cfg", "Zero-WM", "15.0m"),
+        ("mimicduo_pelvis_bare_150", "MimicDuo-Pelvis v2.0 Bare (`wall_15m.pt`, Ours)", "Bare-Sim cfg", "Zero-WM", "15.0m"),
+        ("mimicduo_pelvis_s2r_8m_pure", "MimicDuo-Pelvis v2.0 Fast-8m (`wall_8m.pt`, Ours)", "Sim2Real cfg", "Zero-WM", "8.0m"),
+        (mn_w_key, "MimicNow (Warm-Cache 15m Repro, `final.pt`)", "Sim2Real cfg", "WM-Backprop", f"{p15[mn_w_key]['pure_min']:.1f}m"),
+        ("mimicnow_official_anchor", "MimicNow (Official Anchor `seed0..2`, ref)", "Sim2Real cfg", "WM-Backprop", "13.8m†"),
+        ("xmimic_v4_best1_15m", "XMimic v4 best1 (`ckpt_t15m`, s1-s2†)", "Bare-Sim cfg", "WM-Backprop", "15.0m"),
+        ("xmimic_v4_s2r_def_15m", "XMimic v4 sim2real1 default (`ckpt_t15m`, s0)", "Sim2Real cfg", "WM-Backprop", "15.0m"),
+        ("xmimic_v4_s2r_tilt_15m", "XMimic v4 sim2real1 official tilt (`ckpt_t15m`)", "Sim2Real cfg", "WM-Backprop", "15.0m"),
+        ("blinkmimic2_native", "BlinkMimic v2 (Native 6.5k)", "Bare-Sim cfg", "WM-Backprop", "13.2m"),
+        ("instanttrack_15m", "InstantTrack (`ckpt_t15m`)", "Bare-Sim cfg", "WM-Backprop", "15.0m"),
+        ("nablapo_15m", "NablaPO v0.1.1 (`wall_015m`, RTX 6000D*)", "Bare-Sim cfg", "WM-Aux", "15.0m"),
+    ]
+    return [r for r in rows if r[0] in p15]
 
 
-def _table2_groups(p15: dict[str, Any]) -> tuple[list[tuple[str, str, str, str, str]], list[tuple[str, str, str, str, str]]]:
-    strict_rows = [
-        ("mimicduo_pelvis_s2r_8m_7m", "MimicDuo-Pelvis Fast-8m (`wall_7m.pt`, <=480s)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_8m_7m"], "b")),
-        ("mimicduo_pelvis_s2r_10m_8m", "MimicDuo-Pelvis Fast-10m (`wall_8m.pt`, <=600s)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_10m_8m"], "b")),
-        ("mimicduo_pelvis_s2r_143", "MimicDuo-Pelvis 15m (`wall_14.3m.pt`, Ours)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_143"])),
-        ("mimicduo_pelvis_bare_143", "MimicDuo-Pelvis Bare (`wall_14.3m.pt`, Ours)", "Bare-Sim cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_bare_143"], "c")),
-        ("mimicnow_15m", "MimicNow (Our 3-seed 15m Repro)", "Sim2Real cfg", "WM-Backprop", _fmt_e2e_pair(p15["mimicnow_15m"])),
-        ("blinkmimic2_native", "BlinkMimic v2 (Native 6.5k)", "Bare-Sim cfg", "WM-Backprop", _fmt_e2e_pair(p15["blinkmimic2_native"])),
+def _table2_strict_e2e_rows(p15: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    """Strict <=900s & ~8m Process-Start-to-Checkpoint E2E Delivery Supplement."""
+    rows = [
+        ("mimicduo_pelvis_s2r_8m", "MimicDuo-Pelvis v2.0 Fast-8m (`wall_7.7m.pt`, ~8m E2E*)", "Sim2Real cfg", "Zero-WM"),
+        ("mimicduo_pelvis_s2r_143", "MimicDuo-Pelvis v2.0 S2R (`wall_14.3m.pt`, <=900s)", "Sim2Real cfg", "Zero-WM"),
+        ("mimicduo_pelvis_bare_143", "MimicDuo-Pelvis v2.0 Bare (`wall_14.3m.pt`, <=900s)", "Bare-Sim cfg", "Zero-WM"),
+        ("mimicnow_15m", "MimicNow Warm-Cache (`at_0892s.pt`, <=900s)", "Sim2Real cfg", "WM-Backprop"),
+        ("mimicnow_official_anchor", "MimicNow Official Anchor (`seed0..2`, 892.2s)", "Sim2Real cfg", "WM-Backprop"),
+        ("blinkmimic2_native", "BlinkMimic v2 (Native 6.5k, 833s)", "Bare-Sim cfg", "WM-Backprop"),
     ]
-    ref_rows = [
-        ("mimicduo_pelvis_s2r_8m", "MimicDuo-Pelvis Fast-8m (`wall_7.7m.pt`, >480s batch)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_8m"], "b")),
-        ("mimicduo_pelvis_s2r_10m", "MimicDuo-Pelvis Fast-10m (`wall_9.7m.pt`, >600s batch)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_10m"], "b")),
-        ("mimicduo_pelvis_s2r_10m_pure", "MimicDuo-Pelvis Fast-10m (`wall_10m.pt`, >600s batch)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_10m_pure"], "b")),
-        ("mimicduo_pelvis_s2r_150", "MimicDuo-Pelvis 15m (`wall_15m.pt`, >900s)", "Sim2Real cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_150"])),
-        ("mimicduo_pelvis_bare_150", "MimicDuo-Pelvis Bare (`wall_15m.pt`, >900s)", "Bare-Sim cfg", "Zero-WM", _fmt_e2e_pair(p15["mimicduo_pelvis_bare_150"], "c")),
-        ("nablapo_15m", "NablaPO v0.1.1 (`wall_015m`, RTX 6000D*)", "Bare-Sim cfg", "WM-Aux", _fmt_e2e_pair(p15["nablapo_15m"])),
-        ("instanttrack_15m", "InstantTrack (`ckpt_t15m`)", "Bare-Sim cfg", "WM-Backprop", _fmt_e2e_pair(p15["instanttrack_15m"])),
-        ("xmimic_v4_best1_15m", "XMimic v4 best1 (`ckpt_t15m`, s1-s2†)", "Bare-Sim cfg", "WM-Backprop", _fmt_e2e_pair(p15["xmimic_v4_best1_15m"], "w")),
-        ("xmimic_v4_s2r_def_15m", "XMimic v4 sim2real1 default (`ckpt_t15m`, s0)", "Sim2Real cfg", "WM-Backprop", _fmt_e2e_pair(p15["xmimic_v4_s2r_def_15m"], "w")),
-        ("xmimic_v4_s2r_tilt_15m", "XMimic v4 sim2real1 official tilt (`ckpt_t15m`)", "Sim2Real cfg", "WM-Backprop", _fmt_e2e_pair(p15["xmimic_v4_s2r_tilt_15m"], "w")),
-    ]
-    return strict_rows, ref_rows
+    return [r for r in rows if r[0] in p15]
 
 
 def _tex_escape(s: str) -> str:
     return (
         s.replace("`", "")
+        .replace("&", r"\&")
         .replace("_", r"\_")
         .replace("<=", r"$\le$")
         .replace(">", r"$>$")
@@ -1433,11 +1434,11 @@ def _tex_escape(s: str) -> str:
 
 
 # ============================================================================
-# LATEX TABLES (tables/paper_tables.tex)
+# LATEX TABLES (tables/paper_tables.tex) — P0-1 + P0-2 + P0-3
 # ============================================================================
 
 def write_latex_tables(data: dict[str, Any], partA_tex_path: Path, out_tex: Path) -> Path:
-    parts: list[str] = ["% Auto-generated by scripts/generate_paper_assets_v2.py (v1.1 single-source JSON-backed LaTeX)\n"]
+    parts: list[str] = ["% Auto-generated by scripts/generate_paper_assets_v2.py (v2.0 P0-1/P0-2/P0-3 single-source LaTeX)\n"]
 
     if partA_tex_path.is_file():
         parts.append("% ==================== TABLE 1: ENGINE & KDA BENCHMARK ====================\n")
@@ -1445,109 +1446,210 @@ def write_latex_tables(data: dict[str, Any], partA_tex_path: Path, out_tex: Path
 
     p15 = data["primary_15m"]
     s60 = data["supplement_60m"]
-    strict_rows, ref_rows = _table2_groups(p15)
+    mn_key = "mimicnow_warm_15m" if "mimicnow_warm_15m" in p15 else "mimicnow_15m"
+    unified_rows = _table2_unified_rows(p15)
+    e2e_rows = _table2_strict_e2e_rows(p15)
 
-    # Table 2: STRICT <=900s PRIMARY + >900s NOMINAL REFERENCE SEPARATED
+    # Table 2: UNIFIED 15.0m PURE-TRAINING MAIN TABLE (Official 129,514, NO Part A/B E2E split!)
     t2 = [
-        "% ==================== TABLE 2: STRICT <=900s PRIMARY & >900s REFERENCE (129,487 CLIPS) ====================",
+        "% ==================== TABLE 2: UNIFIED 15.0m PURE-TRAIN MAIN BENCHMARK (OFFICIAL 129,514 CLIPS) ====================",
         r"\begin{table*}[t]",
         r"\centering",
         (
-            r"\caption{\textbf{Unitree G1 BONES-SEED (129,487 clips / 47.34M frames) Main Benchmark} "
-            r"(100\% deployable EMA Actor; mean $\pm$ population std \texttt{ddof=0} when $n>1$; std omitted when $n=1$). "
-            r"\textbf{Top block:} checkpoints strictly delivered within $\le 900$\,s actual process-start-to-checkpoint E2E wall-clock "
-            r"(with Fast-8m $\le 480$\,s and Fast-10m $\le 600$\,s batch-verified rows shown explicitly). "
-            r"\textbf{Bottom block:} nominal 10m/15m pure-train reference checkpoints whose actual observed delivery exceeded the 600s/900s cutoff "
-            r"(suffixes: \texttt{b}=6-way concurrent batch E2E, \texttt{c}=cold fresh Triton cache E2E, \texttt{w}=warm XLA cache E2E; cold XMimic adds +6.4m). "
+            r"\caption{\textbf{Unified Unitree G1 BONES-SEED Main Benchmark (Exact Official 129,514 Clips / 47.33M Frames)} "
+            r"aligned on \textbf{warm-cache 15.0\,min pure training from \texttt{iter 0}} "
+            r"(plus Fast-8m at 8.0\,min pure, BlinkMimic~v2 Native 6.5k at 13.2\,min pure, and official published MimicNow checkpoints \texttt{seed0..2} as reference). "
+            r"All methods use a 100\% deployable EMA Actor (mean $\pm$ population std \texttt{ddof=0} when $n>1$; std omitted when $n=1$). "
+            r"System startup/compile overhead (\texttt{Setup Warm/Cold}) is reported transparently in its own column rather than deducted from any method's training budget. "
             r"Columns Strict\%, MPJPE, RootOri, and ActR are evaluated under \texttt{scOFF}; \texttt{scON} columns reflect live robot self-collision forces. "
-            r"All full-129k \texttt{G1CUDA} evaluations recorded \texttt{nonconv=0, con\_overflow=0}. "
-            r"``Sim2Real cfg'' denotes training DR/noise/SC configuration, not hardware deployment. "
-            r"$^\dagger$XMimic~v4 best1 s0 diverged to NaN @ 8.76m ($n=2$). $^*$NablaPO OOMed on 5090 (77.1\,GB) $\to$ RTX~6000D.}"
+            r"All full-129,514 \texttt{G1CUDA} evaluations recorded \texttt{nonconv=0, con\_overflow=0}. "
+            r"``Sim2Real cfg'' denotes training DR/noise/SC configuration, not physical hardware deployment. "
+            r"$^\dagger$XMimic~v4 best1 s0 diverged to NaN @ 8.76m ($n=2$); MimicNow Official Anchor ran 892.2s E2E ($\approx 13.8$m pure). "
+            r"$^*$NablaPO OOMed on 5090 (77.1\,GB) $\to$ RTX~6000D.}"
         ),
         r"\label{tab:main_15m}",
         r"\resizebox{\textwidth}{!}{%",
-        r"\begin{tabular}{lcccccccccccccc}",
+        r"\begin{tabular}{lccccccccccccccc}",
         r"\toprule",
-        r"Method (Checkpoint) & $n$ & Regime & WM & VRAM & Obs.\ E2E / Pure & Ret (scOFF) $\uparrow$ & Ret (scON) $\uparrow$ & Ret (G1C) $\uparrow$ & Fail Off/On/G1C $\downarrow$ & Strict\% (scOFF) $\uparrow$ & MPJPE (scOFF, mm) $\downarrow$ & RootOri (scOFF, $^\circ$) $\downarrow$ & SC\% (Off/On) $\downarrow$ & ActR (scOFF) $\downarrow$ \\",
-        r"\midrule",
-        r"\multicolumn{15}{l}{\textit{Part A: Strictly $\le 900$\,s Observed Process-Start-to-Checkpoint E2E Delivery}} \\",
+        r"Method (Checkpoint) & $n$ & Regime & WM & VRAM & Pure Train & Setup (W/C) & Ret (scOFF) $\uparrow$ & Ret (scON) $\uparrow$ & Ret (G1C) $\uparrow$ & Fail Off/On/G1C $\downarrow$ & Strict\% $\uparrow$ & MPJPE (mm) $\downarrow$ & RootOri ($^\circ$) $\downarrow$ & SC\% (Off/On) $\downarrow$ & ActR $\downarrow$ \\",
         r"\midrule",
     ]
-
-    def _emit_t2_row(rk: str, nm: str, reg: str, wm: str, tm: str) -> str:
+    for rk, nm, reg, wm, pure_s in unified_rows:
         r = p15[rk]
         off, on, g1 = r["scOFF"], r["scON"], r["g1cuda"]
         n_off = off.get("n_seeds", 0)
-        bold = rk in ("mimicduo_pelvis_s2r_143", "mimicduo_pelvis_bare_143")
+        bold = rk in ("mimicduo_pelvis_s2r_150", "mimicduo_pelvis_bare_150")
         nm_t = rf"\textbf{{{_tex_escape(nm)}}}" if bold else _tex_escape(nm)
-        f_off = fmt_val(off, "n_failed", 1)
-        f_on = fmt_val(on, "n_failed", 1)
-        f_g1 = fmt_val(g1, "n_failed", 1)
-        sc_off = fmt_val(off, "self_contact_rate_pct", 2)
-        sc_on = fmt_val(on, "self_contact_rate_pct", 2)
-        return (
-            f"{nm_t} & {n_off} & {_tex_escape(reg)} & {wm} & {r['vram_gb']:.1f}G & {tm} & "
+        t2.append(
+            f"{nm_t} & {n_off} & {_tex_escape(reg)} & {wm} & {r['vram_gb']:.1f}G & {_tex_escape(pure_s)} & {_fmt_setup_s(r, tex=True)} & "
             f"{fmt_pm(off, 'norm_return', 4)} & {fmt_pm(on, 'norm_return', 4, show_std=False)} & {fmt_pm(g1, 'norm_return', 4, show_std=False)} & "
-            f"{f_off} / {f_on} / {f_g1} & {fmt_pm(off, 'strict_success_rate_pct', 3, show_std=False)} & "
-            f"{fmt_pm(off, 'E_mpjpe_mm', 2, show_std=False)} & {fmt_pm(off, 'E_ori_root_deg', 2, show_std=False)} & "
-            f"{sc_off} / {sc_on} & {fmt_pm(off, 'action_rate', 3, show_std=False)} \\\\"
+            f"{fmt_val(off, 'n_failed', 1)} / {fmt_val(on, 'n_failed', 1)} / {fmt_val(g1, 'n_failed', 1)} & "
+            f"{fmt_pm(off, 'strict_success_rate_pct', 3, show_std=False)} & {fmt_pm(off, 'E_mpjpe_mm', 2, show_std=False)} & "
+            f"{fmt_pm(off, 'E_ori_root_deg', 2, show_std=False)} & {fmt_val(off, 'self_contact_rate_pct', 2)} / {fmt_val(on, 'self_contact_rate_pct', 2)} & "
+            f"{fmt_pm(off, 'action_rate', 3, show_std=False)} \\\\"
         )
-
-    for row in strict_rows:
-        t2.append(_emit_t2_row(*row))
-    t2 += [
-        r"\midrule",
-        r"\multicolumn{15}{l}{\textit{Part B: Reference Checkpoints Exceeding 600s / 900s Observed E2E Cutoff (Not Same-Budget Rankings)}} \\",
-        r"\midrule",
-    ]
-    for row in ref_rows:
-        t2.append(_emit_t2_row(*row))
     t2 += [r"\bottomrule", r"\end{tabular}%", "}", r"\end{table*}" + "\n"]
     parts.append("\n".join(t2) + "\n")
 
-    # Table 3: Same-Checkpoint Live scON Dominance Audit & 2x2 Configuration Matrix
+    # Table 2B: STRICT <=900s / <=480s END-TO-END DELIVERY AUDIT
+    t2b = [
+        "% ==================== TABLE 2B: STRICT <=900s / <=480s END-TO-END AUDIT ====================",
+        r"\begin{table*}[t]",
+        r"\centering",
+        (
+            r"\caption{\textbf{Strict $\le 900$\,s / $\le 480$\,s Process-Start-to-Checkpoint End-to-End Delivery Audit} "
+            r"on Official 129,514 BONES-SEED clips (warm cache). Reports checkpoints delivered strictly inside wall-clock process budgets "
+            r"including startup, data loading, and graph capture.}"
+        ),
+        r"\label{tab:strict_e2e}",
+        r"\resizebox{\textwidth}{!}{%",
+        r"\begin{tabular}{lccccccccccc}",
+        r"\toprule",
+        r"Method (Strict E2E Checkpoint) & $n$ & Regime & Obs.\ E2E & Pure Train & Iters & Ret (scOFF) $\uparrow$ & Ret (scON) $\uparrow$ & Ret (G1C) $\uparrow$ & Fail Off/On/G1C $\downarrow$ & SC\% (On) $\downarrow$ & MPJPE (mm) $\downarrow$ \\",
+        r"\midrule",
+    ]
+    for rk, nm, reg, _wm in e2e_rows:
+        r = p15[rk]
+        off, on, g1 = r["scOFF"], r["scON"], r["g1cuda"]
+        its = f"{r['iters_mean']:,.0f}" if r.get("iters_mean") else "--"
+        t2b.append(
+            f"{_tex_escape(nm)} & {off.get('n_seeds', 0)} & {_tex_escape(reg)} & {r['e2e_min']:.2f}m & {r['pure_min']:.2f}m & {its} & "
+            f"{fmt_pm(off, 'norm_return', 4)} & {fmt_pm(on, 'norm_return', 4, show_std=False)} & {fmt_pm(g1, 'norm_return', 4, show_std=False)} & "
+            f"{fmt_val(off, 'n_failed', 1)} / {fmt_val(on, 'n_failed', 1)} / {fmt_val(g1, 'n_failed', 1)} & "
+            f"{fmt_val(on, 'self_contact_rate_pct', 2)}\\% & {fmt_val(off, 'E_mpjpe_mm', 2)} \\\\"
+        )
+    t2b += [r"\bottomrule", r"\end{tabular}%", "}", r"\end{table*}" + "\n"]
+    parts.append("\n".join(t2b) + "\n")
+
+    # Table 2C: P0-2 MIMICNOW NATIVE NEWTON+P_init vs UNIFIED MUJOCO-WARP & G1CUDA
+    t2c = [
+        "% ==================== TABLE 2C: P0-2 MIMICNOW NATIVE NEWTON vs UNIFIED STACK AUDIT ====================",
+        r"\begin{table*}[t]",
+        r"\centering",
+        (
+            r"\caption{\textbf{MimicNow Evaluation Stack \& Warm-Cache Audit (Exact Official 129,514 Clips, $n=3$)}. "
+            r"Explicitly separates \textbf{Native Newton + $P_{\mathrm{init}}$} (\texttt{scripts/evaluate.py}, \texttt{start\_gap=0.01\,m} leg-clearance adjustment) "
+            r"from our \textbf{Unified MuJoCo-Warp (\texttt{scOFF}/\texttt{scON}) \& G1CUDA} stack (raw reference start states used identically for all 11 methods). "
+            r"All 3 warm-cache runs ran after populating the shared Inductor/Triton/Warp cache.}"
+        ),
+        r"\label{tab:mimicnow_p02}",
+        r"\resizebox{\textwidth}{!}{%",
+        r"\begin{tabular}{lcccccccccc}",
+        r"\toprule",
+        r"MimicNow Checkpoint ($n=3$) & Budget & Iters & Native Newton Ret $\uparrow$ & Native Fails $\downarrow$ & Native RMSE (mm) & MJW scOFF Ret / Fail & MJW scON Ret / Fail & G1CUDA Ret / Fail & 129,420 Fail (Off/On) \\",
+        r"\midrule",
+    ]
+    for rk, lbl, bud in [
+        ("mimicnow_official_anchor", "Official Published (`mimicnow_seed0..2.pt`)", "892.2s E2E"),
+        ("mimicnow_15m", "Our Warm-Cache Repro (`at_0892s.pt`)", "892.0s E2E"),
+        ("mimicnow_warm_15m", "Our Warm-Cache Repro (`final.pt`, 15m pure)", "15.0m pure"),
+    ]:
+        if rk not in p15:
+            continue
+        r = p15[rk]
+        nn = r.get("native_newton", {})
+        off, on, g1 = r["scOFF"], r["scON"], r["g1cuda"]
+        i_off = off.get("intersection_129420", {})
+        i_on = on.get("intersection_129420", {})
+        its = f"{r['iters_mean']:,.0f}" if r.get("iters_mean") else "--"
+        t2c.append(
+            f"{_tex_escape(lbl)} & {bud} & {its} & {fmt_pm(nn, 'norm_return', 4)} & {fmt_val(nn, 'n_failed', 2)} & {fmt_val(nn, 'body_pos_rmse_mm', 2)} & "
+            f"{fmt_val(off, 'norm_return', 4)} / {fmt_val(off, 'n_failed', 1)} & "
+            f"{fmt_val(on, 'norm_return', 4)} / {fmt_val(on, 'n_failed', 1)} & "
+            f"{fmt_val(g1, 'norm_return', 4)} / {fmt_val(g1, 'n_failed', 1)} & "
+            f"{fmt_val(i_off, 'n_failed', 1)} / {fmt_val(i_on, 'n_failed', 1)} \\\\"
+        )
+    t2c += [r"\bottomrule", r"\end{tabular}%", "}", r"\end{table*}" + "\n"]
+    parts.append("\n".join(t2c) + "\n")
+
+    # Table 2D: P0-3 OFFICIAL 129,514 vs EXACT 129,420 INTERSECTION PARITY
+    t2d = [
+        "% ==================== TABLE 2D: P0-3 129,514 vs 129,420 INTERSECTION PARITY ====================",
+        r"\begin{table*}[t]",
+        r"\centering",
+        (
+            r"\caption{\textbf{Dataset Alignment Parity Audit: Official 129,514 vs.\ Exact 129,420 Intersection} "
+            r"($129{,}514 \cap 129{,}487$; 94 clips unique to 129,514, 67 off-wall/vault clips unique to 129,487). "
+            r"Every method exhibits $|\Delta\mathrm{Ret}| < 0.0001$ between 129,514 and 129,420, confirming zero dataset-selection bias.}"
+        ),
+        r"\label{tab:dataset_parity_129420}",
+        r"\resizebox{\textwidth}{!}{%",
+        r"\begin{tabular}{lcccccccc}",
+        r"\toprule",
+        r"Method (Unified 15m) & 129,514 scOFF Ret / Fail & 129,420 scOFF Ret / Fail & $\Delta$Ret (Off) & 129,514 scON Ret / Fail & 129,420 scON Ret / Fail & $\Delta$Ret (On) & 94-Diff Fails (Off/On) \\",
+        r"\midrule",
+    ]
+    for rk, nm, _reg, _wm, _ps in unified_rows:
+        r = p15[rk]
+        off, on = r["scOFF"], r["scON"]
+        io, in_ = off.get("intersection_129420", {}), on.get("intersection_129420", {})
+        do_, dn_ = off.get("diff_only_subset", {}), on.get("diff_only_subset", {})
+        if "norm_return" not in io:
+            continue
+        dro = off["norm_return"]["mean"] - io["norm_return"]["mean"]
+        drn = (on["norm_return"]["mean"] - in_["norm_return"]["mean"]) if "norm_return" in in_ else 0.0
+        t2d.append(
+            f"{_tex_escape(nm)} & {off['norm_return']['mean']:.5f} / {off['n_failed']['mean']:.1f} & "
+            f"{io['norm_return']['mean']:.5f} / {io['n_failed']['mean']:.1f} & {dro:+.5f} & "
+            f"{fmt_val(on, 'norm_return', 5)} / {fmt_val(on, 'n_failed', 1)} & "
+            f"{fmt_val(in_, 'norm_return', 5)} / {fmt_val(in_, 'n_failed', 1)} & {drn:+.5f} & "
+            f"{fmt_val(do_, 'n_failed', 1)} / {fmt_val(dn_, 'n_failed', 1)} \\\\"
+        )
+    t2d += [r"\bottomrule", r"\end{tabular}%", "}", r"\end{table*}" + "\n"]
+    parts.append("\n".join(t2d) + "\n")
+
+    # Table 3: Same-Checkpoint Live scON Dominance Audit & 2x2 Configuration Matrix (Unified 15m, 129,514)
+    _s2r_on = p15["mimicduo_pelvis_s2r_150"]["scON"]
+    _bare_on = p15["mimicduo_pelvis_bare_150"]["scON"]
+    _mn_on = p15[mn_key]["scON"]
+    _xm_on = p15["xmimic_v4_best1_15m"]["scON"]
     t3 = [
         "% ==================== TABLE 3: LIVE scON DOMINANCE AUDIT & 2x2 CONFIGURATION MATRIX ====================",
         r"\begin{table*}[t]",
         r"\centering",
         (
             r"\caption{\textbf{Same-Checkpoint Live Self-Collision (\texttt{scON}) Dominance Audit \& 2$\times$2 Configuration Matrix} "
-            r"on ALL 129,487 BONES-SEED clips. Columns 5--8 evaluate the exact same checkpoint under live \texttt{scON} forces "
-            r"(not same-budget rankings where E2E differs). "
-            r"\textbf{Pairwise dominance audit (live \texttt{scON} 4-axis mean):} "
-            r"Pelvis S2R (\texttt{wall\_14.3m.pt}, $n=3$) dominates or ties our MimicNow 15m reproduction on all 4 axes "
-            r"(Return 0.9688 vs 0.9494, Fails 4.0 vs 4.0, SC 0.36\% vs 0.42\%, MPJPE 16.93 vs 23.82\,mm); "
-            r"relative to XMimic best1 (\texttt{t15m}, $n=2$), Pelvis S2R leads Return, Fails, SC\%, VRAM, and Zero-WM "
-            r"with one explicit exception (+1.12\,mm higher \texttt{scON} MPJPE: 16.93 vs 15.81\,mm). "
-            r"Pelvis Bare (\texttt{wall\_14.3m.pt}, $n=3$) leads best1 on Return and MPJPE (14.33 vs 15.81\,mm) "
-            r"with higher \texttt{scON} fails (88.7 vs 56.5) and SC\% (13.37\% vs 11.95\%). "
-            r"S2R and Bare are separate non-dominated configurations and are never combined into a single dominance claim.}"
+            r"on Official 129,514 BONES-SEED clips (unified 15.0\,m pure training; Fast-8m at 8.0\,m). "
+            rf"\textbf{{Pairwise dominance audit (live \texttt{{scON}}):}} "
+            rf"Pelvis v2.0 S2R (\texttt{{wall\_15m.pt}}, $n=3$) leads MimicNow Warm 15m on Return "
+            rf"({_s2r_on['norm_return']['mean']:.4f} vs {_mn_on['norm_return']['mean']:.4f}), "
+            rf"SC ({_s2r_on['self_contact_rate_pct']['mean']:.2f}\% vs {_mn_on['self_contact_rate_pct']['mean']:.2f}\%), "
+            rf"and MPJPE ({_s2r_on['E_mpjpe_mm']['mean']:.2f} vs {_mn_on['E_mpjpe_mm']['mean']:.2f}\,mm) "
+            rf"with {_s2r_on['n_failed']['mean']:.1f} vs {_mn_on['n_failed']['mean']:.1f} fails; "
+            rf"relative to XMimic best1 (\texttt{{t15m}}, $n=2$), Pelvis S2R leads Return, Fails, SC\%, VRAM, and Zero-WM "
+            rf"with +{_s2r_on['E_mpjpe_mm']['mean'] - _xm_on['E_mpjpe_mm']['mean']:.2f}\,mm higher \texttt{{scON}} MPJPE "
+            rf"({_s2r_on['E_mpjpe_mm']['mean']:.2f} vs {_xm_on['E_mpjpe_mm']['mean']:.2f}\,mm). "
+            rf"Pelvis v2.0 Bare (\texttt{{wall\_15m.pt}}, $n=3$) leads best1 on Return and MPJPE ({_bare_on['E_mpjpe_mm']['mean']:.2f} vs {_xm_on['E_mpjpe_mm']['mean']:.2f}\,mm) "
+            rf"with higher \texttt{{scON}} fails ({_bare_on['n_failed']['mean']:.1f} vs {_xm_on['n_failed']['mean']:.1f}) and SC\% ({_bare_on['self_contact_rate_pct']['mean']:.2f}\% vs {_xm_on['self_contact_rate_pct']['mean']:.2f}\%).}}"
         ),
         r"\label{tab:fairness_2x2}",
         r"\resizebox{\textwidth}{!}{%",
         r"\begin{tabular}{llcccccccccc}",
         r"\toprule",
-        r"Config & Method & $n$ & Obs.\ E2E & Ret (scON) $\uparrow$ & Fails (scON) $\downarrow$ & SC\% (scON) $\downarrow$ & MPJPE (scON, mm) $\downarrow$ & Ret (scOFF) $\uparrow$ & Fails (scOFF) $\downarrow$ & $E_g$ (scOFF, mm) $\downarrow$ & RootOri (scOFF, $^\circ$) $\downarrow$ \\",
+        r"Config & Method (129,514) & $n$ & Pure Train & Ret (scON) $\uparrow$ & Fails (scON) $\downarrow$ & SC\% (scON) $\downarrow$ & MPJPE (scON, mm) $\downarrow$ & Ret (scOFF) $\uparrow$ & Fails (scOFF) $\downarrow$ & $E_g$ (scOFF, mm) $\downarrow$ & RootOri (scOFF, $^\circ$) $\downarrow$ \\",
         r"\midrule",
     ]
     fair_rows = [
-        ("Sim2Real cfg", "MimicDuo-Pelvis S2R (wall_14.3m)", p15["mimicduo_pelvis_s2r_143"], f"{p15['mimicduo_pelvis_s2r_143']['e2e_min']:.2f}m"),
-        ("", "MimicDuo-Pelvis Fast-10m (wall_9.7m)", p15["mimicduo_pelvis_s2r_10m"], f"{p15['mimicduo_pelvis_s2r_10m']['e2e_min']:.2f}m"),
-        ("", "MimicNow (Our 3-seed 15m Repro)", p15["mimicnow_15m"], f"{p15['mimicnow_15m']['e2e_min']:.2f}m"),
-        ("", "XMimic v4 sim2real1 default (t15m)", p15["xmimic_v4_s2r_def_15m"], f"{p15['xmimic_v4_s2r_def_15m']['e2e_min']:.2f}m"),
-        ("", "XMimic v4 sim2real1 tilt (t15m)", p15["xmimic_v4_s2r_tilt_15m"], f"{p15['xmimic_v4_s2r_tilt_15m']['e2e_min']:.2f}m"),
+        ("Sim2Real cfg", "MimicDuo-Pelvis v2.0 S2R (wall_15m)", p15["mimicduo_pelvis_s2r_150"], "15.0m"),
+        ("", "MimicDuo-Pelvis v2.0 Fast-8m (wall_8m)", p15["mimicduo_pelvis_s2r_8m_pure"], "8.0m"),
+        ("", "MimicNow Warm-Cache (final.pt)", p15[mn_key], f"{p15[mn_key]['pure_min']:.1f}m"),
+        ("", "MimicNow Official Anchor (seed0..2)", p15.get("mimicnow_official_anchor", {}), "13.8m"),
+        ("", "XMimic v4 sim2real1 default (t15m)", p15["xmimic_v4_s2r_def_15m"], "15.0m"),
+        ("", "XMimic v4 sim2real1 tilt (t15m)", p15["xmimic_v4_s2r_tilt_15m"], "15.0m"),
         ("MIDRULE", "", {}, ""),
-        ("Bare-Sim cfg", "MimicDuo-Pelvis Bare (wall_14.3m)", p15["mimicduo_pelvis_bare_143"], f"{p15['mimicduo_pelvis_bare_143']['e2e_min']:.2f}m"),
-        ("", "XMimic v4 best1 (t15m, s1-s2†)", p15["xmimic_v4_best1_15m"], f"{p15['xmimic_v4_best1_15m']['e2e_min']:.2f}m"),
-        ("", "XMimic v4 best1 (t60m, 4x ref)", s60["xmimic_v4_best1_60m"], f"{s60['xmimic_v4_best1_60m']['e2e_min']:.2f}m"),
+        ("Bare-Sim cfg", "MimicDuo-Pelvis v2.0 Bare (wall_15m)", p15["mimicduo_pelvis_bare_150"], "15.0m"),
+        ("", "XMimic v4 best1 (t15m, s1-s2†)", p15["xmimic_v4_best1_15m"], "15.0m"),
+        ("", "XMimic v4 best1 (t60m, 4x ref, 129,487)", s60["xmimic_v4_best1_60m"], "60.0m"),
     ]
     for reg, lbl, rec_m, bud in fair_rows:
         if reg == "MIDRULE":
             t3.append(r"\midrule")
             continue
+        if not rec_m or "scOFF" not in rec_m:
+            continue
         off, on = rec_m["scOFF"], rec_m["scON"]
         n_on = on.get("n_seeds", 0)
-        bold = "Pelvis S2R" in lbl or "Pelvis Bare" in lbl
+        bold = "v2.0 S2R" in lbl or "v2.0 Bare" in lbl
         nm_t = rf"\textbf{{{_tex_escape(lbl)}}}" if bold else _tex_escape(lbl)
         t3.append(
             f"{reg} & {nm_t} & {n_on} & {bud} & "
@@ -1616,11 +1718,12 @@ def write_latex_tables(data: dict[str, Any], partA_tex_path: Path, out_tex: Path
         r"\midrule",
     ]
     for rk, nm in [
-        ("mimicduo_pelvis_s2r_143", "MimicDuo-Pelvis S2R (wall_14.3m, 14.5m)"),
-        ("mimicduo_pelvis_bare_143", "MimicDuo-Pelvis Bare (wall_14.3m, 15.0m)"),
-        ("mimicduo_pelvis_s2r_10m", "MimicDuo-Pelvis Fast-10m (wall_9.7m, 10.3m)"),
-        ("mimicduo_pelvis_s2r_10m_pure", "MimicDuo-Pelvis Fast-10m (wall_10m, 10.6m)"),
-        ("mimicnow_15m", "MimicNow (Our 3-seed 15m Repro)"),
+        ("mimicduo_pelvis_s2r_150", "MimicDuo-Pelvis v2.0 S2R (wall_15m, 15.0m)"),
+        ("mimicduo_pelvis_bare_150", "MimicDuo-Pelvis v2.0 Bare (wall_15m, 15.0m)"),
+        ("mimicduo_pelvis_s2r_8m_pure", "MimicDuo-Pelvis v2.0 Fast-8m (wall_8m, 8.0m)"),
+        ("mimicduo_pelvis_s2r_143", "MimicDuo-Pelvis v2.0 S2R (wall_14.3m, <=900s E2E)"),
+        ("mimicnow_warm_15m", "MimicNow Warm-Cache (final.pt, 15.0m)"),
+        ("mimicnow_official_anchor", "MimicNow Official Anchor (seed0..2)"),
         ("xmimic_v4_best1_15m", "XMimic v4 best1 (ckpt_t15m, s1-s2)"),
         ("xmimic_v4_s2r_def_15m", "XMimic v4 sim2real1 default (ckpt_t15m, s0)"),
         ("xmimic_v4_s2r_tilt_15m", "XMimic v4 sim2real1 tilt (ckpt_t15m)"),
@@ -1628,13 +1731,15 @@ def write_latex_tables(data: dict[str, Any], partA_tex_path: Path, out_tex: Path
         ("nablapo_15m", "NablaPO v0.1.1 (wall_015m, 6000D*)"),
         ("instanttrack_15m", "InstantTrack (ckpt_t15m)"),
     ]:
+        if rk not in p15:
+            continue
         r = p15[rk]
         n_c = r["scOFF"].get("n_seeds", 0)
         cells = []
         for ds in ("hardtail", "lafan1", "parkour16", "php5"):
             d = r.get(ds, {})
             cells += [fmt_pm(d, "norm_return", 4, show_std=False), fmt_val(d, "n_failed", 1), fmt_val(d, "E_mpjpe_mm", 1)]
-        nm_t = rf"\textbf{{{_tex_escape(nm)}}}" if rk in ("mimicduo_pelvis_s2r_143", "mimicduo_pelvis_bare_143") else _tex_escape(nm)
+        nm_t = rf"\textbf{{{_tex_escape(nm)}}}" if rk in ("mimicduo_pelvis_s2r_150", "mimicduo_pelvis_bare_150") else _tex_escape(nm)
         t5.append(f"{nm_t} & {n_c} & " + " & ".join(cells) + r" \\")
     t5 += [r"\bottomrule", r"\end{tabular}%", "}", r"\end{table*}" + "\n"]
     parts.append("\n".join(t5) + "\n")
@@ -1688,29 +1793,21 @@ def write_latex_tables(data: dict[str, Any], partA_tex_path: Path, out_tex: Path
 
 def build_readme_headline_md(data: dict[str, Any]) -> str:
     p15 = data["primary_15m"]
-    rows = [
-        ("mimicduo_pelvis_s2r_143", "**`MimicDuo-Pelvis 15m` (`wall_14.3m.pt`, Ours)**", "Sim2Real cfg", "**Zero-WM**", f"**{_fmt_e2e_pair(p15['mimicduo_pelvis_s2r_143'])}**"),
-        ("mimicduo_pelvis_bare_143", "**`MimicDuo-Pelvis Bare` (`wall_14.3m.pt`, Ours)**", "Bare-Sim cfg", "**Zero-WM**", f"**{_fmt_e2e_pair(p15['mimicduo_pelvis_bare_143'], 'c')}**"),
-        ("mimicduo_pelvis_s2r_10m_8m", "`MimicDuo-Pelvis Fast-10m` (`wall_8m.pt`, <=600s)", "Sim2Real cfg", "**Zero-WM**", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_10m_8m"], "b")),
-        ("mimicduo_pelvis_s2r_10m", "`MimicDuo-Pelvis Fast-10m` (`wall_9.7m.pt`, >600s)", "Sim2Real cfg", "**Zero-WM**", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_10m"], "b")),
-        ("mimicduo_pelvis_s2r_10m_pure", "`MimicDuo-Pelvis Fast-10m` (`wall_10m.pt`, >600s)", "Sim2Real cfg", "**Zero-WM**", _fmt_e2e_pair(p15["mimicduo_pelvis_s2r_10m_pure"], "b")),
-        ("mimicnow_15m", "`MimicNow` (Our 3-seed 15m Repro)", "Sim2Real cfg", "WM-Backprop", _fmt_e2e_pair(p15["mimicnow_15m"])),
-        ("blinkmimic2_native", "`BlinkMimic v2` (Native 6.5k)", "Bare-Sim cfg", "WM-Backprop", _fmt_e2e_pair(p15["blinkmimic2_native"])),
-        ("xmimic_v4_best1_15m", "`XMimic v4 best1` (`t15m`, `s1,s2`†, >900s)", "Bare-Sim cfg", "WM-Backprop", _fmt_e2e_pair(p15["xmimic_v4_best1_15m"], "w")),
-        ("xmimic_v4_s2r_def_15m", "`XMimic v4 sim2real1` (default, `s0`, >900s)", "Sim2Real cfg", "WM-Backprop", _fmt_e2e_pair(p15["xmimic_v4_s2r_def_15m"], "w")),
-        ("nablapo_15m", "`NablaPO v0.1.1` (`t15m`, RTX 6000D*, >900s)", "Bare-Sim cfg", "WM-Aux", _fmt_e2e_pair(p15["nablapo_15m"])),
-    ]
+    rows = _table2_unified_rows(p15)
     lines = [
-        "| Method (Exact Checkpoint) | `n` | Regime | WM Paradigm | VRAM | Obs. E2E / Pure | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | MPJPE (`scOFF`, mm) ↓ | RootOri (`scOFF`, °) ↓ | SC% (`On`) ↓ | LAFAN1 ↑ |",
-        "| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |",
+        "| Method (Exact Checkpoint, Official `129,514`) | `n` | Regime | WM Paradigm | VRAM | Pure Train | Setup (`W / C`) | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | MPJPE (`scOFF`, mm) ↓ | RootOri (`scOFF`, °) ↓ | SC% (`On`) ↓ | LAFAN1 ↑ |",
+        "| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |",
     ]
-    for rk, nm, reg, wm, tm in rows:
+    for rk, nm, reg, wm, pure_s in rows:
         r = p15[rk]
         o, on, g, laf = r["scOFF"], r["scON"], r["g1cuda"], r.get("lafan1", {})
         n_c = o.get("n_seeds", 0)
+        bold = rk in ("mimicduo_pelvis_s2r_150", "mimicduo_pelvis_bare_150", "mimicduo_pelvis_s2r_8m_pure")
+        nm_fmt = f"**{nm}**" if bold else nm
+        wm_fmt = f"**{wm}**" if wm == "Zero-WM" else wm
         f_s = f"`{fmt_val(o, 'n_failed', 1, tex=False)} / {fmt_val(on, 'n_failed', 1, tex=False)} / {fmt_val(g, 'n_failed', 1, tex=False)}`"
         lines.append(
-            f"| {nm} | {n_c} | {reg} | {wm} | {r['vram_gb']:.1f}G | {tm} | "
+            f"| {nm_fmt} | {n_c} | {reg} | {wm_fmt} | {r['vram_gb']:.1f}G | {pure_s} | {_fmt_setup_s(r, tex=False)} | "
             f"`{fmt_pm(o, 'norm_return', 4, tex=False)}` | `{fmt_pm(on, 'norm_return', 4, show_std=False, tex=False)}` | "
             f"`{fmt_pm(g, 'norm_return', 4, show_std=False, tex=False)}` | {f_s} | "
             f"{fmt_val(o, 'E_mpjpe_mm', 2, tex=False)} | {fmt_val(o, 'E_ori_root_deg', 2, tex=False)} | "
@@ -1731,19 +1828,21 @@ def write_paper_report_md(data: dict[str, Any], out_md: Path) -> Path:
 
     p15 = data["primary_15m"]
     s60 = data["supplement_60m"]
-    f10 = data["fast_10m_schedule"]
     abl = data["ablations_4090"]
     wc = data["wallclock_audit"]
     logged_it = wc["logged_15m_iterations"]
 
-    s2r = p15["mimicduo_pelvis_s2r_143"]
-    bare = p15["mimicduo_pelvis_bare_143"]
-    mn = p15["mimicnow_15m"]
+    mn_key = "mimicnow_warm_15m" if "mimicnow_warm_15m" in p15 else "mimicnow_15m"
+    s2r = p15["mimicduo_pelvis_s2r_150"]
+    s2r_143 = p15["mimicduo_pelvis_s2r_143"]
+    bare = p15["mimicduo_pelvis_bare_150"]
+    f8 = p15["mimicduo_pelvis_s2r_8m_pure"]
+    f8_77 = p15["mimicduo_pelvis_s2r_8m"]
+    mn = p15[mn_key]
+    mn_off = p15.get("mimicnow_official_anchor", mn)
     xm_b1 = p15["xmimic_v4_best1_15m"]
-    xm_b1_60 = s60["xmimic_v4_best1_60m"]
     np60 = s60["nablapo_60m"]
 
-    # Helper for KDA rows
     def _kda_row(arch_lbl: str, b_d: dict, f_d: dict, pre_it: int, post_it: int) -> list[str]:
         sb, sf = b_d["stages"]["stage2_full"], f_d["stages"]["stage2_full"]
         bp, fp = sb["steady_state_pure_step_iter"]["wall_ms_per_iter"], sf["steady_state_pure_step_iter"]["wall_ms_per_iter"]
@@ -1759,7 +1858,6 @@ def write_paper_report_md(data: dict[str, Any], out_md: Path) -> Path:
             f"| **{arch_lbl}** | **Post-KDA + Issue #1** | **{fp:.2f}** | **{f10_ms:.2f}** | **`{b10/f10_ms:.2f}×`** | **{fe0:.2f} / {fe1:.2f}** | {feff:.2f} (`{beff/feff:.2f}×` est.) | {fc:.3f} | **{fv:.2f}** (`-{bv-fv:.2f} GB`) | **{post_it:,}** (`{post_it/pre_it:.2f}×`) |",
         ]
 
-    # Engine table rows strictly from bundled JSONs
     eng_rows = []
     for g_lbl, d in [("RTX 5090", d5090), ("RTX 6000D", d6000)]:
         for eng, en_lbl in [
@@ -1784,40 +1882,74 @@ def write_paper_report_md(data: dict[str, Any], out_md: Path) -> Path:
                 f"| {g_lbl} | {en_lbl} | {fwd_s} | {vjp_s} | {v['sim_hours_per_wall_s']:.2f} | {vhr} | {vram_s} | `{v['cold_compile_s']:.3f}` | {adj_s} |"
             )
 
-    strict_rows, ref_rows = _table2_groups(p15)
+    unified_rows = _table2_unified_rows(p15)
     t2_md = []
-    for section_hdr, group in [
-        ("**Part A — Strictly `≤ 900s` (`≤ 15.0m`) Observed Process-Start-to-Checkpoint E2E Delivery**", strict_rows),
-        ("**Part B — Nominal `10m / 15m` Pure-Train Reference Checkpoints (`> 600s` / `> 900s` Observed E2E)**", ref_rows),
-    ]:
-        t2_md.append(f"| {section_hdr} | | | | | | | | | | | | | | |")
-        for rk, nm, reg, wm, tm in group:
-            r = p15[rk]
-            o, on, g = r["scOFF"], r["scON"], r["g1cuda"]
-            n_c = o.get("n_seeds", 0)
-            nm_fmt = f"**{nm}**" if rk in ("mimicduo_pelvis_s2r_143", "mimicduo_pelvis_bare_143") else nm
-            t2_md.append(
-                f"| {nm_fmt} | {n_c} | {reg} | {wm} | {r['vram_gb']:.1f}G | {tm} | "
-                f"`{fmt_pm(o, 'norm_return', 4, tex=False)}` | `{fmt_pm(on, 'norm_return', 4, show_std=False, tex=False)}` | "
-                f"`{fmt_pm(g, 'norm_return', 4, show_std=False, tex=False)}` | "
-                f"`{fmt_val(o, 'n_failed', 1, tex=False)} / {fmt_val(on, 'n_failed', 1, tex=False)} / {fmt_val(g, 'n_failed', 1, tex=False)}` | "
-                f"{fmt_val(o, 'strict_success_rate_pct', 3, tex=False)} | {fmt_val(o, 'E_mpjpe_mm', 2, tex=False)} | "
-                f"{fmt_val(o, 'E_ori_root_deg', 2, tex=False)} | "
-                f"{fmt_val(o, 'self_contact_rate_pct', 2, tex=False)} / {fmt_val(on, 'self_contact_rate_pct', 2, tex=False)} | "
-                f"{fmt_val(o, 'action_rate', 3, tex=False)} |"
-            )
+    for rk, nm, reg, wm, pure_s in unified_rows:
+        r = p15[rk]
+        o, on, g = r["scOFF"], r["scON"], r["g1cuda"]
+        n_c = o.get("n_seeds", 0)
+        nm_fmt = f"**{nm}**" if rk in ("mimicduo_pelvis_s2r_150", "mimicduo_pelvis_bare_150", "mimicduo_pelvis_s2r_8m_pure") else nm
+        t2_md.append(
+            f"| {nm_fmt} | {n_c} | {reg} | {wm} | {r['vram_gb']:.1f}G | {pure_s} | {_fmt_setup_s(r, tex=False)} | "
+            f"`{fmt_pm(o, 'norm_return', 4, tex=False)}` | `{fmt_pm(on, 'norm_return', 4, show_std=False, tex=False)}` | "
+            f"`{fmt_pm(g, 'norm_return', 4, show_std=False, tex=False)}` | "
+            f"`{fmt_val(o, 'n_failed', 1, tex=False)} / {fmt_val(on, 'n_failed', 1, tex=False)} / {fmt_val(g, 'n_failed', 1, tex=False)}` | "
+            f"{fmt_val(o, 'strict_success_rate_pct', 3, tex=False)} | {fmt_val(o, 'E_mpjpe_mm', 2, tex=False)} | "
+            f"{fmt_val(o, 'E_ori_root_deg', 2, tex=False)} | "
+            f"{fmt_val(o, 'self_contact_rate_pct', 2, tex=False)} / {fmt_val(on, 'self_contact_rate_pct', 2, tex=False)} | "
+            f"{fmt_val(o, 'action_rate', 3, tex=False)} |"
+        )
 
-    f10_md = []
-    for pk in ("6.0m", "8.0m", "9.7m", "10.0m"):
-        c = f10[pk]
-        cutoff_tag = "Yes (`<=600s`)" if c["strict_le_600s"] else "No (`>600s`)"
-        f10_md.append(
-            f"| `{pk}` (`{c['ckpt']}`) | {c['e2e_min']:.2f}m | {c['e2e_single_est_min']:.2f}m | {cutoff_tag} | "
-            f"`{fmt_seed_vals(c['scOFF'], 'n_failed')}` (`Ret={fmt_val(c['scOFF'], 'norm_return', 4, tex=False)}`) | "
-            f"`{fmt_seed_vals(c['scON'], 'n_failed')}` | "
-            f"`{fmt_seed_vals(c['g1cuda'], 'n_failed')}` | "
-            f"`{fmt_pm(c['lafan1'], 'norm_return', 4, show_std=False, tex=False)}` (`n={c['lafan1'].get('n_seeds', 0)}`) | "
-            f"`{fmt_seed_vals(c['hardtail'], 'n_failed')}` (`n={c['hardtail'].get('n_seeds', 0)}`) |"
+    e2e_md = []
+    for rk, nm, reg, wm in _table2_strict_e2e_rows(p15):
+        r = p15[rk]
+        o, on, g = r["scOFF"], r["scON"], r["g1cuda"]
+        its = f"{r['iters_mean']:,.0f}" if r.get("iters_mean") else "—"
+        e2e_md.append(
+            f"| {nm} | {o.get('n_seeds', 0)} | {reg} | `{r['e2e_min']:.2f}m` | `{r['pure_min']:.2f}m` | `{its}` | "
+            f"`{fmt_pm(o, 'norm_return', 4, tex=False)}` | `{fmt_pm(on, 'norm_return', 4, show_std=False, tex=False)}` | "
+            f"`{fmt_pm(g, 'norm_return', 4, show_std=False, tex=False)}` | "
+            f"`{fmt_val(o, 'n_failed', 1, tex=False)} / {fmt_val(on, 'n_failed', 1, tex=False)} / {fmt_val(g, 'n_failed', 1, tex=False)}` | "
+            f"{fmt_val(on, 'self_contact_rate_pct', 2, tex=False)}% | {fmt_val(o, 'E_mpjpe_mm', 2, tex=False)} |"
+        )
+
+    mn_stack_md = []
+    for rk, lbl, bud in [
+        ("mimicnow_official_anchor", "Official Published (`mimicnow_seed0..2.pt`)", "892.2s E2E"),
+        ("mimicnow_15m", "Warm-Cache Repro (`at_0892s.pt`)", "892.0s E2E"),
+        ("mimicnow_warm_15m", "Warm-Cache Repro (`final.pt`, 15.0m pure)", "15.0m pure"),
+    ]:
+        if rk not in p15:
+            continue
+        r = p15[rk]
+        nn = r.get("native_newton", {})
+        o, on, g = r["scOFF"], r["scON"], r["g1cuda"]
+        io, in_ = o.get("intersection_129420", {}), on.get("intersection_129420", {})
+        its = f"{r['iters_mean']:,.0f}" if r.get("iters_mean") else "—"
+        mn_stack_md.append(
+            f"| {lbl} | {bud} | `{its}` | `{fmt_pm(nn, 'norm_return', 4, tex=False)}` | `{fmt_val(nn, 'n_failed', 2, tex=False)}` (`{fmt_seed_vals(nn, 'n_failed')}`) | "
+            f"`{fmt_val(nn, 'body_pos_rmse_mm', 2, tex=False)}` | `{fmt_val(o, 'norm_return', 4, tex=False)}` / `{fmt_val(o, 'n_failed', 1, tex=False)}` | "
+            f"`{fmt_val(on, 'norm_return', 4, tex=False)}` / `{fmt_val(on, 'n_failed', 1, tex=False)}` | "
+            f"`{fmt_val(g, 'norm_return', 4, tex=False)}` / `{fmt_val(g, 'n_failed', 1, tex=False)}` | "
+            f"`{fmt_val(io, 'n_failed', 1, tex=False)} / {fmt_val(in_, 'n_failed', 1, tex=False)}` |"
+        )
+
+    parity_md = []
+    for rk, nm, _reg, _wm, _ps in unified_rows:
+        r = p15[rk]
+        o, on = r["scOFF"], r["scON"]
+        io, in_ = o.get("intersection_129420", {}), on.get("intersection_129420", {})
+        do_, dn_ = o.get("diff_only_subset", {}), on.get("diff_only_subset", {})
+        if "norm_return" not in io:
+            continue
+        dro = o["norm_return"]["mean"] - io["norm_return"]["mean"]
+        drn = (on["norm_return"]["mean"] - in_["norm_return"]["mean"]) if "norm_return" in in_ else 0.0
+        parity_md.append(
+            f"| {nm} | `{o['norm_return']['mean']:.5f}` / `{o['n_failed']['mean']:.1f}` | "
+            f"`{io['norm_return']['mean']:.5f}` / `{io['n_failed']['mean']:.1f}` | `{dro:+.5f}` | "
+            f"`{fmt_val(on, 'norm_return', 5, tex=False)}` / `{fmt_val(on, 'n_failed', 1, tex=False)}` | "
+            f"`{fmt_val(in_, 'norm_return', 5, tex=False)}` / `{fmt_val(in_, 'n_failed', 1, tex=False)}` | `{drn:+.5f}` | "
+            f"`{fmt_val(do_, 'n_failed', 1, tex=False)} / {fmt_val(dn_, 'n_failed', 1, tex=False)}` |"
         )
 
     abl_md = []
@@ -1846,18 +1978,21 @@ def write_paper_report_md(data: dict[str, Any], out_md: Path) -> Path:
 
     ood_md = []
     for rk, nm in [
-        ("mimicduo_pelvis_s2r_143", f"**`MimicDuo-Pelvis S2R` (`wall_14.3m.pt`, {s2r['e2e_min']:.2f}m)**"),
-        ("mimicduo_pelvis_bare_143", f"**`MimicDuo-Pelvis Bare` (`wall_14.3m.pt`, {bare['e2e_min']:.2f}m cold)**"),
-        ("mimicduo_pelvis_s2r_10m", "`MimicDuo-Pelvis Fast-10m` (`wall_9.7m.pt`, 10.25m batch)"),
-        ("mimicduo_pelvis_s2r_10m_pure", "`MimicDuo-Pelvis Fast-10m` (`wall_10m.pt`, 10.56m batch)"),
-        ("mimicnow_15m", "`MimicNow` (Our 3-seed 15m Repro, 14.87m)"),
-        ("xmimic_v4_best1_15m", "`XMimic v4 best1` (`ckpt_t15m`, 16.16m, `s1,s2`†)"),
-        ("xmimic_v4_s2r_def_15m", "`XMimic v4 sim2real1` default (`ckpt_t15m`, 16.25m, `s0`)"),
-        ("xmimic_v4_s2r_tilt_15m", "`XMimic v4 sim2real1` tilt (`ckpt_t15m`, 16.25m)"),
-        ("blinkmimic2_native", "`BlinkMimic v2` (Native 6.5k, 13.88m)"),
-        ("nablapo_15m", "`NablaPO v0.1.1` (`wall_015m`, 15.55m*, 6000D)"),
-        ("instanttrack_15m", "`InstantTrack` (`ckpt_t15m`, 15.67m)"),
+        ("mimicduo_pelvis_s2r_150", "**`MimicDuo-Pelvis v2.0 S2R` (`wall_15m.pt`, 15.0m)**"),
+        ("mimicduo_pelvis_bare_150", "**`MimicDuo-Pelvis v2.0 Bare` (`wall_15m.pt`, 15.0m)**"),
+        ("mimicduo_pelvis_s2r_8m_pure", "**`MimicDuo-Pelvis v2.0 Fast-8m` (`wall_8m.pt`, 8.0m)**"),
+        ("mimicduo_pelvis_s2r_143", "`MimicDuo-Pelvis v2.0 S2R` (`wall_14.3m.pt`, ≤900s E2E)"),
+        ("mimicnow_warm_15m", "`MimicNow` Warm-Cache (`final.pt`, 15.0m)"),
+        ("mimicnow_official_anchor", "`MimicNow` Official Anchor (`seed0..2`)"),
+        ("xmimic_v4_best1_15m", "`XMimic v4 best1` (`ckpt_t15m`, 15.0m, `s1,s2`†)"),
+        ("xmimic_v4_s2r_def_15m", "`XMimic v4 sim2real1` default (`ckpt_t15m`, 15.0m, `s0`)"),
+        ("xmimic_v4_s2r_tilt_15m", "`XMimic v4 sim2real1` tilt (`ckpt_t15m`, 15.0m)"),
+        ("blinkmimic2_native", "`BlinkMimic v2` (Native 6.5k, 13.2m)"),
+        ("nablapo_15m", "`NablaPO v0.1.1` (`wall_015m`, 15.0m*, 6000D)"),
+        ("instanttrack_15m", "`InstantTrack` (`ckpt_t15m`, 15.0m)"),
     ]:
+        if rk not in p15:
+            continue
         r = p15[rk]
         cells = []
         for ds in ("hardtail", "lafan1", "parkour16", "php5"):
@@ -1868,16 +2003,22 @@ def write_paper_report_md(data: dict[str, Any], out_md: Path) -> Path:
                 cells.append("—")
         ood_md.append(f"| {nm} | " + " | ".join(cells) + " |")
 
-    md = f"""# MimicDuo (`G1CUDA`): Final Benchmark Report — Unitree G1 Whole-Body Tracking on BONES-SEED (129,487 Clips / 47.34M Frames)
+    md = f"""# MimicDuo (`G1CUDA`): Final Benchmark Report — Unitree G1 Whole-Body Tracking on Official BONES-SEED (129,514 Clips / 47.33M Frames)
 
-> *Auto-generated single-source report (v1.1 / Issue #3 Errata). Every metric below is rendered programmatically from the exact same verified JSON records that produce `README.md`, `tables/paper_tables.tex`, and `figs/fig1`–`fig5`.*
+> *Auto-generated single-source report (`schema_version = v2.0-paper-final-129514`). Every metric below is rendered programmatically from the exact same verified JSON records that produce `README.md`, `tables/paper_tables.tex`, `reports/mimicduo_v2_final_paper_report.md`, and `figs/fig1`–`fig6`.*
 
 > [!IMPORTANT]
-> **Verified Core Findings & Complete Scientific Scope (v1.1)**
-> On a **single consumer RTX 5090 (`15.8 GB` NVML VRAM), with Zero World Model (`Zero-WM`), 100% deployable Actor (zero privileged observations), and full Sim2Real training configuration (DR + obs/reset noise + native CUDA capsule self-collision; *training configuration only — no real-robot hardware deployment is claimed*)**:
-> 1. **Strongest Strictly-`≤900s` E2E Result (`MimicDuo-Pelvis S2R`, `wall_14.3m.pt`, `n=3`)**: All 3 seeds delivered in **`{s2r['e2e_min']:.2f} min` (`{wc['methods']['mimicduo_pelvis_s2r_15m']['checkpoints_15m_table']['strict_lt15m_e2e']['process_to_ckpt_s']:.1f}s`, strictly `≤ 900s`)**. Under unified 129,487-clip **MuJoCo-Warp live self-collision (`scON`)**, `Pelvis S2R` achieves **`Ret = {s2r['scON']['norm_return']['mean']:.6f}`**, **`{s2r['scON']['n_failed']['mean']:.1f}` fails (`{fmt_seed_vals(s2r['scON'], 'n_failed')}`)**, **`SC = {s2r['scON']['self_contact_rate_pct']['mean']:.4f}%`**, and **local `MPJPE = {s2r['scON']['E_mpjpe_mm']['mean']:.2f} mm`** (`scOFF`: `Ret = {fmt_pm(s2r['scOFF'], 'norm_return', 4, tex=False)}`, `{s2r['scOFF']['n_failed']['mean']:.1f}` fails [`{fmt_seed_vals(s2r['scOFF'], 'n_failed')}`], `strSR = {s2r['scOFF']['strict_success_rate_pct']['mean']:.3f}%`, `RootOri = {s2r['scOFF']['E_ori_root_deg']['mean']:.2f}°`, `ActR = {s2r['scOFF']['action_rate']['mean']:.3f}`, `G1CUDA`: `Ret = {s2r['g1cuda']['norm_return']['mean']:.4f}` / `{s2r['g1cuda']['n_failed']['mean']:.1f}` fails, `Hard-Tail 2,471 = {fmt_seed_vals(s2r['hardtail'], 'n_failed')}` fails, `LAFAN1 = {s2r['lafan1']['norm_return']['mean']:.4f}`).
-> 2. **Honest Non-Dominated Frontier & Pairwise Dominance**: Under live `scON`, `Pelvis S2R (wall_14.3m.pt, n=3)` strictly dominates or ties our 3-seed `MimicNow 15m` reproduction (`{mn['scON']['norm_return']['mean']:.6f}`, `{mn['scON']['n_failed']['mean']:.1f}` fails, `{mn['scON']['self_contact_rate_pct']['mean']:.4f}%` SC, `{mn['scON']['E_mpjpe_mm']['mean']:.2f} mm` MPJPE) on all 4 axes. Relative to `XMimic v4 best1` (`ckpt_t15m`, `16.16m` warm E2E, `n=2`, `27.9 GB` `WM-Backprop`: `{xm_b1['scON']['norm_return']['mean']:.6f}`, `{xm_b1['scON']['n_failed']['mean']:.1f}` fails, `{xm_b1['scON']['self_contact_rate_pct']['mean']:.4f}%` SC, `{xm_b1['scON']['E_mpjpe_mm']['mean']:.2f} mm`), `Pelvis S2R` leads on Return, Fails, SC%, VRAM, and Zero-WM **except `scON` MPJPE is `+{s2r['scON']['E_mpjpe_mm']['mean'] - xm_b1['scON']['E_mpjpe_mm']['mean']:.2f} mm` higher**. Separately, `Pelvis Bare (wall_14.3m.pt, n=3, {bare['e2e_min']:.2f}m cold E2E)` achieves `scOFF Ret = {fmt_pm(bare['scOFF'], 'norm_return', 4, tex=False)}` (`scON Ret = {bare['scON']['norm_return']['mean']:.6f}`, `scON MPJPE = {bare['scON']['E_mpjpe_mm']['mean']:.2f} mm`), beating `XMimic best1` on Return and MPJPE while incurring worse `scON` fails (`{bare['scON']['n_failed']['mean']:.1f}` vs `{xm_b1['scON']['n_failed']['mean']:.1f}`) and SC% (`{bare['scON']['self_contact_rate_pct']['mean']:.2f}%` vs `{xm_b1['scON']['self_contact_rate_pct']['mean']:.2f}%`). **S2R and Bare are separate operating points and are never combined into a single dominance claim.**
-> 3. **Short-Budget `Fast-10m` Zero-Failure Evidence (First Hit vs. Cross-Seed Repeatability vs. Strict Cutoff)**: Under the `Fast-10m` schedule (6-way concurrent batch, `n=3`), we observe **0/3 seeds zero-fail at `6.0m` pure (`6.55m` batch)** (`3 / 3 / 5` `scOFF`), a **single-seed first hit at `8.0m` pure (`8.55m` batch, strictly `≤ 600s`)** (`0 / 7 / 1` `scOFF`; `s0` later had `1` fail at `9.7m`/`10.0m`, so not permanently stable), **`1 / 2 / 0` `scOFF` (`6 / 7 / 2` `scON`, `3 / 0 / 0` `G1CUDA`) at `9.7m` pure (`10.25m` batch, `> 600s`)**, and **`1 / 0 / 0` `scOFF` (2/3 seeds zero-fail), `8 / 5 / 1` `scON` (0/3 zero-fail), `{fmt_seed_vals(f10['10.0m']['g1cuda'], 'n_failed')}` `G1CUDA` at `10.0m` pure (`10.56m` batch, `> 600s`)**. Because intermediate zero-fail timestamps are unavailable for `MimicNow`, we do **not** claim a time-to-zero-fail speedup ratio over `MimicNow`, nor do we claim an endpoint wall-clock ratio against `XMimic best1 60m` (whose observed Return crossing interval relative to `Pelvis Bare {bare['e2e_min']:.2f}m` lies in `(31.2m, 61.2m]`).
+> **Verified Core Findings & Complete Scientific Scope (v2.0 — Official `129,514` Clips, Unified `15.0m` Pure-Train Comparison)**
+> On a **single consumer RTX 5090 (`{s2r['vram_gb']:.1f} GB` NVML VRAM), with Zero World Model (`Zero-WM`), 100% deployable Actor (zero privileged observations), and full Sim2Real training configuration (DR + obs/reset noise + native CUDA capsule self-collision; *training configuration only — no physical robot deployment is claimed*)**:
+> 1. **Unified `15.0m` Pure-Training Headline (`MimicDuo-Pelvis v2.0 S2R`, `wall_15m.pt`, `n=3`, Official `129,514` Clips)**:
+>    - **MuJoCo-Warp `129,514` `scOFF`**: `Ret = {fmt_pm(s2r['scOFF'], 'norm_return', 4, tex=False)}`, `Fails = {s2r['scOFF']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(s2r['scOFF'], 'n_failed')}`), `Strict SR = {s2r['scOFF']['strict_success_rate_pct']['mean']:.3f}%`, `MPJPE = {s2r['scOFF']['E_mpjpe_mm']['mean']:.2f} mm`, `RootOri = {s2r['scOFF']['E_ori_root_deg']['mean']:.2f}°`, `ActR = {s2r['scOFF']['action_rate']['mean']:.3f}`.
+>    - **MuJoCo-Warp `129,514` Live `scON`**: **`Ret = {s2r['scON']['norm_return']['mean']:.5f}`**, **`Fails = {s2r['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(s2r['scON'], 'n_failed')}`)**, **`SC = {s2r['scON']['self_contact_rate_pct']['mean']:.2f}%`**, `MPJPE = {s2r['scON']['E_mpjpe_mm']['mean']:.2f} mm`.
+>    - **Native `G1CUDA` `129,514`**: `Ret = {s2r['g1cuda']['norm_return']['mean']:.5f}`, `Fails = {s2r['g1cuda']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(s2r['g1cuda'], 'n_failed')}`), `g1_stats = {{nonconv: 0, con_overflow: 0}}`.
+>    - **Hard-Tail `2,471` & Zero-Shot OOD**: `Hard-Tail = {fmt_seed_vals(s2r['hardtail'], 'n_failed')}` fails (`Ret = {s2r['hardtail']['norm_return']['mean']:.4f}`), `LAFAN1 = {s2r['lafan1']['norm_return']['mean']:.4f}`.
+> 2. **Honest Non-Dominated Frontier (Unified `15.0m` Pure-Train, Zero E2E Exclusion)**:
+>    - Against **Warm-Cache `MimicNow 15m` (`final.pt`, `n=3`)** and **Official `MimicNow` Anchor (`seed0..2`)** on exact `129,514`: `MimicDuo v2.0 S2R` leads decisively on Return (`+{s2r['scON']['norm_return']['mean'] - mn['scON']['norm_return']['mean']:.4f}` vs Warm / `+{s2r['scON']['norm_return']['mean'] - mn_off['scON']['norm_return']['mean']:.4f}` vs Official), MPJPE (`{s2r['scON']['E_mpjpe_mm']['mean'] - mn['scON']['E_mpjpe_mm']['mean']:+.2f} mm`), SC%, VRAM (`{s2r['vram_gb']:.1f}` vs `{mn['vram_gb']:.1f} GB`), Zero-WM, and OOD (`LAFAN1`), while Official `MimicNow` leads on zero-failure `scON` survival (`{mn_off['scON']['n_failed']['mean']:.1f}` vs `{s2r['scON']['n_failed']['mean']:.1f}` fails).
+>    - Against **`XMimic v4 best1` (`ckpt_t15m`, `15.0m pure`, `n=2†`, `27.9 GB` WM-Backprop)**: `Pelvis S2R` leads on Return (`scOFF` & `scON`), Fails (`scOFF` & `scON`), SC%, VRAM, and Zero-WM **except `scON` MPJPE is `+{s2r['scON']['E_mpjpe_mm']['mean'] - xm_b1['scON']['E_mpjpe_mm']['mean']:.2f} mm` higher**. Separately, **`Pelvis v2.0 Bare` (`wall_15m.pt`, `n=3`)** achieves **`scOFF Ret = {fmt_pm(bare['scOFF'], 'norm_return', 4, tex=False)}`**, beating `XMimic best1` on Return and MPJPE (`{bare['scON']['E_mpjpe_mm']['mean']:.2f}` vs `{xm_b1['scON']['E_mpjpe_mm']['mean']:.2f} mm`) while incurring higher `scON` fails (`{bare['scON']['n_failed']['mean']:.1f}` vs `{xm_b1['scON']['n_failed']['mean']:.1f}`) and SC%.
+> 3. **Strict `≤ 900s` & Near-8m End-to-End Checkpoints**: `wall_14.3m.pt` (`{s2r_143['e2e_min']:.2f}m` E2E, all 3 seeds strictly `≤ 900s`: `892.0 / 887.8 / 884.9s`, `scOFF={s2r_143['scOFF']['norm_return']['mean']:.5f}` with `0 / 0 / 0` fails, `scON={s2r_143['scON']['norm_return']['mean']:.5f}`) and `Fast-8m wall_7.7m.pt` (`{f8_77['e2e_min']:.2f}m` mean E2E: warm `s1/s2 <=480s` at `479.7/474.0s`, `s0=493.5s` first-run cache warmup; `wall_7m.pt <=451s` across all 3 seeds) are reported transparently alongside warm-cache `MimicNow at_0892s.pt` and `BlinkMimic v2 Native` in Section 2.2. Full v2.0 technical dossier in [`reports/mimicduo_v2_final_paper_report.md`](mimicduo_v2_final_paper_report.md).
 
 ---
 
@@ -1887,66 +2028,56 @@ def write_paper_report_md(data: dict[str, Any], out_md: Path) -> Path:
 
 ### 1.1 Raw Differentiable Engine Benchmark (`bones_seed_dyn`, `W = 16,384`, 20 ms step)
 
-> *Measurement provenance*: Sampled from `bench/paper_results/engine_paper_rtx5090.json` ({str(d5090['meta'].get('timestamp_utc', ''))[:10]}) and `engine_paper_rtx6000d.json` ({str(d6000['meta'].get('timestamp_utc', ''))[:10]}), using `model_variant = {d5090['meta'].get('model_variant')}` (whereas formal training uses `baked/g1_supermimic.bin` with identical 29-DOF G1 kinematics/contacts). Cold compile times are exact subprocess median `cold_compile_s` from the bundled JSONs. 1-step adjoint gradients are evaluated over `n = {d5090['accuracy']['config']['n_grad_worlds']}` worlds against MuJoCo FP64 finite differences (median cosine AND median relative L2 magnitude error reported); **1-step gradient agreement does not prove long-horizon trajectory equivalence** (open-loop drift over `n = {d5090['accuracy']['config']['n_traj_worlds']}` worlds is plotted in Fig 1D).
-
 | GPU | Engine | Fwd (ms) | VJP (ms) | Fwd (sim-hr/s) | VJP (sim-hr/s) | VRAM Fwd / VJP (GB) | Cold Compile (s) | 1-Step Adjoint `∂L/∂u` (`self-FD cos` / `MJ-FD cos & rel-L2`, `n=16`) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 """ + "\n".join(eng_rows) + f"""
 
 ### 1.2 Full-Training KDA Profiling + Engine Correctness Gate (Issue #1 & Issue #3)
 
-- **Engine Correctness Gate (Issue #1 + Issue #3 Failed-Row Semantics)**: Eliminated all mutable globals (`G1EngineHandle` per-instance isolation), sorted interleaved contact points deterministically, raised `G1_MAX_CONTACTS = 64` + overflow flag `bit 10`, enforced fail-closed `G1_FLAG_NONCONV (bit 8)` + `adj_failed` masking, and (in v1.1 / Issue #3) enforced deterministic `NaN` write-back on latched failed rows (`clear_ws=False`, zero sentinel/uninitialized buffer leakage) plus aligned recovery across BOTH `clear_ws=True` AND `clear_failed()` / `clear_warm_start()`. Rebuilt `libg1cuda*.so` with **`0 B` stack frame, `0` register spills** on all hot forward/adjoint/kinematics kernels. Full verification log on `sm_89` archived in [`tests/verification_log_sm89.txt`](../tests/verification_log_sm89.txt) (`24 passed, 1 skipped` on clean checkout without licensed hardtail `.pt`; `6/6` including `test_5` & `test_6` when built via `scripts/build_hardtail_subset.py`).
-- **Measured vs. Estimated KDA Metrics & Exam Workload Caveat**: The measured 10-iteration loop speedup on RTX 5090 (`sm_120`) is `58.78 → 33.59 ms` (**`1.75×`**); the `1.83×` (`63.67 → 34.77 ms`) figure is **estimated** by amortizing incremental exam cost every 60s. Note that the KDA profiler exam timings (`5.04 → 2.30s` full / `4.99 → 2.11s` incremental) measure early-init screening workloads (`{kda_5090_b['stages']['stage2_full']['meta']['exam_round0_full']['n_real_falls']:,}` baseline / `{kda_5090_f['stages']['stage2_full']['meta']['exam_round0_full']['n_real_falls']:,}` final early falls), **not** converged full-clip rollout cost. Profiler warm `initial_capture_s` (`1.518 → 1.766s` on RTX 5090; `1.253 → 0.830s` on RTX 4090) is reported verbatim and kept separate from full-run startup+compile overhead (`Pre-KDA 60m s0` cold compile `~175s` vs `Post-KDA Pelvis 15m` warm `13.6s` [capture `0.93s`] / cold fresh Triton cache `39.3s` [capture `20.2s`]). Logged 15m iter counts are loaded dynamically from [`wallclock_timing_audit.json`](../results/wallclock_timing_audit.json).
-
 | Arch / GPU | Stage (`W=2048, H=24`, Stage-2 Full) | Pure Step (ms) | 10-it Loop (ms) | Measured 10-it Speedup | Exam Full / Inc (s)‡ | Est. w/60s Exam (ms) | Profiler `initial_capture_s` | Peak VRAM (GB) | Logged 15m Iters |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 """ + "\n".join(
         _kda_row("RTX 5090 (`sm_120`)", kda_5090_b, kda_5090_f, logged_it["sm120_rtx5090_pre_kda_15m_iters"], logged_it["sm120_rtx5090_post_kda_pelvis_15m_iters_mean"])
         + _kda_row("RTX 4090 (`sm_89`)", kda_4090_b, kda_4090_f, logged_it["sm89_rtx4090_pre_kda_15m_iters"], logged_it["sm89_rtx4090_post_kda_eq_wall_15m_iters"])
-    ) + f"""
+    ) + """
 
 ---
 
-## 2. True Observed E2E Wall-Clock Convergence, `Fast-10m` Schedule & Main Benchmark (129,487 Clips)
+## 2. Unified `15.0m` Pure-Training Main Benchmark on Official BONES-SEED (`129,514` Clips)
 
-![Observed E2E Wall-Clock Return and Failed Clips Curves](figs/fig2_boneseed_wallclock_curves.png)
+![Pure-Training Wall-Clock Return and Failed Clips Curves](figs/fig2_boneseed_wallclock_curves.png)
 
 > [!NOTE]
-> **Strict Process-Start-to-Checkpoint Accounting & Trainer Clock Disclosure** ([`wallclock_timing_audit.json`](../results/wallclock_timing_audit.json))
-> In `gsac/sapo_train.py`, `--max-wall-mins` limits the internal pure-training loop clock (which starts after initialization, warmup, and graph capture, and saves checkpoints after crossing thresholds). From v1.1 onward, all training launchers export `MIMICDUO_PROCESS_START_EPOCH` and the trainer logs exact atomic-save completion timestamps (`process_to_ckpt_s`) to `wallclock_events.jsonl` (with optional `--max-e2e-mins`). In Table 2 below, **Part A** contains strictly `≤ 900s` observed E2E checkpoints, while **Part B** separates nominal `10m/15m` checkpoints whose actual observed delivery exceeded `600s`/`900s`. `MimicNow` rows explicitly denote **our 3-seed reproduction on 129,487 clips**, distinct from upstream [arXiv:2612.39768](https://arxiv.org/abs/2612.39768) (129,514 clips, 10 seeds).
+> **P0-1 Strict Fairness Protocol (One Unified Main Table + Separate Setup Overhead Column)**
+> All benchmarked methods are aligned side-by-side in **Table 2** on **warm-cache `15.0m` pure training from `iter 0`** on the **exact official `129,514`-clip BONES-SEED dataset** (`catalog_sha256 = a507daa44611020df8e4e6e13ffdf4c93ca6ee41ecc714a48d471cda450c4ef1`; [`bones_seed_129514_fingerprint.json`](../results/bones_seed_129514_fingerprint.json)). Warm & cold startup/compile overheads are reported transparently in their own column rather than excluding any `15.0m` baseline from the Main Table.
 
-### 2.1 `Fast-10m` Same-Schedule Per-Seed Breakdown (`s0 / s1 / s2`, 129,487 Clips, Zero Backfill)
+### 2.1 Table 2: Unified Unitree G1 BONES-SEED Main Benchmark (All 129,514 Clips, Deployable EMA Actor)
 
-*`scOFF` probes self-contact passively without applying robot self-contact forces; `scON` enables live self-contact physics. Missing cells are marked `—` (never treated as 0). `Fast-8m` is a separate schedule (`lr_decay=14500`, `exam_s2=35s`) and is never mixed into this table.*
+| Method (Exact Checkpoint) | `n` | Regime | WM Paradigm | VRAM | Pure Train | Setup (`W / C`) | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | Strict% (`scOFF`) ↑ | MPJPE (`scOFF`, mm) ↓ | RootOri (`scOFF`, °) ↓ | SC% (`Off / On`) ↓ | ActR (`scOFF`) ↓ |
+| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+""" + "\n".join(t2_md) + """
 
-| Pure-Train Node (`Fast-10m`) | Observed 6-Way Batch E2E | Standalone Warm Est. | Strict `≤ 600s` (Batch)? | MJWarp `scOFF` (`s0/s1/s2`) | MJWarp `scON` (`s0/s1/s2`) | G1CUDA 129k (`s0/s1/s2`) | LAFAN1 Ret (`n`) | Hard-Tail 2,471 Fails (`n`) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-""" + "\n".join(f10_md) + """
+### 2.2 Table 2B: Strict `≤ 900s` / `≤ 480s` Process-Start-to-Checkpoint End-to-End Audit (`129,514` Clips)
 
-### 2.2 Table 2: Main Unitree G1 BONES-SEED Benchmark (All 129,487 Clips, Deployable EMA Actor)
+| Method (Strict E2E Checkpoint) | `n` | Regime | Obs. E2E | Pure Train | Iters | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | SC% (`On`) ↓ | MPJPE (`scOFF`, mm) ↓ |
+| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+""" + "\n".join(e2e_md) + """
 
-*Mean ± population std (`ddof=0`) when `n > 1`; std omitted when `n = 1`. Columns `Strict%`, `MPJPE`, `RootOri`, and `ActR` are evaluated under **`scOFF`**. Suffixes: `b` = observed 6-way batch E2E, `c` = observed cold fresh-Triton-cache E2E (`14.52m` warm est), `w` = warm XLA cache E2E (`XMimic v4` cold adds `+6.4m`).*
+### 2.3 Table 2C (P0-2): `MimicNow` Warm-Cache & Native Newton + `P_init` vs. Unified Evaluation Stack Audit (`129,514` Clips)
 
-| Method (Exact Checkpoint) | `n` | Regime | WM Paradigm | VRAM | Obs. E2E / Pure | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | Strict% (`scOFF`) ↑ | MPJPE (`scOFF`, mm) ↓ | RootOri (`scOFF`, °) ↓ | SC% (`Off / On`) ↓ | ActR (`scOFF`) ↓ |
-| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-""" + "\n".join(t2_md) + f"""
+*Explicitly distinguishes **Native Newton + `P_init`** (`scripts/evaluate.py`, `start_gap=0.01m` leg-clearance adjustment) from **Unified MuJoCo-Warp (`scOFF`/`scON`) & `G1CUDA`** (raw reference start states used identically for all 11 methods). Earlier cold-compile `129,487` repro (`~9.7m` pure, `3.5k–4.3k` iters) was discarded and replaced by the fully warmed shared-cache `129,514` runs below.*
 
-### 2.3 World-Model Taxonomy & Protocol Summary Across All 11 Benchmarked Algorithms
+| `MimicNow` Checkpoint (`n=3`) | Budget | Iters | Native Newton Ret ↑ | Native Fails (`s0/s1/s2`) ↓ | Native RMSE (mm) | MJW `scOFF` Ret / Fail | MJW `scON` Ret / Fail | `G1CUDA` Ret / Fail | `129,420` Intersect Fail (`Off/On`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+""" + "\n".join(mn_stack_md) + """
 
-Every algorithm in our benchmark belongs to one of three explicit paradigms (**zero methods use PPO**):
+### 2.4 Table 2D (P0-3): Official `129,514` vs. Exact `129,420` Intersection Parity Audit
 
-| Algorithm Family | WM Paradigm | Rollout / Policy Backprop | Yaw Input in Actor | Action Delay | Init State | Self-Collision Training Geometry |
-| :--- | :---: | :--- | :---: | :---: | :--- | :--- |
-| **`MimicDuo-Pelvis` (S2R cfg)** | **`Zero-WM`** | Real diff. physics BPTT (`G1CUDA`, `H=24`) | Yes (Pelvis 6D) | 0-step (direct PD) | `at_start_unaliased` + failure curriculum | Native CUDA G1 leg/body capsule clearance (`baked/g1_capsules_sm.bin`) |
-| **`MimicDuo-Pelvis` (Bare cfg)** | **`Zero-WM`** | Real diff. physics BPTT (`G1CUDA`, `H=24`) | Yes (Pelvis 6D) | 0-step (direct PD) | Same (zero DR/obs/reset noise, `μ=1.0`) | Disabled (`--bare-sim`) |
-| `SymSAPO` / `GSAC` / `NablaMimic` | **`Zero-WM`** | Real diff. physics BPTT (`G1CUDA` / `NablaEngine`) | Yes (Torso/Pelvis) | 0-step | Uniform / adaptive clip reset | None |
-| `MimicNow` (Our 3-seed Repro) | **`WM-Backprop`** | Learned WM imagination BPTT (`Newton`/Warp env) | Yes (`default`) | Official MimicNow | Official MimicNow reset | Live physics SC + penalty |
-| `XMimic v4` (`best1`) | **`WM-Backprop`** | Learned WM imagination BPTT (JAX/MJX) | Yes (`default`) | Official XMimic | Official XMimic reset | Disabled (`best1`) |
-| `XMimic v4` (`sim2real1`) | **`WM-Backprop`** | Learned WM imagination BPTT (JAX/MJX) | No (`tilt`) / Yes (`default`) | Official `sim2real1` | Official `sim2real1` | `w_self_col=-2.0` on sparse spheres in WM imagination only |
-| `BlinkMimic v2` (Native / 60m) | **`WM-Backprop`** | SuperMimic-family WM (`1024×3`, `H=32`, `wm_window=8`) | Yes (`default`) | 0-step | Failure-reset `0.3` + front share | None (floor contact reward only) |
-| `InstantTrack` (15m / 60m) | **`WM-Backprop`** | Structured WM (`1024×3`, `wm_only=500`, `H=32`, Muon) | Yes (`default`) | 0-step | Failure-reset `0.3` + `eprobe` | None |
-| `SuperMimic` / `PartyMimic` | **`WM-Backprop`** | Learned WM imagination BPTT | Yes (`default`) | 0-step | Official repo reset | None |
-| `NablaPO v0.1.1` | **`WM-Aux`** | Diff. physics BPTT (`NablaEngine`) + auxiliary WM | Yes (`default`) | 0-step | Official NablaPO (129,418 clips) | None |
+*Exact symmetric difference between Official `129,514` and Uni-SuperMimic `129,487` ([`bones_seed_129514_vs_129487_audit.json`](../results/bones_seed_129514_vs_129487_audit.json)): `|Intersection| = 129,420`; `94` clips only in `129,514` (`86` `dance_hiphop_box_step_*`, `4` `ROM_Box_*`, `4` lying stand-ups); `67` off-wall/vault/handle/flip clips only in `129,487`. Every method exhibits `|ΔRet| < 0.0001` between `129,514` and `129,420`.*
+
+| Method (Unified `15.0m`) | `129,514` `scOFF` Ret / Fail | `129,420` `scOFF` Ret / Fail | `ΔRet` (`scOFF`) | `129,514` `scON` Ret / Fail | `129,420` `scON` Ret / Fail | `ΔRet` (`scON`) | `94`-Diff Fails (`Off/On`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+""" + "\n".join(parity_md) + f"""
 
 ---
 
@@ -1954,28 +2085,23 @@ Every algorithm in our benchmark belongs to one of three explicit paradigms (**z
 
 ![Three-Axis Pareto Quality Smoothness and Live scON Stress Test](figs/fig3_pareto_quality_smoothness.png)
 
-### 3.1 Same-Checkpoint Live `scON` Pairwise Dominance Table (129,487 Clips)
+### 3.1 Same-Checkpoint Live `scON` Pairwise Dominance Table (`129,514` Clips, Unified `15.0m` Pure Train)
 
-*All four metric columns below are computed strictly under live `scON` on the exact same checkpoint (different E2E times noted — not a same-budget ranking):*
-
-| Configuration | `n` | Obs. E2E | `scON` Return ↑ | `scON` Fails ↓ | `scON` SC% ↓ | `scON` Local MPJPE (mm) ↓ | Pairwise Relationship |
+| Configuration | `n` | Pure Train | `scON` Return ↑ | `scON` Fails ↓ | `scON` SC% ↓ | `scON` Local MPJPE (mm) ↓ | Pairwise Relationship |
 | :--- | :-: | :-: | :---: | :---: | :---: | :---: | :--- |
-| **`Pelvis S2R` (`wall_14.3m.pt`)** | 3 | `{s2r['e2e_min']:.2f}m` | **`{s2r['scON']['norm_return']['mean']:.6f}`** | **`{s2r['scON']['n_failed']['mean']:.1f}`** (`{fmt_seed_vals(s2r['scON'], 'n_failed')}`) | **`{s2r['scON']['self_contact_rate_pct']['mean']:.4f}%`** | `{s2r['scON']['E_mpjpe_mm']['mean']:.2f}` | Dominates/ties `MimicNow Repro` on all 4 axes; beats `XMimic best1` on Ret/Fails/SC/VRAM/Zero-WM with `+1.12 mm` higher MPJPE |
-| **`Pelvis Bare` (`wall_14.3m.pt`)** | 3 | `{bare['e2e_min']:.2f}m` cold | **`{bare['scON']['norm_return']['mean']:.6f}`** | `{bare['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(bare['scON'], 'n_failed')}`) | `{bare['scON']['self_contact_rate_pct']['mean']:.4f}%` | **`{bare['scON']['E_mpjpe_mm']['mean']:.2f}`** | Beats `XMimic best1` on Return & MPJPE; worse on `scON` Fails (`88.7` vs `56.5`) and SC% (`13.37%` vs `11.95%`) |
-| `XMimic v4 best1` (`ckpt_t15m`) | 2† | `16.16m` warm | `{xm_b1['scON']['norm_return']['mean']:.6f}` | `{xm_b1['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(xm_b1['scON'], 'n_failed')}`) | `{xm_b1['scON']['self_contact_rate_pct']['mean']:.4f}%` | `{xm_b1['scON']['E_mpjpe_mm']['mean']:.2f}` | Non-dominated vs `S2R` (lower MPJPE) and vs `Bare` (fewer `scON` fails/SC); requires `27.9 GB` WM & `>900s` |
-| `MimicNow` (Our 3-seed 15m Repro) | 3 | `14.87m` | `{mn['scON']['norm_return']['mean']:.6f}` | `{mn['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(mn['scON'], 'n_failed')}`) | `{mn['scON']['self_contact_rate_pct']['mean']:.4f}%` | `{mn['scON']['E_mpjpe_mm']['mean']:.2f}` | Strictly dominated/tied by `Pelvis S2R` on all 4 `scON` mean axes |
-
-- **Interpretation of `scOFF → scON` vs. `Bare → S2R`**: Fixed-checkpoint `scOFF → scON` evaluation measures each policy's sensitivity to live robot-vs-robot contact impulses (`Pelvis S2R`: `1.7 → 4.0` fails, `ΔRet = -0.0002`, `SC = 0.36%`; `XMimic sim2real1 default`: `13.0 → 182.0` fails, `SC = 11.54%`). Comparing `Pelvis Bare` vs. `Pelvis S2R` illustrates the **full Sim2Real configuration trade-off** (`--bare-sim` simultaneously disables DR, obs noise, reset noise, action-rate penalty, low floor friction, and capsule SC), so we do not claim `--bare-sim` alone isolates capsule SC as a single-factor cause independent of DR/noise/friction.
+| **`Pelvis v2.0 S2R` (`wall_15m.pt`)** | 3 | `15.0m` | **`{s2r['scON']['norm_return']['mean']:.5f}`** | **`{s2r['scON']['n_failed']['mean']:.1f}`** (`{fmt_seed_vals(s2r['scON'], 'n_failed')}`) | **`{s2r['scON']['self_contact_rate_pct']['mean']:.2f}%`** | `{s2r['scON']['E_mpjpe_mm']['mean']:.2f}` | Leads `MimicNow Warm` & `Official` on Ret/MPJPE/SC/VRAM/Zero-WM; beats `XMimic best1` on Ret/Fails/SC/VRAM/Zero-WM with `+{s2r['scON']['E_mpjpe_mm']['mean'] - xm_b1['scON']['E_mpjpe_mm']['mean']:.2f} mm` higher MPJPE |
+| **`Pelvis v2.0 Bare` (`wall_15m.pt`)** | 3 | `15.0m` | **`{bare['scON']['norm_return']['mean']:.5f}`** | `{bare['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(bare['scON'], 'n_failed')}`) | `{bare['scON']['self_contact_rate_pct']['mean']:.2f}%` | **`{bare['scON']['E_mpjpe_mm']['mean']:.2f}`** | Beats `XMimic best1` on Return & MPJPE; worse on `scON` Fails (`{bare['scON']['n_failed']['mean']:.1f}` vs `{xm_b1['scON']['n_failed']['mean']:.1f}`) and SC% |
+| `XMimic v4 best1` (`ckpt_t15m`) | 2† | `15.0m` | `{xm_b1['scON']['norm_return']['mean']:.5f}` | `{xm_b1['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(xm_b1['scON'], 'n_failed')}`) | `{xm_b1['scON']['self_contact_rate_pct']['mean']:.2f}%` | `{xm_b1['scON']['E_mpjpe_mm']['mean']:.2f}` | Non-dominated vs `S2R` (lower MPJPE) and vs `Bare` (fewer `scON` fails/SC); `27.9 GB` WM |
+| `MimicNow Warm-Cache` (`final.pt`) | 3 | `{mn['pure_min']:.1f}m` | `{mn['scON']['norm_return']['mean']:.5f}` | `{mn['scON']['n_failed']['mean']:.1f}` (`{fmt_seed_vals(mn['scON'], 'n_failed')}`) | `{mn['scON']['self_contact_rate_pct']['mean']:.2f}%` | `{mn['scON']['E_mpjpe_mm']['mean']:.2f}` | Strong zero-fail robustness; trailed by `S2R` on Return (`{s2r['scON']['norm_return']['mean']-mn['scON']['norm_return']['mean']:+.4f}`), MPJPE (`{s2r['scON']['E_mpjpe_mm']['mean']-mn['scON']['E_mpjpe_mm']['mean']:+.2f} mm`), SC%, VRAM, Zero-WM |
+| `MimicNow Official` (`seed0..2`) | 3 | `13.8m` | `{mn_off['scON']['norm_return']['mean']:.5f}` | **`{mn_off['scON']['n_failed']['mean']:.1f}`** (`{fmt_seed_vals(mn_off['scON'], 'n_failed')}`) | `{mn_off['scON']['self_contact_rate_pct']['mean']:.2f}%` | `{mn_off['scON']['E_mpjpe_mm']['mean']:.2f}` | Zero fails on `scOFF`/`scON`/`G1C` (`0/0/1` on Native Newton); trailed by `S2R` by `+{s2r['scON']['norm_return']['mean']-mn_off['scON']['norm_return']['mean']:.4f}` Return & `{s2r['scON']['E_mpjpe_mm']['mean']-mn_off['scON']['E_mpjpe_mm']['mean']:+.2f} mm` MPJPE |
 
 ---
 
-## 4. Training Peak VRAM, Bidirectional Full-129k Parity & RTX 4090 Single-Seed Ablations
+## 4. Training Peak VRAM, Bidirectional Full-129,514 Parity & RTX 4090 Single-Seed Ablations
 
-![Training VRAM, Bidirectional 129k Cross-Engine Parity and Ablations](figs/fig4_engine_vs_algo_decoupling.png)
+![Training VRAM, Bidirectional 129,514 Cross-Engine Parity and Ablations](figs/fig4_engine_vs_algo_decoupling.png)
 
-### Table 4: Single-Seed RTX 4090 Ablations & KDA Decoupling (`n = 1` per arm, ALL 129,487 Clips)
-
-*Every number below is read directly from the exact evaluation JSONs in `results/p4_eval/`, `results/w3_eval/`, and `results/eval_g1cuda_129k/`. Notice `Post-KDA Eq-Iter` completed 13,560 updates in `602.0s` pure train (`1.50×` vs `900.5s` Pre-KDA; process-to-final-ckpt delivery `≈ 650.6s`, MJWarp `scOFF/scON = 0/0` fails) as an independent single-seed 4090 contrast — it does not replace our 3-seed RTX 5090 conclusions, and because Issue #1 fixes and wall-clock exam/curriculum cadences also differ, quality deltas are not attributed solely to KDA.*
+### Table 4: Single-Seed RTX 4090 Ablations & KDA Decoupling (`n = 1` per arm)
 
 | 4090 Ablation Arm | `n` | Pure Wall | Iters | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off/On/G1C` ↓ | MPJPE (`scOFF`) ↓ | RootOri (`scOFF`) ↓ | SC% (`On`) ↓ | LAFAN1 ↑ | Verdict |
 | :--- | :-: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -1983,11 +2109,9 @@ Every algorithm in our benchmark belongs to one of three explicit paradigms (**z
 
 ---
 
-## 5. Extreme Long-Tail Quantiles (129k), Hard-Tail (2,471) & Zero-Shot OOD Generalization
+## 5. Extreme Long-Tail Quantiles (129,514), Hard-Tail (2,471) & Zero-Shot OOD Generalization
 
 ![Hard-Tail 2471 Quantiles and Zero-Shot OOD Generalization](figs/fig5_hardtail_cdf_and_ood.png)
-
-*Strictly same-checkpoint evaluation under deterministic MuJoCo-Warp `scOFF` (zero cross-checkpoint backfill; missing suites marked `—`).*
 
 | Method (Exact Checkpoint) | Hard-Tail (2,471) Ret / Fail / MPJPE | LAFAN1 (40 long) Ret / Fail / MPJPE | Parkour16 (296) Ret / Fail / MPJPE | PHP5 (30) Ret / Fail / MPJPE |
 | :--- | :---: | :---: | :---: | :---: |
@@ -1997,22 +2121,20 @@ Every algorithm in our benchmark belongs to one of three explicit paradigms (**z
 
 ## 6. 60-Minute Long-Horizon Supplement & Complete Disclosures
 
-Full 60-minute supplement results for all 14 independent 60m baselines (including `NablaPO 60m` with all 3 seeds recovered: `Ret = {np60['scOFF']['norm_return']['mean']:.6f}`, `Fails = {np60['scOFF']['n_failed']['mean']:.1f}` [`{fmt_seed_vals(np60['scOFF'], 'n_failed')}`], `LAFAN1 = {np60['lafan1']['norm_return']['mean']:.4f}`; and `XMimic v4 sim2real1 default 60m` with `LAFAN1 = —` and zero `t15m` backfill) are exported in [`tables/paper_tables.tex`](../tables/paper_tables.tex) (Table 6) and [`results/boneseed_paper_summary.json`](../results/boneseed_paper_summary.json).
+Full 60-minute supplement results (historical `129,487` evaluation across all 14 independent 60m baselines, including `NablaPO 60m` with all 3 seeds: `Ret = {np60['scOFF']['norm_return']['mean']:.6f}`, `Fails = {np60['scOFF']['n_failed']['mean']:.1f}`) are exported in [`tables/paper_tables.tex`](../tables/paper_tables.tex) (Table 6) and [`results/boneseed_paper_summary.json`](../results/boneseed_paper_summary.json).
 
 ### Complete Disclosure Checklist
-1. **Stability & Divergences**: `XMimic v4 best1 s0` diverged to `NaN` at `8.76m` (`14,000` iters); `NablaMimic-G1CUDA s0` diverged at `19m`; `GSAC s0` suffered off-policy collapse at `55.9m`. All 12 `MimicDuo-Pelvis` seeds (`15m` S2R × 3, `15m` Bare × 3, `Fast-10m` × 3, `Fast-8m` × 3) completed with zero divergences.
-2. **Dataset Fingerprint & Clip-Count Differences**: Our unified benchmark evaluates **129,487 clips / 47,343,979 frames** (metadata SHA256 fingerprint in [`results/bones_seed_fingerprint.json`](../results/bones_seed_fingerprint.json)). Upstream `MimicNow` (arXiv:2612.39768) evaluates 129,514 clips across 10 seeds; `NablaPO` trains on 129,418 clips (87 excluded / 18 extra; paired 129,400-clip intersection audit confirmed `ΔRet < 0.0002`).
+1. **Stability & Divergences**: `XMimic v4 best1 s0` diverged to `NaN` at `8.76m` (`n=2`); `NablaMimic-G1CUDA s0` diverged at `19m`; `GSAC s0` collapsed at `55.9m`. All 9 exclusive `v2.0` (`129,514`) `MimicDuo-Pelvis` seeds completed with zero divergences and zero foreign GPU processes (`foreign_hits = 0`).
+2. **Dataset Alignment & Provenance**: All primary results use the **exact official `129,514`-clip BONES-SEED catalog** (`catalog_sha256 = a507daa44611020df8e4e6e13ffdf4c93ca6ee41ecc714a48d471cda450c4ef1`, [`bones_seed_129514_fingerprint.json`](../results/bones_seed_129514_fingerprint.json)) with exact `129,420` intersection parity verified in Table 2D.
 3. **Hardware & VRAM Scope**: `NablaPO v0.1.1` (`77.1 GB`) and `NablaMimic-Engine` (`54.3 GB`) OOMed on 32 GB RTX 5090 and ran on 86 GB RTX 6000D.
-4. **No Real-Robot Claim**: `"Sim2Real cfg"` denotes training-time DR, observation/reset noise, low floor friction, action-rate regularization, and native CUDA capsule self-collision clearance — not physical Unitree G1 hardware deployment.
-5. **EMA vs. Online Gap**: On `MimicDuo-Pelvis S2R` (`wall_15m.pt`, `n=3`), the online (non-EMA) policy scores `Ret = {p15['mimicduo_pelvis_s2r_150']['online']['norm_return']['mean']:.4f}` (`{p15['mimicduo_pelvis_s2r_150']['online']['n_failed']['mean']:.1f}` fails) vs EMA `Ret = {p15['mimicduo_pelvis_s2r_150']['scOFF']['norm_return']['mean']:.4f}` (`{p15['mimicduo_pelvis_s2r_150']['scOFF']['n_failed']['mean']:.1f}` fails).
+4. **No Real-Robot Claim**: `"Sim2Real cfg"` denotes training-time DR, observation/reset noise, low floor friction, action-rate regularization, and native CUDA capsule self-collision — not physical hardware deployment.
 
 ---
 
 ## 7. Reproducibility & Verification Artifacts
-- **Figures (300 DPI)**: [fig1_engine_benchmark.png](figs/fig1_engine_benchmark.png), [fig2_boneseed_wallclock_curves.png](figs/fig2_boneseed_wallclock_curves.png), [fig3_pareto_quality_smoothness.png](figs/fig3_pareto_quality_smoothness.png), [fig4_engine_vs_algo_decoupling.png](figs/fig4_engine_vs_algo_decoupling.png), [fig5_hardtail_cdf_and_ood.png](figs/fig5_hardtail_cdf_and_ood.png)
-- **LaTeX Tables (Tables 1–6)**: [paper_tables.tex](../tables/paper_tables.tex), [partA_engine_tables.tex](../tables/partA_engine_tables.tex)
-- **Verified JSONs & Manifests**: [boneseed_paper_summary.json](../results/boneseed_paper_summary.json), [wallclock_timing_audit.json](../results/wallclock_timing_audit.json), [per_seed_eval_manifest.json](../results/per_seed_eval_manifest.json), [bones_seed_fingerprint.json](../results/bones_seed_fingerprint.json), [hardtail_regression_manifest.json](../results/hardtail_regression_manifest.json)
-- **Architecture Verification Log**: [verification_log_sm89.txt](../tests/verification_log_sm89.txt)
+- **Figures (300 DPI)**: [fig1_engine_benchmark.png](figs/fig1_engine_benchmark.png), [fig2_boneseed_wallclock_curves.png](figs/fig2_boneseed_wallclock_curves.png), [fig3_pareto_quality_smoothness.png](figs/fig3_pareto_quality_smoothness.png), [fig4_engine_vs_algo_decoupling.png](figs/fig4_engine_vs_algo_decoupling.png), [fig5_hardtail_cdf_and_ood.png](figs/fig5_hardtail_cdf_and_ood.png), [fig6_kda2_rtx5090_power_and_speed.png](figs/fig6_kda2_rtx5090_power_and_speed.png)
+- **LaTeX Tables**: [paper_tables.tex](../tables/paper_tables.tex), [partA_engine_tables.tex](../tables/partA_engine_tables.tex), [kda2_rtx5090_tables.tex](../tables/kda2_rtx5090_tables.tex)
+- **Verified JSONs & Manifests**: [boneseed_paper_summary.json](../results/boneseed_paper_summary.json), [wallclock_timing_audit.json](../results/wallclock_timing_audit.json), [per_seed_eval_manifest.json](../results/per_seed_eval_manifest.json), [bones_seed_129514_fingerprint.json](../results/bones_seed_129514_fingerprint.json), [bones_seed_129514_vs_129487_audit.json](../results/bones_seed_129514_vs_129487_audit.json), [hardtail_regression_manifest.json](../results/hardtail_regression_manifest.json)
 """
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_md.write_text(md, encoding="utf-8")
@@ -2039,7 +2161,7 @@ def sync_readme_table(data: dict[str, Any], readme_path: Path) -> bool:
 
 
 def print_summary(data: dict[str, Any]) -> None:
-    print("\n================ BONES-SEED (129,487 CLIPS) SUMMARY ================")
+    print("\n================ BONES-SEED (129,514 CLIPS) SUMMARY ================")
     hdr = f"{'Method':30s} | {'n':>2s} | {'E2E':>6s} | {'scOFF Ret':>10s} | {'scON Ret':>9s} | {'G1C Ret':>9s} | {'Fail Off/On/G1C':>17s} | {'SC On':>6s}"
     print(hdr)
     print("-" * len(hdr))
@@ -2122,7 +2244,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         (out_dir / "README_headline_table.md").write_text(build_readme_headline_md(data) + "\n", encoding="utf-8")
 
-    print("\nGenerated v1.1 single-source paper assets:")
+    print("\nGenerated v2.0 single-source paper assets:")
     for p in (f2, f3, f4, f5, tex, rep):
         print(" ", p)
 

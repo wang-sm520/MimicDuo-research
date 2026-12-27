@@ -41,3 +41,19 @@ ABAB Stage-2 120-it Real Loop & 34.138 $\to$ 25.552 & 1.336$\times$ & -8.586 \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\begin{table*}[t]
+\centering
+\caption{MimicDuo v2.0 (KDA-v2 + Throughput-Aligned LR Schedules) 3-Seed Exclusive RTX 5090 Power Telemetry \& Throughput (0 Foreign Compute Processes Verified).}
+\label{tab:kda2_v2_3seed}
+\small
+\begin{tabular}{lccccccc}
+\toprule
+v2.0 Group ($n=3$) & Mean / Max Power (W) & TDP\% / Cap\% & $\ge 550$\,W\% & SM MHz & VRAM (GiB) & Primary Iters (E2E) & Final Iters (Env Steps) \\
+\midrule
+\textbf{S2R 15m (\texttt{lr=36k}, \texttt{14.3m})} & 548.6 / 567.7 & 95.4\% / 98.9\% & 54.5\% & 2777 & 16.62 & 35,343 (888.2\,s) & 37,010 (1819.1M) \\
+Bare 15m (\texttt{lr=36k}, \texttt{14.3m}) & 560.6 / 572.7 & 97.5\% / 98.8\% & 78.7\% & 2767 & 16.57 & 36,233 (876.0\,s) & 38,010 (1868.3M) \\
+Fast-8m (\texttt{lr=19.5k}, \texttt{7.7m}) & 550.8 / 573.4 & 95.8\% / 97.2\% & 71.1\% & 2767 & 16.62 & 18,477 (482.4\,s) & 19,243 (945.8M) \\
+\bottomrule
+\end{tabular}
+\end{table*}

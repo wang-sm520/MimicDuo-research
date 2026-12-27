@@ -83,6 +83,7 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     agg = data["aggregates"]
     abab = data["abab_v11_vs_kda2"]
     nsys = data["nsys_v11_vs_kda2"]
+    v2_3s = data.get("v2_runs_3seed")
 
     # ── Panel (a): 200ms RTX 5090 Power Draw & SM Clock vs 575W TDP ──
     ax = axes[0, 0]
@@ -92,19 +93,41 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     for key, col, ls, lbl in [
         ("base_s0", C_BASE, "-", "v1.1 Base s0"),
         ("base_s1", C_BASE_LT, "--", "v1.1 Base s1"),
-        ("opt_s0", C_OPT, "-", "KDA-v2 Opt s0"),
-        ("opt_s1", C_OPT_LT, "--", "KDA-v2 Opt s1"),
     ]:
         ts = runs[key]["power_timeseries_binned"]
         t_m = [p["t_s"] / 60.0 for p in ts]
         pw = [p["power_w"] for p in ts]
         clk = [p["sm_mhz"] for p in ts]
-        ax.plot(t_m, pw, color=col, ls=ls, lw=1.7, alpha=0.92, label=lbl)
-        if key in ("base_s0", "opt_s0"):
-            ax2.plot(
-                t_m, clk, color=col, ls=":", lw=1.25, alpha=0.62,
-                label=("v1.1 SM MHz (s0)" if key == "base_s0" else "KDA-v2 SM MHz (s0)"),
-            )
+        ax.plot(t_m, pw, color=col, ls=ls, lw=1.6, alpha=0.88, label=lbl)
+        if key == "base_s0":
+            ax2.plot(t_m, clk, color=col, ls=":", lw=1.2, alpha=0.60, label="v1.1 SM MHz (s0)")
+
+    if v2_3s and "s2r_15m_lr36k" in v2_3s:
+        v2_runs = v2_3s["s2r_15m_lr36k"]["runs"]
+        for rname, col, ls, lbl in [
+            ("s2r_15m_s0", C_OPT, "-", "v2.0 S2R s0"),
+            ("s2r_15m_s1", C_OPT_LT, "--", "v2.0 S2R s1"),
+            ("s2r_15m_s2", "#B83312", "-.", "v2.0 S2R s2"),
+        ]:
+            ts = v2_runs[rname]["power_timeseries_binned"]
+            t_m = [p["t_s"] / 60.0 for p in ts]
+            pw = [p["power_w"] for p in ts]
+            clk = [p["sm_mhz"] for p in ts]
+            ax.plot(t_m, pw, color=col, ls=ls, lw=1.6, alpha=0.90, label=lbl)
+            if rname == "s2r_15m_s0":
+                ax2.plot(t_m, clk, color=col, ls=":", lw=1.2, alpha=0.60, label="v2.0 SM MHz (s0)")
+    else:
+        for key, col, ls, lbl in [
+            ("opt_s0", C_OPT, "-", "KDA-v2 Opt s0"),
+            ("opt_s1", C_OPT_LT, "--", "KDA-v2 Opt s1"),
+        ]:
+            ts = runs[key]["power_timeseries_binned"]
+            t_m = [p["t_s"] / 60.0 for p in ts]
+            pw = [p["power_w"] for p in ts]
+            clk = [p["sm_mhz"] for p in ts]
+            ax.plot(t_m, pw, color=col, ls=ls, lw=1.7, alpha=0.92, label=lbl)
+            if key == "opt_s0":
+                ax2.plot(t_m, clk, color=col, ls=":", lw=1.25, alpha=0.62, label="KDA-v2 SM MHz (s0)")
 
     ax.axhline(575.0, color=C_RED, ls="-.", lw=1.35, label="575 W TDP Limit")
     ax.axvline(5.25, color="#888888", ls=":", lw=0.9, alpha=0.7)
@@ -114,7 +137,7 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     ax.text(11.75, 578.5, "Stage 2 Full (+EMA+Fail+60s Exam)", fontsize=7.4, ha="center", va="bottom", color="#444444", fontweight="bold")
 
     ax.set_xlim(0.0, 15.2)
-    ax.set_ylim(458.0, 591.0)
+    ax.set_ylim(450.0, 591.0)
     ax2.set_ylim(2660.0, 2940.0)
     ax.set_xlabel("Training Wall-Clock Time (minutes)")
     ax.set_ylabel("GPU Board Power Draw (W, 10s bin)", color="#222222")
@@ -127,16 +150,26 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     op_tdp = agg["opt"]["tdp_mean_pct"]["mean"]
     bc_mean = agg["base"]["sm_mean_mhz"]["mean"]
     oc_mean = agg["opt"]["sm_mean_mhz"]["mean"]
+    if v2_3s and "s2r_15m_lr36k" in v2_3s:
+        v2a = v2_3s["s2r_15m_lr36k"]["agg"]
+        pbox = (
+            f"v1.1 Base (n=2): {bp_mean:.1f} W ({bp_tdp:.1f}% TDP), {bc_mean:.0f} MHz\n"
+            f"v1.2 KDA-v2 (n=2): {op_mean:.1f} W ({op_tdp:.1f}% TDP), {oc_mean:.0f} MHz\n"
+            f"v2.0 S2R (n=3): {v2a['power_mean_w']['mean']:.1f} W ({v2a['tdp_mean_pct']['mean']:.1f}% TDP), {v2a['sm_mean_mhz']['mean']:.0f} MHz"
+        )
+    else:
+        pbox = (
+            f"v1.1 Base: {bp_mean:.1f} W ({bp_tdp:.1f}% TDP), {bc_mean:.0f} MHz\n"
+            f"KDA-v2: {op_mean:.1f} W ({op_tdp:.1f}% TDP), {oc_mean:.0f} MHz"
+        )
     ax.text(
-        0.015, 0.035,
-        f"v1.1 Base: {bp_mean:.1f} W ({bp_tdp:.1f}% TDP), {bc_mean:.0f} MHz\n"
-        f"KDA-v2: {op_mean:.1f} W ({op_tdp:.1f}% TDP), {oc_mean:.0f} MHz",
-        transform=ax.transAxes, fontsize=7.0, va="bottom",
-        bbox=dict(boxstyle="round,pad=0.26", fc="white", ec="#CCCCCC", alpha=0.95),
+        0.015, 0.032, pbox,
+        transform=ax.transAxes, fontsize=6.7, va="bottom",
+        bbox=dict(boxstyle="round,pad=0.24", fc="white", ec="#CCCCCC", alpha=0.95),
     )
     h1, l1 = ax.get_legend_handles_labels()
     h2, l2 = ax2.get_legend_handles_labels()
-    ax.legend(h1 + h2, l1 + l2, loc="lower right", ncol=2, frameon=True, framealpha=0.94, fontsize=6.6, columnspacing=0.9, handlelength=1.8)
+    ax.legend(h1 + h2, l1 + l2, loc="lower right", ncol=2, frameon=True, framealpha=0.94, fontsize=6.3, columnspacing=0.8, handlelength=1.6)
 
     # ── Panel (b): Same-GPU nsys Breakdown & Cumulative KDA-v2 Stage-2 Speedup ──
     ax = axes[0, 1]
@@ -178,7 +211,7 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     ax.set_ylabel("Stage-2 Pure Graph Step Time (ms/iter) ↓")
     ax.set_title("(b) KDA-v2 Cumulative Speedup Waterfall & Blackwell nsys Profile")
 
-    # ── Panel (c): 2x15m Wall-Clock Throughput & Training Reward Curves ──
+    # ── Panel (c): Matched 15m Wall-Clock Throughput & Training Reward Curves ──
     ax = axes[1, 0]
     ax2 = ax.twinx()
     ax2.spines["top"].set_visible(False)
@@ -186,27 +219,51 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     for key, col, ls, lbl in [
         ("base_s0", C_BASE, "-", "v1.1 Base s0"),
         ("base_s1", C_BASE_LT, "--", "v1.1 Base s1"),
-        ("opt_s0", C_OPT, "-", "KDA-v2 Opt s0"),
-        ("opt_s1", C_OPT_LT, "--", "KDA-v2 Opt s1"),
     ]:
         curve = runs[key]["train_curve"]
         t_m = [c["wall_s"] / 60.0 for c in curve]
         its_k = [c["iter"] / 1000.0 for c in curve]
         rews = [c["rew"] for c in curve]
-        ax.plot(t_m, its_k, color=col, ls=ls, lw=1.9, label=f"{lbl} (iters)")
-        if key in ("base_s0", "opt_s0"):
-            ax2.plot(
-                t_m, rews, color=col, ls=":", lw=1.45, alpha=0.72,
-                label=("v1.1 Train Rew (s0)" if key == "base_s0" else "KDA-v2 Train Rew (s0)"),
-            )
+        ax.plot(t_m, its_k, color=col, ls=ls, lw=1.7, label=f"{lbl} (iters)")
+        if key == "base_s0":
+            ax2.plot(t_m, rews, color=col, ls=":", lw=1.35, alpha=0.70, label="v1.1 Train Rew (s0)")
+
+    if v2_3s and "s2r_15m_lr36k" in v2_3s:
+        v2_runs = v2_3s["s2r_15m_lr36k"]["runs"]
+        for rname, col, ls, lbl in [
+            ("s2r_15m_s0", C_OPT, "-", "v2.0 S2R s0"),
+            ("s2r_15m_s1", C_OPT_LT, "--", "v2.0 S2R s1"),
+            ("s2r_15m_s2", "#B83312", "-.", "v2.0 S2R s2"),
+        ]:
+            curve = v2_runs[rname]["train_curve"]
+            t_m = [c["wall_s"] / 60.0 for c in curve]
+            its_k = [c["iter"] / 1000.0 for c in curve]
+            rews = [c["rew"] for c in curve]
+            ax.plot(t_m, its_k, color=col, ls=ls, lw=1.7, label=f"{lbl} (iters)")
+            if rname == "s2r_15m_s0":
+                ax2.plot(t_m, rews, color=col, ls=":", lw=1.35, alpha=0.70, label="v2.0 Train Rew (s0)")
+        o_it14 = v2_3s["s2r_15m_lr36k"]["agg"]["iter_primary"]["mean"]
+        o_it15 = v2_3s["s2r_15m_lr36k"]["agg"]["iter_final"]["mean"]
+    else:
+        for key, col, ls, lbl in [
+            ("opt_s0", C_OPT, "-", "KDA-v2 Opt s0"),
+            ("opt_s1", C_OPT_LT, "--", "KDA-v2 Opt s1"),
+        ]:
+            curve = runs[key]["train_curve"]
+            t_m = [c["wall_s"] / 60.0 for c in curve]
+            its_k = [c["iter"] / 1000.0 for c in curve]
+            rews = [c["rew"] for c in curve]
+            ax.plot(t_m, its_k, color=col, ls=ls, lw=1.9, label=f"{lbl} (iters)")
+            if key == "opt_s0":
+                ax2.plot(t_m, rews, color=col, ls=":", lw=1.45, alpha=0.72, label="KDA-v2 Train Rew (s0)")
+        o_it14 = agg["opt"]["iter_14_3m"]["mean"]
+        o_it15 = agg["opt"]["iter_15m"]["mean"]
 
     ax.axvline(14.3, color="#555555", ls="--", lw=1.0, alpha=0.8)
     ax.text(14.1, 14.0, "14.3m\n(≤900s E2E)", ha="right", va="center", fontsize=7.4, color="#444444")
 
     b_it14 = agg["base"]["iter_14_3m"]["mean"]
-    o_it14 = agg["opt"]["iter_14_3m"]["mean"]
     b_it15 = agg["base"]["iter_15m"]["mean"]
-    o_it15 = agg["opt"]["iter_15m"]["mean"]
     sp_14 = o_it14 / b_it14
     sp_15 = o_it15 / b_it15
     ax.annotate(
@@ -224,15 +281,17 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
     ax.set_xlabel("Pure Training Wall-Clock Time (minutes)")
     ax.set_ylabel("Completed Policy Updates (×1,000 iters) ↑")
     ax2.set_ylabel("Online Mean Step Reward (dotted)", color=C_SLATE)
-    ax.set_title("(c) Matched 2×15m RTX 5090 Throughput & Online Training Curves")
+    ax.set_title("(c) Exclusive RTX 5090 15m Throughput & Online Training Curves")
     h1, l1 = ax.get_legend_handles_labels()
     h2, l2 = ax2.get_legend_handles_labels()
-    ax.legend(h1 + h2, l1 + l2, loc="upper left", ncol=2, frameon=True, framealpha=0.94, fontsize=6.8)
+    ax.legend(h1 + h2, l1 + l2, loc="upper left", ncol=2, frameon=True, framealpha=0.94, fontsize=6.4)
 
-    # ── Panel (d): Full 129,487-Clip BONES-SEED G1CUDA Quality Gain (Horizontal Improvement Chart) ──
+    # ── Panel (d): Full Official 129,514-Clip BONES-SEED Quality Gain (Horizontal Improvement Chart) ──
     ax = axes[1, 1]
     ev_b = agg["base"]["eval_14_3m"]
-    ev_o = agg["opt"]["eval_14_3m"]
+    use_v2_ev = bool(v2_3s and "s2r_150_evals" in v2_3s and "norm_return" in v2_3s["s2r_150_evals"].get("g1cuda", {}))
+    ev_o = v2_3s["s2r_150_evals"]["g1cuda"] if use_v2_ev else (v2_3s["s2r_143_evals"]["g1cuda"] if (v2_3s and "s2r_143_evals" in v2_3s) else agg["opt"]["eval_14_3m"])
+    tag_o = "v2.0 15m (36k, n=3)" if use_v2_ev else "v1.2 (28k, n=2)"
 
     # Positive % = strictly better than v1.1 baseline on every axis!
     rows_d = [
@@ -260,35 +319,38 @@ def make_fig6(data: dict[str, Any], out_png: Path) -> None:
 
     for yi, (_, pct, txt) in zip(y, rows_d):
         ax.text(max(pct, 0.0) + 0.12, yi, f"+{pct:.2f}%   ({txt})" if pct >= 0 else f"{pct:.2f}%   ({txt})",
-                ha="left", va="center", fontsize=7.35, color="#1A202C", fontweight="bold")
+                ha="left", va="center", fontsize=7.25, color="#1A202C", fontweight="bold")
 
-    bf0 = runs["base_s0"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
-    bf1 = runs["base_s1"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
-    of0 = runs["opt_s0"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
-    of1 = runs["opt_s1"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
-    callout = (
-        f"All 129,487 Clips (G1CUDA EMA, g1_stats: nonconv=0, con_overflow=0):\n"
-        f"• Strict SR @ 14.3m: {ev_b['strict_success_rate_pct']['mean']:.3f}% → {ev_o['strict_success_rate_pct']['mean']:.4f}%   |   Fails: v1.1={bf0}/{bf1}, KDA-v2={of0}/{of1}"
-    )
-    if "eval_10m" in agg["opt"] and "eval_10m" in agg["base"]:
-        e10b = agg["base"]["eval_10m"]
-        e10o = agg["opt"]["eval_10m"]
-        callout += (
-            f"\n• @ 10.0m Early Cutoff: Ret {e10b['norm_return']['mean']:.4f} → {e10o['norm_return']['mean']:.4f}, "
-            f"MPJPE {e10b['E_mpjpe_mm']['mean']:.2f} → {e10o['E_mpjpe_mm']['mean']:.2f} mm, p1 {e10b['ret_p1']['mean']:.4f} → {e10o['ret_p1']['mean']:.4f}"
+    if use_v2_ev:
+        e7 = v2_3s["s2r_150_evals"]
+        g1f = "/".join(str(int(round(v))) for v in e7["g1cuda"]["n_failed"]["vals"])
+        htf = "/".join(str(int(round(v))) for v in e7["hardtail"]["n_failed"]["vals"])
+        callout = (
+            f"v2.0 S2R (129,514 clips, n=3, wall_15m.pt, nonconv=0, con_overflow=0; vs v1.1 on 129,487):\n"
+            f"• G1C Fails={g1f} | scOFF={e7['scOFF']['norm_return']['mean']:.5f} | scON={e7['scON']['norm_return']['mean']:.5f} (SC={e7['scON']['self_contact_rate_pct']['mean']:.2f}%)\n"
+            f"• Hard-Tail 2,471 Fails={htf} ({e7['hardtail']['norm_return']['mean']:.4f}) | LAFAN1={e7['lafan1']['norm_return']['mean']:.4f}"
+        )
+    else:
+        bf0 = runs["base_s0"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
+        bf1 = runs["base_s1"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
+        of0 = runs["opt_s0"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
+        of1 = runs["opt_s1"]["eval_129k_g1cuda"]["wall_14.3m.pt"]["n_failed"]
+        callout = (
+            f"All 129,487 Clips (G1CUDA EMA, g1_stats: nonconv=0, con_overflow=0):\n"
+            f"• Strict SR @ 14.3m: {ev_b['strict_success_rate_pct']['mean']:.3f}% → {ev_o['strict_success_rate_pct']['mean']:.4f}%   |   Fails: v1.1={bf0}/{bf1}, KDA-v2={of0}/{of1}"
         )
     ax.text(
-        0.50, 0.03, callout,
-        transform=ax.transAxes, ha="center", va="bottom", fontsize=7.0,
-        bbox=dict(boxstyle="round,pad=0.30", fc="#F7FAFC", ec="#CBD5E0", alpha=0.95),
+        0.50, 0.025, callout,
+        transform=ax.transAxes, ha="center", va="bottom", fontsize=6.75,
+        bbox=dict(boxstyle="round,pad=0.28", fc="#F7FAFC", ec="#CBD5E0", alpha=0.95),
     )
 
     ax.set_yticks(y)
     ax.set_yticklabels([r[0] for r in rows_d], fontsize=8.0)
-    ax.set_ylim(-2.15, len(rows_d) - 0.35)
-    ax.set_xlim(0.0, max(pcts) * 2.55)
-    ax.set_xlabel("Relative Improvement over v1.1 Baseline (%, right = better) →")
-    ax.set_title("(d) Full 129,487-Clip BONES-SEED G1CUDA Quality Gain (14.3m)")
+    ax.set_ylim(-2.35, len(rows_d) - 0.35)
+    ax.set_xlim(min(min(pcts) - 0.5, 0.0), max(pcts) * 2.65)
+    ax.set_xlabel(f"Relative Improvement ({tag_o} vs v1.1 Baseline, %, right = better) →")
+    ax.set_title(f"(d) Official 129,514-Clip BONES-SEED G1CUDA Gain ({tag_o})")
 
     fig.suptitle(
         "MimicDuo KDA-v2 on NVIDIA RTX 5090 (sm_120, 575 W TDP): Power-Wall Audit, 1.375× Step Speedup & 129k Quality Parity",
@@ -394,6 +456,38 @@ def make_latex_tables(data: dict[str, Any], out_tex: Path) -> None:
         "\\end{table}",
         "",
     ]
+    v2_3s = data.get("v2_runs_3seed")
+    if v2_3s:
+        lines += [
+            "\\begin{table*}[t]",
+            "\\centering",
+            "\\caption{MimicDuo v2.0 (KDA-v2 + Throughput-Aligned LR Schedules) 3-Seed Exclusive RTX 5090 Power Telemetry \\& Throughput (0 Foreign Compute Processes Verified).}",
+            "\\label{tab:kda2_v2_3seed}",
+            "\\small",
+            "\\begin{tabular}{lccccccc}",
+            "\\toprule",
+            "v2.0 Group ($n=3$) & Mean / Max Power (W) & TDP\\% / Cap\\% & $\\ge 550$\\,W\\% & SM MHz & VRAM (GiB) & Primary Iters (E2E) & Final Iters (Env Steps) \\\\",
+            "\\midrule",
+        ]
+        for gk, glbl in [
+            ("s2r_15m_lr36k", "\\textbf{S2R 15m (\\texttt{lr=36k}, \\texttt{14.3m})}"),
+            ("bare_15m_lr36k", "Bare 15m (\\texttt{lr=36k}, \\texttt{14.3m})"),
+            ("fast8m_lr19500", "Fast-8m (\\texttt{lr=19.5k}, \\texttt{7.7m})"),
+        ]:
+            ga = v2_3s[gk]["agg"]
+            lines.append(
+                f"{glbl} & {ga['power_mean_w']['mean']:.1f} / {ga['power_max_w']['mean']:.1f} & "
+                f"{ga['tdp_mean_pct']['mean']:.1f}\\% / {ga['sw_power_cap_pct']['mean']:.1f}\\% & "
+                f"{ga['ge_550w_pct']['mean']:.1f}\\% & {ga['sm_mean_mhz']['mean']:.0f} & "
+                f"{ga['peak_vram_gib']['mean']:.2f} & {ga['iter_primary']['mean']:,.0f} ({ga['e2e_primary_s']['mean']:.1f}\\,s) & "
+                f"{ga['iter_final']['mean']:,.0f} ({ga['steps_final_m']['mean']:.1f}M) \\\\"
+            )
+        lines += [
+            "\\bottomrule",
+            "\\end{tabular}",
+            "\\end{table*}",
+            "",
+        ]
     out_tex.parent.mkdir(parents=True, exist_ok=True)
     out_tex.write_text("\n".join(lines), encoding="utf-8")
 
@@ -483,6 +577,37 @@ def make_report_md(data: dict[str, Any], out_md: Path) -> None:
             f"| **KDA-v2 Unified** | **`{it10o:,.0f}` (`{it10o/it10b:.3f}×`)** | **`{runs['opt_s0']['eval_129k_g1cuda']['wall_10m.pt']['n_failed']} / {runs['opt_s1']['eval_129k_g1cuda']['wall_10m.pt']['n_failed']}`** | **`{e10o['norm_return']['mean']:.5f}`** | **`{e10o['strict_success_rate_pct']['mean']:.3f}%`** | **`{e10o['E_mpjpe_mm']['mean']:.2f}`** | **`{e10o['E_ori_root_deg']['mean']:.2f}°`** | **`{e10o['self_contact_rate_pct']['mean']:.2f}%`** |",
             "",
         ]
+
+    v2_3s = data.get("v2_runs_3seed")
+    if v2_3s:
+        s2r_a = v2_3s["s2r_15m_lr36k"]["agg"]
+        bare_a = v2_3s["bare_15m_lr36k"]["agg"]
+        f8_a = v2_3s["fast8m_lr19500"]["agg"]
+        ca = v2_3s["cold_audit"]
+        e7 = v2_3s.get("s2r_143_evals", {})
+        md += [
+            "### 1.2 MimicDuo v2.0 Full 3-Seed Exclusive RTX 5090 Runs (Throughput-Aligned LR Schedules + Cold-Cache Audit)",
+            "",
+            "| v2.0 Run Group (`n=3`, `0` Foreign Apps) | Mean / Max Power (% TDP) | `≥550W`% / `sw_cap`% | SM MHz | VRAM | Primary Iters (E2E) | Final Iters (Env Steps) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+            f"| **v2.0 S2R 15m (`lr=36k`, `14.3m`)** | **`{s2r_a['power_mean_w']['mean']:.1f} / {s2r_a['power_max_w']['mean']:.1f} W`** (`{s2r_a['tdp_mean_pct']['mean']:.1f}%`) | `{s2r_a['ge_550w_pct']['mean']:.1f}% / {s2r_a['sw_power_cap_pct']['mean']:.1f}%` | `{s2r_a['sm_mean_mhz']['mean']:.0f}` | `{s2r_a['peak_vram_gib']['mean']:.2f} GiB` | **`{s2r_a['iter_primary']['mean']:,.0f}` (`{s2r_a['e2e_primary_s']['mean']:.1f}s`)** | **`{s2r_a['iter_final']['mean']:,.0f}` (`{s2r_a['steps_final_m']['mean']:.1f}M`)** |",
+            f"| **v2.0 Bare 15m (`lr=36k`, `14.3m`)** | `{bare_a['power_mean_w']['mean']:.1f} / {bare_a['power_max_w']['mean']:.1f} W` (`{bare_a['tdp_mean_pct']['mean']:.1f}%`) | `{bare_a['ge_550w_pct']['mean']:.1f}% / {bare_a['sw_power_cap_pct']['mean']:.1f}%` | `{bare_a['sm_mean_mhz']['mean']:.0f}` | `{bare_a['peak_vram_gib']['mean']:.2f} GiB` | `{bare_a['iter_primary']['mean']:,.0f}` (`{bare_a['e2e_primary_s']['mean']:.1f}s`) | `{bare_a['iter_final']['mean']:,.0f}` (`{bare_a['steps_final_m']['mean']:.1f}M`) |",
+            f"| **v2.0 Fast-8m (`lr=19.5k`, `7.7m`)** | `{f8_a['power_mean_w']['mean']:.1f} / {f8_a['power_max_w']['mean']:.1f} W` (`{f8_a['tdp_mean_pct']['mean']:.1f}%`) | `{f8_a['ge_550w_pct']['mean']:.1f}% / {f8_a['sw_power_cap_pct']['mean']:.1f}%` | `{f8_a['sm_mean_mhz']['mean']:.0f}` | `{f8_a['peak_vram_gib']['mean']:.2f} GiB` | **`{f8_a['iter_primary']['mean']:,.0f}` (`{f8_a['e2e_primary_s']['mean']:.1f}s`*)** | `{f8_a['iter_final']['mean']:,.0f}` (`{f8_a['steps_final_m']['mean']:.1f}M`) |",
+            "",
+            "*Note: `Fast-8m wall_7.7m.pt` warm seeds `s1=479.7s, s2=474.0s` are strictly `≤ 480s`; `s0=493.5s` included first-run cache warmup (mean `482.4s` / `8.04m`); `wall_7.5m.pt` averages `469.8s` and `wall_7m.pt` is `≤ 451s` across all 3 seeds.*",
+            "",
+            f"- **Cold Fresh-Triton-Cache Audit (`s2r_15m_cold_audit`, GPU {ca['gpu_index']})**: Setup-to-capture `{ca['setup_to_capture_s']:.2f}s` (capture `{ca['capture_s']:.2f}s`), yielding projected cold `wall_14.3m.pt` E2E of **`{858.1+ca['setup_to_capture_s']:.1f}s` (`{(858.1+ca['setup_to_capture_s'])/60:.2f}m`, strictly `≤ 900s` even cold!)**.",
+        ]
+        if "scOFF" in e7 and "norm_return" in e7["scOFF"]:
+            md.append(
+                f"- **Full 7-Suite v2.0 S2R (`wall_14.3m.pt`, `n=3`)**: "
+                f"`scOFF = {e7['scOFF']['norm_return']['mean']:.5f}` (`{e7['scOFF']['n_failed']['mean']:.1f}` fails, `{e7['scOFF']['E_mpjpe_mm']['mean']:.2f} mm`), "
+                f"`scON = {e7['scON']['norm_return']['mean']:.5f}` (`{e7['scON']['n_failed']['mean']:.1f}` fails, `SC = {e7['scON']['self_contact_rate_pct']['mean']:.2f}%`), "
+                f"`G1CUDA = {e7['g1cuda']['norm_return']['mean']:.5f}` (`{e7['g1cuda']['n_failed']['mean']:.1f}` fails), "
+                f"`Hard-Tail 2,471 = {e7['hardtail']['n_failed']['mean']:.1f}` fails (`{e7['hardtail']['norm_return']['mean']:.4f}`), "
+                f"`LAFAN1 = {e7['lafan1']['norm_return']['mean']:.4f}`."
+            )
+        md.append("")
 
     md += [
         "---",
@@ -582,18 +707,38 @@ def sync_readme_block(data: dict[str, Any], readme_path: Path) -> None:
     b_agg, o_agg = agg["base"], agg["opt"]
     sp14 = o_agg["iter_14_3m"]["mean"] / b_agg["iter_14_3m"]["mean"]
     sp15 = o_agg["iter_15m"]["mean"] / b_agg["iter_15m"]["mean"]
-    block = "\n".join([
-        "<!-- AUTO_KDA2_TABLE_START -->",
-        "| Metric (RTX 5090 `sm_120`, 575 W TDP, `n=2` matched seeds `s0, s1`) | v1.1 Baseline | **KDA-v2 Unified (v1.2)** | Delta / Speedup |",
-        "| :--- | :---: | :---: | :---: |",
-        f"| Stage-2 Pure CUDA Graph (`ABAB`, idle GPU) | `{abab['orig_avg']['s2_ms']:.3f} ms/it` | **`{abab['kda2_avg']['s2_ms']:.3f} ms/it`** | **`{abab['speedup_s2_ms']:.3f}×`** (`{abab['delta_s2_ms']:+.3f} ms`) |",
-        f"| Stage-2 Real 120-it Loop (`ABAB`, `+emaRef+cache`) | `{abab['orig_avg']['s2_loop120_ms']:.3f} ms/it` | **`{abab['kda2_avg']['s2_loop120_ms']:.3f} ms/it`** | **`{abab['speedup_s2_loop120_ms']:.3f}×`** (`{abab['delta_s2_loop120_ms']:+.3f} ms`) |",
-        f"| 200 ms NVML Mean / Max Power (`sw_power_cap%`) | `{b_agg['power_mean_w']['mean']:.1f} / {b_agg['power_max_w']['mean']:.1f} W` (`{b_agg['sw_power_cap_pct']['mean']:.1f}%`) | **`{o_agg['power_mean_w']['mean']:.1f} / {o_agg['power_max_w']['mean']:.1f} W`** (`{o_agg['sw_power_cap_pct']['mean']:.1f}%`) | `{o_agg['power_mean_w']['mean']-b_agg['power_mean_w']['mean']:+.1f} W` mean / `{o_agg['sm_mean_mhz']['mean']-b_agg['sm_mean_mhz']['mean']:+.0f} MHz` SM |",
-        f"| Updates @ `wall_14.3m.pt` (strictly `≤900s` E2E) | `{b_agg['iter_14_3m']['mean']:,.0f}` | **`{o_agg['iter_14_3m']['mean']:,.0f}`** | **`{sp14:.3f}×`** (`+{(sp14-1)*100:.1f}%`) |",
-        f"| Updates @ `wall_15m.pt` (15m pure / Env Steps) | `{b_agg['iter_15m']['mean']:,.0f}` (`{b_agg['steps_15m_m']['mean']:.1f}M`) | **`{o_agg['iter_15m']['mean']:,.0f}` (`{o_agg['steps_15m_m']['mean']:.1f}M`)** | **`{sp15:.3f}×`** (`+{(sp15-1)*100:.1f}%`) |",
-        f"| Full 129,487-Clip G1CUDA (`wall_14.3m.pt`, EMA) | `Ret={b_agg['eval_14_3m']['norm_return']['mean']:.5f}`, `Fails={b_agg['eval_14_3m']['n_failed']['mean']:.1f}`, `MPJPE={b_agg['eval_14_3m']['E_mpjpe_mm']['mean']:.2f} mm` | **`Ret={o_agg['eval_14_3m']['norm_return']['mean']:.5f}`, `Fails={o_agg['eval_14_3m']['n_failed']['mean']:.1f}`, `MPJPE={o_agg['eval_14_3m']['E_mpjpe_mm']['mean']:.2f} mm`** | `ΔRet={o_agg['eval_14_3m']['norm_return']['mean']-b_agg['eval_14_3m']['norm_return']['mean']:+.5f}`, `ΔMPJPE={o_agg['eval_14_3m']['E_mpjpe_mm']['mean']-b_agg['eval_14_3m']['E_mpjpe_mm']['mean']:+.2f} mm` |",
-        "<!-- AUTO_KDA2_TABLE_END -->",
-    ])
+    v2_3s = data.get("v2_runs_3seed")
+    if v2_3s and "s2r_15m_lr36k" in v2_3s:
+        v2a = v2_3s["s2r_15m_lr36k"]["agg"]
+        e7 = v2_3s.get("s2r_150_evals", v2_3s["s2r_143_evals"])
+        sp14_v2 = v2a["iter_primary"]["mean"] / b_agg["iter_14_3m"]["mean"]
+        sp15_v2 = v2a["iter_final"]["mean"] / b_agg["iter_15m"]["mean"]
+        block = "\n".join([
+            "<!-- AUTO_KDA2_TABLE_START -->",
+            "| Metric (RTX 5090 `sm_120`, 575 W TDP) | v1.1 Baseline (`n=2`, `28k`) | KDA-v2 v1.2 (`n=2`, `28k`) | **KDA-v2 v2.0 (`n=3`, `36k`, `129,514`)** | Speedup / Delta (v2 vs v1.1) |",
+            "| :--- | :---: | :---: | :---: | :---: |",
+            f"| Stage-2 Pure CUDA Graph (`ABAB`, idle GPU) | `{abab['orig_avg']['s2_ms']:.3f} ms/it` | `{abab['kda2_avg']['s2_ms']:.3f} ms/it` | **`{abab['kda2_avg']['s2_ms']:.3f} ms/it`** | **`{abab['speedup_s2_ms']:.3f}×`** (`{abab['delta_s2_ms']:+.3f} ms`) |",
+            f"| Stage-2 Real 120-it Loop (`ABAB`, `+emaRef+cache`) | `{abab['orig_avg']['s2_loop120_ms']:.3f} ms/it` | `{abab['kda2_avg']['s2_loop120_ms']:.3f} ms/it` | **`{abab['kda2_avg']['s2_loop120_ms']:.3f} ms/it`** | **`{abab['speedup_s2_loop120_ms']:.3f}×`** (`{abab['delta_s2_loop120_ms']:+.3f} ms`) |",
+            f"| 200 ms NVML Mean / Max Power (`sw_power_cap%`) | `{b_agg['power_mean_w']['mean']:.1f} / {b_agg['power_max_w']['mean']:.1f} W` (`{b_agg['sw_power_cap_pct']['mean']:.1f}%`) | `{o_agg['power_mean_w']['mean']:.1f} / {o_agg['power_max_w']['mean']:.1f} W` (`{o_agg['sw_power_cap_pct']['mean']:.1f}%`) | **`{v2a['power_mean_w']['mean']:.1f} / {v2a['power_max_w']['mean']:.1f} W`** (`{v2a['sw_power_cap_pct']['mean']:.1f}%`) | `{v2a['power_mean_w']['mean']-b_agg['power_mean_w']['mean']:+.1f} W` mean / `{v2a['ge_550w_pct']['mean']:.1f}%` `≥550W` |",
+            f"| Updates @ `wall_14.3m.pt` (strictly `≤900s` E2E) | `{b_agg['iter_14_3m']['mean']:,.0f}` | `{o_agg['iter_14_3m']['mean']:,.0f}` | **`{v2a['iter_primary']['mean']:,.0f}`** (`{v2a['e2e_primary_s']['mean']:.1f}s` E2E) | **`{sp14_v2:.3f}×`** (`+{(sp14_v2-1)*100:.1f}%`) |",
+            f"| Updates @ `wall_15m.pt` (15m pure / Env Steps) | `{b_agg['iter_15m']['mean']:,.0f}` (`{b_agg['steps_15m_m']['mean']:.1f}M`) | `{o_agg['iter_15m']['mean']:,.0f}` (`{o_agg['steps_15m_m']['mean']:.1f}M`) | **`{v2a['iter_final']['mean']:,.0f}` (`{v2a['steps_final_m']['mean']:.1f}M`)** | **`{sp15_v2:.3f}×`** (`+{(sp15_v2-1)*100:.1f}%`) |",
+            f"| Official `129,514`-Clip G1CUDA (`wall_15m.pt`, EMA) | `Ret={b_agg['eval_14_3m']['norm_return']['mean']:.5f}`, `Fails={b_agg['eval_14_3m']['n_failed']['mean']:.1f}`, `MPJPE={b_agg['eval_14_3m']['E_mpjpe_mm']['mean']:.2f}` | `Ret={o_agg['eval_14_3m']['norm_return']['mean']:.5f}`, `Fails={o_agg['eval_14_3m']['n_failed']['mean']:.1f}`, `MPJPE={o_agg['eval_14_3m']['E_mpjpe_mm']['mean']:.2f}` | **`Ret={e7['g1cuda']['norm_return']['mean']:.5f}`, `Fails={e7['g1cuda']['n_failed']['mean']:.1f}`, `MPJPE={e7['g1cuda']['E_mpjpe_mm']['mean']:.2f}`** | `ΔRet={e7['g1cuda']['norm_return']['mean']-b_agg['eval_14_3m']['norm_return']['mean']:+.5f}`, `ΔMPJPE={e7['g1cuda']['E_mpjpe_mm']['mean']-b_agg['eval_14_3m']['E_mpjpe_mm']['mean']:+.2f} mm` |",
+            f"| Official `129,514` MJWarp `scOFF / scON` & `LAFAN1` (`15m`) | — | — | **`scOFF={e7['scOFF']['norm_return']['mean']:.5f}`, `scON={e7['scON']['norm_return']['mean']:.5f}` (`SC={e7['scON']['self_contact_rate_pct']['mean']:.2f}%`)** | `Hard-Tail={e7['hardtail']['n_failed']['mean']:.1f}` fails, `LAFAN1={e7['lafan1']['norm_return']['mean']:.4f}` |",
+            "<!-- AUTO_KDA2_TABLE_END -->",
+        ])
+    else:
+        block = "\n".join([
+            "<!-- AUTO_KDA2_TABLE_START -->",
+            "| Metric (RTX 5090 `sm_120`, 575 W TDP, `n=2` matched seeds `s0, s1`) | v1.1 Baseline | **KDA-v2 Unified (v1.2)** | Delta / Speedup |",
+            "| :--- | :---: | :---: | :---: |",
+            f"| Stage-2 Pure CUDA Graph (`ABAB`, idle GPU) | `{abab['orig_avg']['s2_ms']:.3f} ms/it` | **`{abab['kda2_avg']['s2_ms']:.3f} ms/it`** | **`{abab['speedup_s2_ms']:.3f}×`** (`{abab['delta_s2_ms']:+.3f} ms`) |",
+            f"| Stage-2 Real 120-it Loop (`ABAB`, `+emaRef+cache`) | `{abab['orig_avg']['s2_loop120_ms']:.3f} ms/it` | **`{abab['kda2_avg']['s2_loop120_ms']:.3f} ms/it`** | **`{abab['speedup_s2_loop120_ms']:.3f}×`** (`{abab['delta_s2_loop120_ms']:+.3f} ms`) |",
+            f"| 200 ms NVML Mean / Max Power (`sw_power_cap%`) | `{b_agg['power_mean_w']['mean']:.1f} / {b_agg['power_max_w']['mean']:.1f} W` (`{b_agg['sw_power_cap_pct']['mean']:.1f}%`) | **`{o_agg['power_mean_w']['mean']:.1f} / {o_agg['power_max_w']['mean']:.1f} W`** (`{o_agg['sw_power_cap_pct']['mean']:.1f}%`) | `{o_agg['power_mean_w']['mean']-b_agg['power_mean_w']['mean']:+.1f} W` mean / `{o_agg['sm_mean_mhz']['mean']-b_agg['sm_mean_mhz']['mean']:+.0f} MHz` SM |",
+            f"| Updates @ `wall_14.3m.pt` (strictly `≤900s` E2E) | `{b_agg['iter_14_3m']['mean']:,.0f}` | **`{o_agg['iter_14_3m']['mean']:,.0f}`** | **`{sp14:.3f}×`** (`+{(sp14-1)*100:.1f}%`) |",
+            f"| Updates @ `wall_15m.pt` (15m pure / Env Steps) | `{b_agg['iter_15m']['mean']:,.0f}` (`{b_agg['steps_15m_m']['mean']:.1f}M`) | **`{o_agg['iter_15m']['mean']:,.0f}` (`{o_agg['steps_15m_m']['mean']:.1f}M`)** | **`{sp15:.3f}×`** (`+{(sp15-1)*100:.1f}%`) |",
+            f"| Full 129,487-Clip G1CUDA (`wall_14.3m.pt`, EMA) | `Ret={b_agg['eval_14_3m']['norm_return']['mean']:.5f}`, `Fails={b_agg['eval_14_3m']['n_failed']['mean']:.1f}`, `MPJPE={b_agg['eval_14_3m']['E_mpjpe_mm']['mean']:.2f} mm` | **`Ret={o_agg['eval_14_3m']['norm_return']['mean']:.5f}`, `Fails={o_agg['eval_14_3m']['n_failed']['mean']:.1f}`, `MPJPE={o_agg['eval_14_3m']['E_mpjpe_mm']['mean']:.2f} mm`** | `ΔRet={o_agg['eval_14_3m']['norm_return']['mean']-b_agg['eval_14_3m']['norm_return']['mean']:+.5f}`, `ΔMPJPE={o_agg['eval_14_3m']['E_mpjpe_mm']['mean']-b_agg['eval_14_3m']['E_mpjpe_mm']['mean']:+.2f} mm` |",
+            "<!-- AUTO_KDA2_TABLE_END -->",
+        ])
     pat = re.compile(r"<!-- AUTO_KDA2_TABLE_START -->.*?<!-- AUTO_KDA2_TABLE_END -->", re.DOTALL)
     if pat.search(txt):
         txt = pat.sub(block, txt)

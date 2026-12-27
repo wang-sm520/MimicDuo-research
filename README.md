@@ -1,6 +1,6 @@
 # MimicDuo (`MimicDuo-Pelvis` on `G1CUDA`)
 
-Clean, standalone release codebase for **MimicDuo-Pelvis** — differentiable first-order Max-Entropy whole-body motion tracking for Unitree G1 powered by the specialized **`G1CUDA`** Primal-Newton differentiable physics engine and Native CUDA Capsule Self-Collision engine, benchmarked on **BONES-SEED (129,487 clips / 47,343,979 frames)** and zero-shot OOD suites (`LAFAN1`, `Parkour16`, `PHP5`).
+Clean, standalone release codebase for **MimicDuo-Pelvis** — differentiable first-order Max-Entropy whole-body motion tracking for Unitree G1 powered by the specialized **`G1CUDA`** Primal-Newton differentiable physics engine and Native CUDA Capsule Self-Collision engine, benchmarked on the **exact official BONES-SEED catalog (129,514 clips / 47,334,592 frames)** and zero-shot OOD suites (`LAFAN1`, `Parkour16`, `PHP5`).
 
 ## Core Architecture
 
@@ -44,7 +44,7 @@ make test
 
 ### 3. Dataset Preparation & Verification Fingerprint
 Licensed BONES-SEED motion tensors are **not** redistributed in this repository. After obtaining the BONES-SEED dataset under its upstream license and packing into compact format (`bones_seed_compact.pt` with keys `ref [F,71] fp16`, `names`, `starts`, `lengths` at 50 Hz):
-- Verify exact dataset alignment against our metadata-only fingerprint [`results/bones_seed_fingerprint.json`](results/bones_seed_fingerprint.json) (`129,487` clips, `47,343,979` frames, `sha256_sorted_name_length_tsv = 3d40a68421f2a872...`).
+- Verify exact dataset alignment against our metadata-only fingerprint [`results/bones_seed_129514_fingerprint.json`](results/bones_seed_129514_fingerprint.json) (`129,514` clips, `47,334,592` frames, `catalog_sha256 = a507daa44611020d...`, bit-identical to upstream `MimicNow/configs/bones_seed_paper_129514_indices.txt`; exact `129,420` intersection audit vs. legacy `129,487` subset in [`results/bones_seed_129514_vs_129487_audit.json`](results/bones_seed_129514_vs_129487_audit.json)).
 - Optionally reconstruct the 2,471-clip Hard-Tail test subset deterministically from your local `bones_seed_compact.pt` using our bundled manifest:
   ```bash
   python3 scripts/build_hardtail_subset.py \
@@ -53,7 +53,7 @@ Licensed BONES-SEED motion tensors are **not** redistributed in this repository.
     --out results/hardtail_regression_bones.pt
   ```
 
-### 4. Train `MimicDuo-Pelvis` on BONES-SEED (129,487 Clips)
+### 4. Train `MimicDuo-Pelvis` on Official BONES-SEED (129,514 Clips)
 All training launchers export `MIMICDUO_PROCESS_START_EPOCH` and record exact atomic-save timestamps (`process_to_ckpt_s`) to `<OUT_DIR>/wallclock_events.jsonl`:
 ```bash
 # Frozen Champion Sim2Real config (15m budget; strict <=900s checkpoint is wall_14.3m.pt)
@@ -80,57 +80,61 @@ bash configs/eval_129k.sh
 Set `HARDTAIL_PT=results/hardtail_regression_bones.pt` or `MOTION_DATA_DIR=/path/to/library` (`LAFAN1_DIR`, `PARKOUR16_PT`, `PHP5_PT`) to customize OOD dataset paths without modifying any scripts.
 
 ### 6. Reproducing All Paper Figures & Tables on a Clean Checkout (Non-Destructive)
-Without any raw per-seed logs or licensed motion files, you can deterministically regenerate all 5 figures (`fig1`–`fig5`), LaTeX tables, and Markdown reports from the bundled verified JSONs into a fresh `release_repro_out/` directory (bundled files are **never** overwritten unless `--inplace` is explicitly passed):
+Without any raw per-seed logs or licensed motion files, you can deterministically regenerate all 6 figures (`fig1`–`fig6`), LaTeX tables, and Markdown reports (including the complete `v2.0` paper-writing dossier) from the bundled verified JSONs into a fresh `release_repro_out/` directory (bundled files are **never** overwritten unless `--inplace` is explicitly passed):
 ```bash
 python3 scripts/analyze_partA_engine.py --out-dir release_repro_out
 python3 scripts/generate_paper_assets_v2.py --from-summary --out-dir release_repro_out
 python3 scripts/generate_kda2_assets.py --out-dir release_repro_out
+python3 scripts/generate_v2_final_dossier.py --out-dir release_repro_out
 ```
 To re-aggregate from raw per-seed evaluation directories in a full research workspace, pass `--aggregate` (fails loudly listing missing directories on a clean checkout).
 
-## Headline Results on Unitree G1 BONES-SEED (129,487 Clips / 47.34M Frames, Single RTX 5090)
+## Headline Results on Official Unitree G1 BONES-SEED (129,514 Clips / 47.33M Frames, Single RTX 5090 — `v2.0`)
 
-*Auto-synced directly from [`results/boneseed_paper_summary.json`](results/boneseed_paper_summary.json) (exact same records as `reports/boneseed_paper_report.md` and `tables/paper_tables.tex`; mean ± population std `ddof=0` when `n>1`, std omitted when `n=1`; zero cross-checkpoint backfill). Suffixes: `b`=6-way concurrent batch E2E, `c`=cold fresh Triton cache E2E, `w`=warm XLA cache E2E. `"Sim2Real cfg"` denotes training DR/noise/SC configuration, not real-robot deployment.*
+*Auto-synced directly from [`results/boneseed_paper_summary.json`](results/boneseed_paper_summary.json) (`schema_version = v2.0-paper-final-129514`, exact same records as `reports/mimicduo_v2_final_paper_report.md`, `reports/boneseed_paper_report.md`, and `tables/paper_tables.tex`). **Unified `15.0m` pure-training comparison from `iter 0` (warm cache)** with transparent `Setup (W / C)` overhead column (strict `≤900s` & near-8m E2E checkpoints, `MimicNow` Native Newton+`P_init` audit, and exact `129,420` intersection parity table are reported in the paper reports and LaTeX tables). Mean ± population std `ddof=0` when `n>1`, std omitted when `n=1`; `"Sim2Real cfg"` denotes training DR/noise/SC configuration, not real-robot deployment.*
 
 <!-- AUTO_HEADLINE_TABLE_START -->
-| Method (Exact Checkpoint) | `n` | Regime | WM Paradigm | VRAM | Obs. E2E / Pure | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | MPJPE (`scOFF`, mm) ↓ | RootOri (`scOFF`, °) ↓ | SC% (`On`) ↓ | LAFAN1 ↑ |
-| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **`MimicDuo-Pelvis 15m` (`wall_14.3m.pt`, Ours)** | 3 | Sim2Real cfg | **Zero-WM** | 15.8G | **14.52 / 14.30m** | `0.9690±0.0002` | `0.9688` | `0.9695` | `1.7 / 4.0 / 2.0` | 16.91 | 1.54 | 0.36% | 0.7387 |
-| **`MimicDuo-Pelvis Bare` (`wall_14.3m.pt`, Ours)** | 3 | Bare-Sim cfg | **Zero-WM** | 15.8G | **14.94c / 14.30m** | `0.9740±0.0002` | `0.9725` | `0.9734` | `2.0 / 88.7 / 31.3` | 13.99 | 1.21 | 13.37% | 0.7019 |
-| `MimicDuo-Pelvis Fast-10m` (`wall_8m.pt`, <=600s) | 3 | Sim2Real cfg | **Zero-WM** | 15.8G | 8.55b / 8.00m | `0.9662±0.0003` | `—` | `—` | `2.7 / — / —` | 17.63 | 1.69 | —% | — |
-| `MimicDuo-Pelvis Fast-10m` (`wall_9.7m.pt`, >600s) | 3 | Sim2Real cfg | **Zero-WM** | 15.8G | 10.25b / 9.70m | `0.9671±0.0003` | `0.9669` | `0.9675` | `1.0 / 5.0 / 1.0` | 17.20 | 1.64 | 0.40% | 0.7389 |
-| `MimicDuo-Pelvis Fast-10m` (`wall_10m.pt`, >600s) | 3 | Sim2Real cfg | **Zero-WM** | 15.8G | 10.56b / 10.00m | `0.9673±0.0003` | `0.9671` | `0.9677` | `0.3 / 4.7 / 0.7` | 17.17 | 1.64 | 0.40% | 0.7178 |
-| `MimicNow` (Our 3-seed 15m Repro) | 3 | Sim2Real cfg | WM-Backprop | 24.1G | 14.87 / 9.72m | `0.9495±0.0021` | `0.9494` | `0.9494` | `3.3 / 4.0 / 5.0` | 23.79 | 2.18 | 0.42% | 0.6763 |
-| `BlinkMimic v2` (Native 6.5k) | 3 | Bare-Sim cfg | WM-Backprop | 21.8G | 13.88 / 13.22m | `0.9419±0.0008` | `0.9400` | `0.9393` | `15.3 / 118.0 / 27.0` | 21.61 | 2.38 | 12.93% | 0.6320 |
-| `XMimic v4 best1` (`t15m`, `s1,s2`†, >900s) | 2 | Bare-Sim cfg | WM-Backprop | 27.9G | 16.16w / 15.00m | `0.9678±0.0003` | `0.9662` | `0.9640` | `5.5 / 56.5 / 24.5` | 15.40 | 1.52 | 11.95% | 0.6893 |
-| `XMimic v4 sim2real1` (default, `s0`, >900s) | 1 | Sim2Real cfg | WM-Backprop | 27.9G | 16.25w / 15.00m | `0.9532` | `0.9510` | `0.9502` | `13.0 / 182.0 / 19.0` | 18.09 | 2.06 | 11.54% | 0.6400 |
-| `NablaPO v0.1.1` (`t15m`, RTX 6000D*, >900s) | 3 | Bare-Sim cfg | WM-Aux | 77.1G | 15.55 / 15.00m | `0.9466±0.0007` | `0.9457` | `0.9445` | `36.3 / 67.7 / 41.0` | 20.02 | 4.21 | 9.90% | 0.6606 |
+| Method (Exact Checkpoint, Official `129,514`) | `n` | Regime | WM Paradigm | VRAM | Pure Train | Setup (`W / C`) | Ret (`scOFF`) ↑ | Ret (`scON`) ↑ | Ret (`G1C`) ↑ | Fail `Off / On / G1C` ↓ | MPJPE (`scOFF`, mm) ↓ | RootOri (`scOFF`, °) ↓ | SC% (`On`) ↓ | LAFAN1 ↑ |
+| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| **MimicDuo-Pelvis v2.0 S2R (`wall_15m.pt`, Ours)** | 3 | Sim2Real cfg | **Zero-WM** | 16.6G | 15.0m | 19s / 31s | `0.9705±0.0003` | `0.9704` | `0.9712` | `1.3 / 4.3 / 1.3` | 16.36 | 1.48 | 0.35% | 0.7519 |
+| **MimicDuo-Pelvis v2.0 Bare (`wall_15m.pt`, Ours)** | 3 | Bare-Sim cfg | **Zero-WM** | 16.6G | 15.0m | 19s / 31s | `0.9751±0.0001` | `0.9735` | `0.9745` | `1.3 / 88.7 / 16.3` | 13.86 | 1.17 | 13.67% | 0.7293 |
+| **MimicDuo-Pelvis v2.0 Fast-8m (`wall_8m.pt`, Ours)** | 3 | Sim2Real cfg | **Zero-WM** | 16.6G | 8.0m | 19s / 31s | `0.9675±0.0004` | `0.9673` | `0.9681` | `1.7 / 4.7 / 2.7` | 17.30 | 1.60 | 0.35% | 0.6993 |
+| MimicNow (Warm-Cache 15m Repro, `final.pt`) | 3 | Sim2Real cfg | WM-Backprop | 31.1G | 15.3m | 81s / 540s | `0.9523±0.0008` | `0.9521` | `0.9518` | `0.3 / 1.3 / 0.7` | 23.98 | 2.03 | 0.39% | 0.6992 |
+| MimicNow (Official Anchor `seed0..2`, ref) | 3 | Sim2Real cfg | WM-Backprop | 24.1G | 13.8m† | 60s / 540s | `0.9537±0.0011` | `0.9536` | `0.9533` | `0.0 / 0.0 / 0.0` | 23.67 | 2.12 | 0.38% | 0.6901 |
+| XMimic v4 best1 (`ckpt_t15m`, s1-s2†) | 2 | Bare-Sim cfg | WM-Backprop | 27.9G | 15.0m | 70s / 454s | `0.9679±0.0003` | `0.9662` | `0.9640` | `5.5 / 49.5 / 27.5` | 15.39 | 1.52 | 11.95% | 0.6893 |
+| XMimic v4 sim2real1 default (`ckpt_t15m`, s0) | 1 | Sim2Real cfg | WM-Backprop | 27.9G | 15.0m | 75s / 450s | `0.9533` | `0.9510` | `0.9503` | `9.0 / 199.0 / 9.0` | 18.08 | 2.06 | 11.54% | 0.6400 |
+| XMimic v4 sim2real1 official tilt (`ckpt_t15m`) | 3 | Sim2Real cfg | WM-Backprop | 27.9G | 15.0m | 75s / 457s | `0.9309±0.0011` | `0.9291` | `0.9264` | `8.3 / 111.7 / 15.0` | 17.00 | 8.87 | 11.78% | 0.4974 |
+| BlinkMimic v2 (Native 6.5k) | 3 | Bare-Sim cfg | WM-Backprop | 21.8G | 13.2m | 40s / 45s | `0.9419±0.0008` | `0.9401` | `0.9394` | `15.0 / 114.0 / 25.0` | 21.60 | 2.38 | 12.93% | 0.6320 |
+| InstantTrack (`ckpt_t15m`) | 3 | Bare-Sim cfg | WM-Backprop | 22.4G | 15.0m | 40s / 45s | `0.9209±0.0031` | `0.9178` | `0.9183` | `66.3 / 316.0 / 154.0` | 24.97 | 2.71 | 14.10% | 0.5964 |
+| NablaPO v0.1.1 (`wall_015m`, RTX 6000D*) | 3 | Bare-Sim cfg | WM-Aux | 77.1G | 15.0m | 33s / 38s | `0.9467±0.0006` | `0.9458` | `0.9446` | `30.3 / 60.0 / 35.0` | 20.00 | 4.20 | 9.90% | 0.6606 |
 <!-- AUTO_HEADLINE_TABLE_END -->
 
 †`XMimic v4 best1 s0` diverged to NaN at 8.76m (`n=2`). *`NablaPO v0.1.1` OOMed on 32 GB RTX 5090 (`77.1 GB`) and ran on 86 GB RTX 6000D. All full-129k `G1CUDA` evaluations recorded `g1_stats = {nonconv: 0, con_overflow: 0}`. Every algorithm in our benchmark is classified strictly into `Zero-WM`, `WM-Backprop`, or `WM-Aux` (zero PPO methods).
 
-## v1.2 KDA-v2 RTX 5090 (`sm_120`) Power-Wall Optimization Highlights
+## v1.2 → v2.0 KDA-v2 RTX 5090 (`sm_120`) Power-Wall Optimization & Throughput-Aligned Schedules
 
-Building on the frozen `MimicDuo-Pelvis` champion recipe (`configs/train_mimicduo_pelvis_15m.sh`, **zero algorithmic or hyperparameter changes**), **v1.2 (`KDA-v2`)** adds 3-track Blackwell optimizations: **(A)** Exact $Z_2$ Sagittal Involution Eigenspace (`gsac/sym_fast_ops.py`, exact 2.00× Actor/Critic FLOP reduction in pure BF16) + hoisted `GoalBottleneckEncoder` backward + pure-inference Rowwise Sym-FP8 `Critic v_mid`, **(B)** 3-level CUDA stream priority (`-3/-1/0`) + zero-VRAM 2-chunk split `v_mid` + `stream_aux` async hiding + bucketed CUDA-graphed incremental exam, and **(C)** `sm_120` `FwdNewtonSmem` Wave-2 occupancy fix (`fwd_wpb=2/adj_wpb=2`) + backward PDL (`vjp → adjoint`) + nullable post-writes & cooperative `bwd_ctrl_rms` (`0 B` stack / `0` spills across both `sm_120` and `sm_89`).
+Building on the frozen `MimicDuo-Pelvis` architecture (**zero algorithmic or kernel drift**), **KDA-v2** adds 3-track Blackwell optimizations: **(A)** Exact $Z_2$ Sagittal Involution Eigenspace (`gsac/sym_fast_ops.py`, exact 2.00× Actor/Critic FLOP reduction in pure BF16) + hoisted `GoalBottleneckEncoder` backward + pure-inference Rowwise Sym-FP8 `Critic v_mid`, **(B)** 3-level CUDA stream priority (`-3/-1/0`) + zero-VRAM 2-chunk split `v_mid` + `stream_aux` async hiding + bucketed CUDA-graphed incremental exam, and **(C)** `sm_120` `FwdNewtonSmem` Wave-2 occupancy fix (`fwd_wpb=2/adj_wpb=2`) + backward PDL (`vjp → adjoint`) + nullable post-writes & cooperative `bwd_ctrl_rms` (`0 B` stack / `0` spills across both `sm_120` and `sm_89`). In **v2.0**, `lr_decay_iters` is aligned to KDA-v2's `1.375×` throughput (`36,000` for 15m S2R/Bare; `19,500` for Fast-8m) and evaluated across all **3 exclusive RTX 5090 seeds × 7 suites + paired Sim2Sim gap + cold-cache startup audit**.
 
 *Auto-synced directly from [`results/kda_v2_rtx5090_summary.json`](results/kda_v2_rtx5090_summary.json) via `scripts/generate_kda2_assets.py --inplace`. Full analysis & 200 ms NVML telemetry in [`reports/kda2_rtx5090_report.md`](reports/kda2_rtx5090_report.md) and [`tables/kda2_rtx5090_tables.tex`](tables/kda2_rtx5090_tables.tex).*
 
 <!-- AUTO_KDA2_TABLE_START -->
-| Metric (RTX 5090 `sm_120`, 575 W TDP, `n=2` matched seeds `s0, s1`) | v1.1 Baseline | **KDA-v2 Unified (v1.2)** | Delta / Speedup |
-| :--- | :---: | :---: | :---: |
-| Stage-2 Pure CUDA Graph (`ABAB`, idle GPU) | `32.043 ms/it` | **`23.309 ms/it`** | **`1.375×`** (`-8.734 ms`) |
-| Stage-2 Real 120-it Loop (`ABAB`, `+emaRef+cache`) | `34.138 ms/it` | **`25.552 ms/it`** | **`1.336×`** (`-8.586 ms`) |
-| 200 ms NVML Mean / Max Power (`sw_power_cap%`) | `533.9 / 550.4 W` (`98.0%`) | **`549.4 / 569.4 W`** (`99.0%`) | `+15.5 W` mean / `-14 MHz` SM |
-| Updates @ `wall_14.3m.pt` (strictly `≤900s` E2E) | `25,670` | **`35,390`** | **`1.379×`** (`+37.9%`) |
-| Updates @ `wall_15m.pt` (15m pure / Env Steps) | `26,930` (`1323.7M`) | **`37,010` (`1819.1M`)** | **`1.374×`** (`+37.4%`) |
-| Full 129,487-Clip G1CUDA (`wall_14.3m.pt`, EMA) | `Ret=0.96970`, `Fails=0.0`, `MPJPE=16.79 mm` | **`Ret=0.97113`, `Fails=1.0`, `MPJPE=16.43 mm`** | `ΔRet=+0.00144`, `ΔMPJPE=-0.36 mm` |
+| Metric (RTX 5090 `sm_120`, 575 W TDP) | v1.1 Baseline (`n=2`, `28k`) | KDA-v2 v1.2 (`n=2`, `28k`) | **KDA-v2 v2.0 (`n=3`, `36k`, `129,514`)** | Speedup / Delta (v2 vs v1.1) |
+| :--- | :---: | :---: | :---: | :---: |
+| Stage-2 Pure CUDA Graph (`ABAB`, idle GPU) | `32.043 ms/it` | `23.309 ms/it` | **`23.309 ms/it`** | **`1.375×`** (`-8.734 ms`) |
+| Stage-2 Real 120-it Loop (`ABAB`, `+emaRef+cache`) | `34.138 ms/it` | `25.552 ms/it` | **`25.552 ms/it`** | **`1.336×`** (`-8.586 ms`) |
+| 200 ms NVML Mean / Max Power (`sw_power_cap%`) | `533.9 / 550.4 W` (`98.0%`) | `549.4 / 569.4 W` (`99.0%`) | **`548.6 / 567.7 W`** (`98.9%`) | `+14.7 W` mean / `54.5%` `≥550W` |
+| Updates @ `wall_14.3m.pt` (strictly `≤900s` E2E) | `25,670` | `35,390` | **`35,343`** (`888.2s` E2E) | **`1.377×`** (`+37.7%`) |
+| Updates @ `wall_15m.pt` (15m pure / Env Steps) | `26,930` (`1323.7M`) | `37,010` (`1819.1M`) | **`37,010` (`1819.1M`)** | **`1.374×`** (`+37.4%`) |
+| Official `129,514`-Clip G1CUDA (`wall_15m.pt`, EMA) | `Ret=0.96970`, `Fails=0.0`, `MPJPE=16.79` | `Ret=0.97113`, `Fails=1.0`, `MPJPE=16.43` | **`Ret=0.97117`, `Fails=1.3`, `MPJPE=16.42`** | `ΔRet=+0.00148`, `ΔMPJPE=-0.37 mm` |
+| Official `129,514` MJWarp `scOFF / scON` & `LAFAN1` (`15m`) | — | — | **`scOFF=0.97054`, `scON=0.97038` (`SC=0.35%`)** | `Hard-Tail=16.3` fails, `LAFAN1=0.7519` |
 <!-- AUTO_KDA2_TABLE_END -->
 
 ## Checkpoints, Reports & Verification Manifests
 
-- **KDA-v2 RTX 5090 Power & Speedup Report (v1.2)**: [KDA-v2 RTX 5090 Report](reports/kda2_rtx5090_report.md) | [Fig 6](reports/figs/fig6_kda2_rtx5090_power_and_speed.png) | [LaTeX Tables](tables/kda2_rtx5090_tables.tex) | [Summary JSON](results/kda_v2_rtx5090_summary.json)
-- **Full Research Report (v1.1)**: [BONES-SEED 129k Paper Report (v1.1)](reports/boneseed_paper_report.md)
+- **Master Paper-Writing Dossier (`v2.0-paper-final`)**: [Complete v2.0 Paper-Writing Research Dossier](reports/mimicduo_v2_final_paper_report.md) (end-to-end method, KDA-v2 power telemetry, 7-suite 129k+OOD tables, `v1.1 → v1.2 → v2.0` progression, paired Sim2Sim gap, failure-clip diagnostics, and honest limitations)
+- **KDA-v2 RTX 5090 Power & Speedup Report (`v2.0`)**: [KDA-v2 RTX 5090 Report](reports/kda2_rtx5090_report.md) | [Fig 6](reports/figs/fig6_kda2_rtx5090_power_and_speed.png) | [LaTeX Tables](tables/kda2_rtx5090_tables.tex) | [Summary JSON](results/kda_v2_rtx5090_summary.json)
+- **BONES-SEED 129k Benchmark Report (`v2.0`)**: [BONES-SEED 129k Paper Report](reports/boneseed_paper_report.md)
 - **Publication Figures**: [`reports/figs/`](reports/figs/) (`fig1`–`fig6`, 300 DPI)
 - **LaTeX Tables**: [`tables/paper_tables.tex`](tables/paper_tables.tex), [`tables/partA_engine_tables.tex`](tables/partA_engine_tables.tex), [`tables/kda2_rtx5090_tables.tex`](tables/kda2_rtx5090_tables.tex)
-- **Verification & Provenance JSONs**: [`results/boneseed_paper_summary.json`](results/boneseed_paper_summary.json), [`results/wallclock_timing_audit.json`](results/wallclock_timing_audit.json), [`results/per_seed_eval_manifest.json`](results/per_seed_eval_manifest.json) (includes de-identified per-seed metrics & SHA256 hashes of all verified `MimicDuo-Pelvis` checkpoints), [`results/bones_seed_fingerprint.json`](results/bones_seed_fingerprint.json), [`results/hardtail_regression_manifest.json`](results/hardtail_regression_manifest.json)
-- **Checkpoint Availability**: Trained `.pt` weights (`~40 MB` each) are excluded from Git history; every verified checkpoint's SHA256 digest is published in [`results/per_seed_eval_manifest.json`](results/per_seed_eval_manifest.json), and weights can be reproduced directly in `14.5m` on a single RTX 5090 using `configs/train_mimicduo_pelvis_15m.sh` (or attached/requested via the Release page).
+- **Verification & Provenance JSONs**: [`results/boneseed_paper_summary.json`](results/boneseed_paper_summary.json), [`results/wallclock_timing_audit.json`](results/wallclock_timing_audit.json), [`results/per_seed_eval_manifest.json`](results/per_seed_eval_manifest.json) (includes de-identified per-seed metrics & SHA256 hashes of all verified `MimicDuo-Pelvis` checkpoints), [`results/bones_seed_129514_fingerprint.json`](results/bones_seed_129514_fingerprint.json), [`results/bones_seed_129514_vs_129487_audit.json`](results/bones_seed_129514_vs_129487_audit.json), [`results/hardtail_regression_manifest.json`](results/hardtail_regression_manifest.json)
+- **Checkpoint Availability**: Trained `.pt` weights (`~40 MB` each) are excluded from Git history; every verified checkpoint's SHA256 digest is published in [`results/per_seed_eval_manifest.json`](results/per_seed_eval_manifest.json), and weights can be reproduced directly in `15.0m` (strictly `≤900s` E2E at `wall_14.3m.pt`) on a single RTX 5090 using `configs/train_mimicduo_pelvis_15m.sh` (or attached/requested via the Release page).
