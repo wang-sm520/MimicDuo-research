@@ -92,6 +92,7 @@ def build_task_library(
         CSRC_DIR / "g1_fast_ops.cu",
         CSRC_DIR / "g1_bones_fk.cu",
         CSRC_DIR / "g1_step_fuse_v5.cu",
+        CSRC_DIR / "g1_pi_body.cu",
         CSRC_DIR / "g1_cuda.cu",
         CSRC_DIR / "g1_forward.cu",
         CSRC_DIR / "g1_adjoint.cu",

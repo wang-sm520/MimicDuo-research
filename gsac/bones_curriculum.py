@@ -27,6 +27,7 @@ import torch
 from g1cuda.sim import G1_NQ, G1_NU, G1_NV, _ptr
 from g1cuda.task_ops import BM_ANCHOR_DIM, BM_NUM_BODIES, BM_PROPRIO_DIM, BM_ROOT_ERR_DIM, G1TaskEngine
 from gsac.oracle_branch import OracleStatePool, PreFailureTrail, _as_hw_view
+from gsac.pi_body import PI_BODY_DIM, launch_pi_body_fwd
 from nablamimic_pt.motion import BIN_SIZE, MAX_REWARD
 
 try:
@@ -456,6 +457,18 @@ if _HAS_TRITON:
         FR_SHARE_ptr,    # [1] fp32
         RV_SHARE_ptr,    # [1] fp32
         RV_P_REV_ptr,    # [1] fp32
+        # Tier-1 #1 risky moments & rare postures GPU CSR tables (unused when HAS_TIER1 == 0)
+        T1_MOM_OFF_ptr,     # [8] int32
+        T1_MOM_CLIP_ptr,    # [N_M] int32
+        T1_MOM_FIRST_ptr,   # [N_M] int32
+        T1_MOM_LAST_ptr,    # [N_M] int32
+        T1_MOM_KINDS_ptr,   # [8] int32
+        T1_POST_OFF_ptr,    # [N_P+1] int32
+        T1_POST_CLIP_ptr,   # [N_PV] int32
+        T1_POST_FIRST_ptr,  # [N_PV] int32
+        T1_POST_LAST_ptr,   # [N_PV] int32
+        T1_MOM_SHARE_ptr,   # [1] fp32
+        T1_POST_SHARE_ptr,  # [1] fp32
         # Bin / clip geometry
         BIN_START_ptr,
         BIN_VLEN_ptr,
@@ -480,10 +493,16 @@ if _HAS_TRITON:
         WINDOW_BINS,
         REV_MAX_LEAD,
         REV_TOPK,
+        T1_MOM_NKINDS,
+        T1_N_POSTURES,
+        T1_LEAD_MIN,
+        T1_LEAD_MAX,
         BIN_SIZE_C: tl.constexpr,
         PRED_PROB: tl.constexpr,
         FR_BS_ITERS: tl.constexpr,
         RV_BS_ITERS: tl.constexpr,
+        HAS_TIER1: tl.constexpr,
+        TIER1_AFTER_HARD: tl.constexpr = 0,
     ):
         w = tl.program_id(0)
         if w >= W_ENVS:
@@ -503,16 +522,42 @@ if _HAS_TRITON:
 
         fr_on = tl.load(FR_ACT_ptr) != 0
         fr_s = tl.load(FR_SHARE_ptr)
-        sel_fr = fr_on & (r_fr < fr_s)
-
         rv_on = tl.load(RV_ACT_ptr) != 0
         rev_len = tl.load(REV_LEN_ptr)
         has_rev = rev_len > 0
         rv_s = tl.load(RV_SHARE_ptr)
         rv_plus_rev = tl.load(RV_P_REV_ptr)
-        sel_rv = (~sel_fr) & rv_on & (r_mode < rv_s)
-        sel_rev = (~sel_fr) & rv_on & has_rev & (r_mode >= rv_s) & (r_mode < rv_plus_rev)
-        is_hard = sel_fr | sel_rv | sel_rev
+
+        sel_mom = tl.full((), False, tl.int1)
+        sel_post = tl.full((), False, tl.int1)
+        u7 = tl.full((), 0, tl.int64)
+        if TIER1_AFTER_HARD:
+            sel_fr = fr_on & (r_fr < fr_s)
+            sel_rv = (~sel_fr) & rv_on & (r_mode < rv_s)
+            sel_rev = (~sel_fr) & rv_on & has_rev & (r_mode >= rv_s) & (r_mode < rv_plus_rev)
+            is_hard = sel_fr | sel_rv | sel_rev
+            if HAS_TIER1:
+                u6 = _hash_u32_dev(w64, step, 0x7CF269D8)
+                u7 = _hash_u32_dev(w64, step, 0x8D037AE9).to(tl.int64)
+                r_t1 = (u6 & 0x00FFFFFF).to(tl.float32) * (1.0 / 16777216.0)
+                m_s = tl.load(T1_MOM_SHARE_ptr)
+                p_s = tl.load(T1_POST_SHARE_ptr)
+                sel_mom = (~is_hard) & (T1_MOM_NKINDS > 0) & (r_t1 < m_s)
+                sel_post = (~is_hard) & (~sel_mom) & (T1_N_POSTURES > 0) & (r_t1 < (m_s + p_s))
+        else:
+            if HAS_TIER1:
+                u6 = _hash_u32_dev(w64, step, 0x7CF269D8)
+                u7 = _hash_u32_dev(w64, step, 0x8D037AE9).to(tl.int64)
+                r_t1 = (u6 & 0x00FFFFFF).to(tl.float32) * (1.0 / 16777216.0)
+                m_s = tl.load(T1_MOM_SHARE_ptr)
+                p_s = tl.load(T1_POST_SHARE_ptr)
+                sel_mom = (T1_MOM_NKINDS > 0) & (r_t1 < m_s)
+                sel_post = (~sel_mom) & (T1_N_POSTURES > 0) & (r_t1 < (m_s + p_s))
+            sel_t1 = sel_mom | sel_post
+            sel_fr = (~sel_t1) & fr_on & (r_fr < fr_s)
+            sel_rv = (~sel_t1) & (~sel_fr) & rv_on & (r_mode < rv_s)
+            sel_rev = (~sel_t1) & (~sel_fr) & rv_on & has_rev & (r_mode >= rv_s) & (r_mode < rv_plus_rev)
+            is_hard = sel_fr | sel_rv | sel_rev
 
         frame_out = tl.full((), 0, tl.int32)
         bin_out = tl.full((), 0, tl.int32)
@@ -521,7 +566,45 @@ if _HAS_TRITON:
         rev_tgt_out = tl.full((), -1, tl.int32)
         rev_lead_out = tl.full((), 0, tl.int32)
 
-        if sel_fr:
+        if sel_mom:
+            ks = (u2 % tl.maximum(T1_MOM_NKINDS, 1).to(tl.int64)).to(tl.int32)
+            kind = tl.load(T1_MOM_KINDS_ptr + ks.to(tl.int64))
+            k_lo = tl.load(T1_MOM_OFF_ptr + kind.to(tl.int64))
+            k_hi = tl.load(T1_MOM_OFF_ptr + (kind + 1).to(tl.int64))
+            k_cnt = tl.maximum(k_hi - k_lo, 1)
+            m_idx = (k_lo + (u3 % k_cnt.to(tl.int64)).to(tl.int32)).to(tl.int64)
+            mc = tl.load(T1_MOM_CLIP_ptr + m_idx).to(tl.int64)
+            m_first = tl.load(T1_MOM_FIRST_ptr + m_idx)
+            m_last = tl.load(T1_MOM_LAST_ptr + m_idx)
+            # XMimic v6 ON_FLOOR (0-indexed kind 3): 50% late-end bias
+            m_first = tl.where((kind == 3) & ((u4 & 1) == 1), tl.maximum(m_first, m_last - 49), m_first)
+            m_span = tl.maximum(m_last - m_first + 1, 1)
+            m_step = m_first + (u5 % m_span.to(tl.int64)).to(tl.int32)
+            lead_span = tl.maximum(T1_LEAD_MAX - T1_LEAD_MIN + 1, 1)
+            lead = T1_LEAD_MIN + (u7 % lead_span.to(tl.int64)).to(tl.int32)
+            local_f = tl.maximum(m_step - lead, 0)
+            c_start_m = tl.load(STARTS_ptr + mc)
+            c_end_m = tl.load(CLIP_END_ptr + mc)
+            frame_out = tl.minimum(c_start_m + local_f, tl.maximum(c_end_m - 1, c_start_m))
+            bin_out = tl.load(CBOFF_ptr + mc) + (frame_out - c_start_m) // BIN_SIZE_C
+        elif sel_post:
+            p_id = (u2 % tl.maximum(T1_N_POSTURES, 1).to(tl.int64)).to(tl.int32)
+            p_lo = tl.load(T1_POST_OFF_ptr + p_id.to(tl.int64))
+            p_hi = tl.load(T1_POST_OFF_ptr + (p_id + 1).to(tl.int64))
+            p_cnt = tl.maximum(p_hi - p_lo, 1)
+            p_idx = (p_lo + (u3 % p_cnt.to(tl.int64)).to(tl.int32)).to(tl.int64)
+            pc = tl.load(T1_POST_CLIP_ptr + p_idx).to(tl.int64)
+            p_first = tl.load(T1_POST_FIRST_ptr + p_idx)
+            p_last = tl.load(T1_POST_LAST_ptr + p_idx)
+            p_span = tl.maximum(p_last - p_first + 1, 1)
+            p_step = p_first + (u4 % p_span.to(tl.int64)).to(tl.int32)
+            lead = (u5 % tl.maximum(T1_LEAD_MAX + 1, 1).to(tl.int64)).to(tl.int32)
+            local_f = tl.maximum(p_step - lead, 0)
+            c_start_p = tl.load(STARTS_ptr + pc)
+            c_end_p = tl.load(CLIP_END_ptr + pc)
+            frame_out = tl.minimum(c_start_p + local_f, tl.maximum(c_end_p - 1, c_start_p))
+            bin_out = tl.load(CBOFF_ptr + pc) + (frame_out - c_start_p) // BIN_SIZE_C
+        elif sel_fr:
             # Binary search over frontier_cdf [0 .. N_BINS - 1]
             u_f64 = ((u2.to(tl.float64) + 0.5) * (1.0 / 4294967296.0)) * (1.0 - 1.0e-12)
             lo_b = tl.full((), 0, tl.int32)
@@ -1448,10 +1531,9 @@ if _HAS_TRITON:
         anc6 = tl.load(ANC_N_ptr + w64 * ANC_STRIDE + 3 + o8, mask=m6, other=0.0).to(AOBS_ptr.dtype.element_ty)
         if OBS_ORI_HIST:
             tl.store(AOBS_ptr + aobs_base + (H_HIST - 1) * HIST_DIM + 93 + o8, anc6, mask=m6)
-            g_off_rel: tl.constexpr = h_off
         else:
             tl.store(AOBS_ptr + aobs_base + h_off + o8, anc6, mask=m6)
-            g_off_rel: tl.constexpr = h_off + 6
+        g_off_rel: tl.constexpr = AOBS_DIM - GOAL_DIM
 
         if COPY_GOAL:
             g_base = aobs_base + g_off_rel
@@ -1719,11 +1801,9 @@ if _HAS_TRITON:
             tl.store(AOBS_ptr + aobs_base + j * HIST_DIM + o128, p0_out, mask=m93)
             if OBS_ORI_HIST:
                 tl.store(AOBS_ptr + aobs_base + j * HIST_DIM + 93 + o8, a6_out, mask=m6)
-        if OBS_ORI_HIST:
-            g_off_rel: tl.constexpr = h_off
-        else:
+        if not OBS_ORI_HIST:
             tl.store(AOBS_ptr + aobs_base + h_off + o8, a6_out, mask=m6)
-            g_off_rel: tl.constexpr = h_off + 6
+        g_off_rel: tl.constexpr = AOBS_DIM - GOAL_DIM
 
         g_base = aobs_base + g_off_rel
         for off in range(0, GOAL_DIM, BLOCK_G):
@@ -2079,6 +2159,18 @@ class BonesFailureCurriculum:
         oracle_lead_max: int = 25,
         oracle_trail_len: int = 32,
         oracle_online_envs: int | None = None,
+        # Tier-1 #1: Offline 7-class risky moments + rare postures sampling (opt-in, zero change when OFF)
+        tier1_tables_pt: str | None = None,
+        tier1_moments_share: float = 0.0,
+        tier1_moments_late_share: float | None = None,
+        tier1_postures_share: float = 0.0,
+        tier1_postures_late_share: float | None = None,
+        tier1_lead_min: int = 75,
+        tier1_lead_max: int = 145,
+        tier1_after_hard: bool = False,
+        tier1_stage2_scale: float = 1.0,
+        stage2_start_iter: int = -1,
+        stage2_ramp_iters: int = -1,
     ):
         self.lib = bones_lib
         self.device = bones_lib.device
@@ -2274,6 +2366,78 @@ class BonesFailureCurriculum:
         self._ones_cache: dict[int, torch.Tensor] = {}
         self.iter_count = 0
 
+        # Tier-1 #1: Offline 7-class risky moments + rare postures CSR tables on GPU
+        self.tier1_moments_share_init = float(min(max(tier1_moments_share, 0.0), 1.0))
+        self.tier1_moments_share_end = (
+            self.tier1_moments_share_init
+            if (tier1_moments_late_share is None or float(tier1_moments_late_share) < 0.0)
+            else float(min(max(tier1_moments_late_share, 0.0), 1.0))
+        )
+        self.tier1_postures_share_init = float(min(max(tier1_postures_share, 0.0), 1.0))
+        self.tier1_postures_share_end = (
+            self.tier1_postures_share_init
+            if (tier1_postures_late_share is None or float(tier1_postures_late_share) < 0.0)
+            else float(min(max(tier1_postures_late_share, 0.0), 1.0))
+        )
+        self._tier1_mom_share = self.tier1_moments_share_init
+        self._tier1_post_share = self.tier1_postures_share_init
+        self.tier1_mom_share_t = torch.tensor([self._tier1_mom_share], dtype=torch.float32, device=dev)
+        self.tier1_post_share_t = torch.tensor([self._tier1_post_share], dtype=torch.float32, device=dev)
+        self.tier1_lead_min = max(int(tier1_lead_min), 0)
+        self.tier1_lead_max = max(int(tier1_lead_max), self.tier1_lead_min)
+        self.tier1_after_hard = bool(tier1_after_hard)
+        self.tier1_stage2_scale = float(min(max(tier1_stage2_scale, 0.0), 1.0))
+        self.stage2_start_iter = int(stage2_start_iter)
+        self.stage2_ramp_iters = int(stage2_ramp_iters)
+        self.has_tier1 = False
+        self.t1_mom_nkinds = 0
+        self.t1_n_postures = 0
+        self.t1_mom_off = torch.zeros((8,), dtype=torch.int32, device=dev)
+        self.t1_mom_clip = self._dummy_i32
+        self.t1_mom_first = self._dummy_i32
+        self.t1_mom_last = self._dummy_i32
+        self.t1_mom_kinds = torch.zeros((8,), dtype=torch.int32, device=dev)
+        self.t1_post_off = torch.zeros((2,), dtype=torch.int32, device=dev)
+        self.t1_post_clip = self._dummy_i32
+        self.t1_post_first = self._dummy_i32
+        self.t1_post_last = self._dummy_i32
+        if tier1_tables_pt and (self.tier1_moments_share_init > 0.0 or self.tier1_moments_share_end > 0.0 or self.tier1_postures_share_init > 0.0 or self.tier1_postures_share_end > 0.0):
+            t1 = torch.load(str(tier1_tables_pt), map_location="cpu", weights_only=False)
+            t1_n_clips = int(t1.get("n_clips", -1))
+            if t1_n_clips > 0 and t1_n_clips != self.n_clips:
+                raise ValueError(f"tier1_tables n_clips={t1_n_clips} != bones_lib.n_clips={self.n_clips}")
+            self.t1_mom_off = torch.as_tensor(t1["mom_off"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_mom_clip = torch.as_tensor(t1["mom_clip"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_mom_first = torch.as_tensor(t1["mom_first"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_mom_last = torch.as_tensor(t1["mom_last"], dtype=torch.int32, device=dev).contiguous()
+            active_k = torch.as_tensor(t1["mom_active_kinds"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_mom_nkinds = int(active_k.numel())
+            self.t1_mom_kinds = torch.zeros((8,), dtype=torch.int32, device=dev)
+            if self.t1_mom_nkinds > 0:
+                self.t1_mom_kinds[: self.t1_mom_nkinds].copy_(active_k[:8])
+            if self.t1_mom_clip.numel() == 0:
+                self.t1_mom_clip = self._dummy_i32
+                self.t1_mom_first = self._dummy_i32
+                self.t1_mom_last = self._dummy_i32
+            self.t1_post_off = torch.as_tensor(t1["post_off"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_post_clip = torch.as_tensor(t1["post_clip"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_post_first = torch.as_tensor(t1["post_first"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_post_last = torch.as_tensor(t1["post_last"], dtype=torch.int32, device=dev).contiguous()
+            self.t1_n_postures = max(int(self.t1_post_off.numel()) - 1, 0)
+            if self.t1_post_clip.numel() == 0:
+                self.t1_post_clip = self._dummy_i32
+                self.t1_post_first = self._dummy_i32
+                self.t1_post_last = self._dummy_i32
+                self.t1_n_postures = 0
+            self.has_tier1 = (self.t1_mom_nkinds > 0) or (self.t1_n_postures > 0)
+            print(
+                f"[BonesFailureCurriculum] Tier-1 #1 tables loaded: moments={int(self.t1_mom_clip.numel()):,} "
+                f"({self.t1_mom_nkinds} kinds, share={self.tier1_moments_share_init:.2f}->{self.tier1_moments_share_end:.2f}), "
+                f"postures={self.t1_n_postures} classes / {int(self.t1_post_clip.numel()):,} visits "
+                f"(share={self.tier1_postures_share_init:.2f}->{self.tier1_postures_share_end:.2f})",
+                flush=True,
+            )
+
     @property
     def review_share(self) -> float:
         return self._review_share
@@ -2346,6 +2510,16 @@ class BonesFailureCurriculum:
         """Return the attached GPU-resident `OracleStatePool` (if enabled/attached), ready for `OracleBranchManager`."""
         return self.oracle_pool
 
+    def trigger_stage2_now(self, current_iter: int) -> bool:
+        """Online Anytime convergence trigger: start Stage-2 immediately at `current_iter`."""
+        it_i = int(current_iter)
+        if self.stage2_start_iter >= 0 and self.stage2_start_iter <= it_i:
+            return False
+        self.stage2_start_iter = it_i
+        if self.stage2_ramp_iters <= 0:
+            self.stage2_ramp_iters = 2500
+        return True
+
     def _eval_stage2(
         self,
         *,
@@ -2354,6 +2528,13 @@ class BonesFailureCurriculum:
         current_iter: int | None = None,
         total_iters: int | None = None,
     ) -> tuple[bool, float]:
+        if current_iter is not None and self.stage2_start_iter >= 0:
+            if int(current_iter) < self.stage2_start_iter:
+                return False, 0.0
+            ramp_i = self.stage2_ramp_iters if self.stage2_ramp_iters > 0 else max(int((total_iters or 1) * (self.stage2_ramp_frac or 0.1)), 1)
+            alpha = 1.0 if ramp_i <= 0 else min(max(float(int(current_iter) - self.stage2_start_iter) / float(ramp_i), 0.0), 1.0)
+            return True, alpha
+
         if wall_s is not None and self.stage2_start_s is not None:
             in_s2 = float(wall_s) >= self.stage2_start_s
             if not in_s2:
@@ -2430,12 +2611,26 @@ class BonesFailureCurriculum:
         self.review_plus_rev_t.fill_(min(cur_rv + cur_rev, 1.0))
         self.frontier_share_t.fill_(cur_fr)
 
+        t1_s2_mult = 1.0 + alpha * (self.tier1_stage2_scale - 1.0)
+        cur_t1_m = float(
+            min(max((self.tier1_moments_share_init + alpha * (self.tier1_moments_share_end - self.tier1_moments_share_init)) * t1_s2_mult, 0.0), 1.0)
+        )
+        cur_t1_p = float(
+            min(max((self.tier1_postures_share_init + alpha * (self.tier1_postures_share_end - self.tier1_postures_share_init)) * t1_s2_mult, 0.0), max(0.0, 1.0 - cur_t1_m))
+        )
+        self._tier1_mom_share = cur_t1_m
+        self._tier1_post_share = cur_t1_p
+        self.tier1_mom_share_t.fill_(cur_t1_m)
+        self.tier1_post_share_t.fill_(cur_t1_p)
+
         return {
             "in_stage2": self.in_stage2,
             "stage2_alpha": self.stage2_alpha,
             "review_share": self._review_share,
             "reverse_share": self._reverse_share,
             "frontier_share": self._frontier_share,
+            "tier1_moments_share": self._tier1_mom_share,
+            "tier1_postures_share": self._tier1_post_share,
             "exam_every_s": self.exam_every_s_stage2 if self.in_stage2 else self.exam_every_s_stage1,
             "real_falls_only_active": self.is_real_falls_only_active,
         }
@@ -2574,6 +2769,17 @@ class BonesFailureCurriculum:
                 self.frontier_share_t,
                 self.review_share_t,
                 self.review_plus_rev_t,
+                self.t1_mom_off,
+                self.t1_mom_clip,
+                self.t1_mom_first,
+                self.t1_mom_last,
+                self.t1_mom_kinds,
+                self.t1_post_off,
+                self.t1_post_clip,
+                self.t1_post_first,
+                self.t1_post_last,
+                self.tier1_mom_share_t,
+                self.tier1_post_share_t,
                 self.bin_start,
                 self.bin_valid_len,
                 self.bin_clip,
@@ -2596,10 +2802,16 @@ class BonesFailureCurriculum:
                 self.window_bins,
                 self.reverse_max_lead,
                 self.reverse_top_k,
+                self.t1_mom_nkinds,
+                self.t1_n_postures,
+                self.tier1_lead_min,
+                self.tier1_lead_max,
                 BIN_SIZE_C=BIN_SIZE,
                 PRED_PROB=PREDECESSOR_PROB,
                 FR_BS_ITERS=fr_bs,
                 RV_BS_ITERS=rv_bs,
+                HAS_TIER1=1 if self.has_tier1 else 0,
+                TIER1_AFTER_HARD=1 if self.tier1_after_hard else 0,
                 num_warps=1,
             )
             return
@@ -2673,21 +2885,94 @@ class BonesFailureCurriculum:
         fr_foff = torch.minimum(fr_foff, fr_span - 1)
         fr_frames = fr_lo + fr_foff
 
-        # 4. Combine Frontier + (Review, Reverse, Base) branchlessly via GPU share scalars!
+        # 4. Combine Tier-1 (Moments/Postures) + Frontier + (Review, Reverse, Base) branchlessly via GPU share scalars!
+        sel_t1_m = torch.zeros((W,), dtype=torch.bool, device=dev)
+        sel_t1_p = torch.zeros((W,), dtype=torch.bool, device=dev)
+        t1_m_frames = base_frames
+        t1_m_bins = base_bins
+        t1_p_frames = base_frames
+        t1_p_bins = base_bins
+        if self.has_tier1:
+            r_t1 = torch.rand((W,), device=dev)
+            m_s = self.tier1_mom_share_t[0]
+            p_s = self.tier1_post_share_t[0]
+            if self.t1_mom_nkinds > 0:
+                sel_t1_m = r_t1 < m_s
+                ks = torch.randint(0, self.t1_mom_nkinds, (W,), device=dev)
+                kind = self.t1_mom_kinds[ks].long()
+                k_lo = self.t1_mom_off[kind]
+                k_cnt = (self.t1_mom_off[kind + 1] - k_lo).clamp_min(1)
+                m_idx = (k_lo + (torch.floor(torch.rand((W,), device=dev) * k_cnt.float()).to(torch.int32) % k_cnt)).long()
+                mc = self.t1_mom_clip[m_idx].long()
+                mf = self.t1_mom_first[m_idx]
+                ml = self.t1_mom_last[m_idx]
+                mf = torch.where((kind == 3) & (torch.rand((W,), device=dev) < 0.5), torch.maximum(mf, ml - 49), mf)
+                m_span = (ml - mf + 1).clamp_min(1)
+                m_step = mf + (torch.floor(torch.rand((W,), device=dev) * m_span.float()).to(torch.int32) % m_span)
+                lead = torch.randint(self.tier1_lead_min, self.tier1_lead_max + 1, (W,), dtype=torch.int32, device=dev)
+                local_f = (m_step - lead).clamp_min(0)
+                c_sm = self.lib.starts_i32[mc]
+                c_em = self.lib.clip_end_i32[mc]
+                t1_m_frames = torch.minimum(c_sm + local_f, (c_em - 1).clamp_min(c_sm))
+                t1_m_bins = self.lib.clip_bin_offset_i32[mc] + (t1_m_frames - c_sm) // BIN_SIZE
+            if self.t1_n_postures > 0:
+                sel_t1_p = (~sel_t1_m) & (r_t1 < (m_s + p_s))
+                pid = torch.randint(0, self.t1_n_postures, (W,), device=dev)
+                p_lo = self.t1_post_off[pid]
+                p_cnt = (self.t1_post_off[pid + 1] - p_lo).clamp_min(1)
+                p_idx = (p_lo + (torch.floor(torch.rand((W,), device=dev) * p_cnt.float()).to(torch.int32) % p_cnt)).long()
+                pc = self.t1_post_clip[p_idx].long()
+                pf = self.t1_post_first[p_idx]
+                pl = self.t1_post_last[p_idx]
+                p_span = (pl - pf + 1).clamp_min(1)
+                p_step = pf + (torch.floor(torch.rand((W,), device=dev) * p_span.float()).to(torch.int32) % p_span)
+                lead_p = torch.randint(0, self.tier1_lead_max + 1, (W,), dtype=torch.int32, device=dev)
+                local_fp = (p_step - lead_p).clamp_min(0)
+                c_sp = self.lib.starts_i32[pc]
+                c_ep = self.lib.clip_end_i32[pc]
+                t1_p_frames = torch.minimum(c_sp + local_fp, (c_ep - 1).clamp_min(c_sp))
+                t1_p_bins = self.lib.clip_bin_offset_i32[pc] + (t1_p_frames - c_sp) // BIN_SIZE
+        sel_t1 = sel_t1_m | sel_t1_p
+
         fr_on = self.frontier_active[0]
         fr_s = self.frontier_share_t[0]
-        sel_fr = fr_on & (torch.rand((W,), device=dev) < fr_s)
         draw = torch.rand((W,), device=dev)
         rev_on = self.review_active[0]
         has_rev = self.reverse_len[0] > 0
         rv_s = self.review_share_t[0]
         rv_plus_rev = self.review_plus_rev_t[0]
-        sel_rv = (~sel_fr) & rev_on & (draw < rv_s)
-        sel_rev = (~sel_fr) & rev_on & has_rev & (draw >= rv_s) & (draw < rv_plus_rev)
-        self.last_rst_is_hard.copy_(sel_fr | sel_rv | sel_rev)
+        if self.tier1_after_hard:
+            sel_fr = fr_on & (torch.rand((W,), device=dev) < fr_s)
+            sel_rv = (~sel_fr) & rev_on & (draw < rv_s)
+            sel_rev = (~sel_fr) & rev_on & has_rev & (draw >= rv_s) & (draw < rv_plus_rev)
+            is_hard = sel_fr | sel_rv | sel_rev
+            sel_t1_m = sel_t1_m & (~is_hard)
+            sel_t1_p = sel_t1_p & (~is_hard)
+            self.last_rst_is_hard.copy_(is_hard)
+        else:
+            sel_fr = (~sel_t1) & fr_on & (torch.rand((W,), device=dev) < fr_s)
+            sel_rv = (~sel_t1) & (~sel_fr) & rev_on & (draw < rv_s)
+            sel_rev = (~sel_t1) & (~sel_fr) & rev_on & has_rev & (draw >= rv_s) & (draw < rv_plus_rev)
+            self.last_rst_is_hard.copy_(sel_fr | sel_rv | sel_rev)
 
-        frames = torch.where(sel_fr, fr_frames, torch.where(sel_rv, rv_frames, torch.where(sel_rev, rev_frames, base_frames)))
-        bins = torch.where(sel_fr, fr_bins, torch.where(sel_rv, rv_bins, torch.where(sel_rev, rev_start_bin, base_bins)))
+        frames = torch.where(
+            sel_t1_m,
+            t1_m_frames,
+            torch.where(
+                sel_t1_p,
+                t1_p_frames,
+                torch.where(sel_fr, fr_frames, torch.where(sel_rv, rv_frames, torch.where(sel_rev, rev_frames, base_frames))),
+            ),
+        )
+        bins = torch.where(
+            sel_t1_m,
+            t1_m_bins,
+            torch.where(
+                sel_t1_p,
+                t1_p_bins,
+                torch.where(sel_fr, fr_bins, torch.where(sel_rv, rv_bins, torch.where(sel_rev, rev_start_bin, base_bins))),
+            ),
+        )
         # Ensure frame is strictly non-terminal (< clip_end)
         f_clip = self.lib.clip_id_i32[frames.long()].long()
         c_end = self.lib.clip_end_i32[f_clip]
@@ -3503,7 +3788,7 @@ class _ExamFastActor:
     def arch_signature(actor_mod: Any, W: int, use_bf16: bool) -> tuple[Any, ...]:
         ge = getattr(actor_mod, "goal_enc", None)
         ge_sig = (
-            (int(actor_mod.prop_dim), int(ge.goal_dim), tuple(int(h) for h in ge.hidden_dims), int(ge.enc_dim), _exam_norm_type_id(ge.in_norm), tuple(_exam_norm_type_id(n) for n in ge.norms))
+            (int(actor_mod.prop_dim), int(getattr(actor_mod, "direct_dim", actor_mod.prop_dim)), int(ge.goal_dim), tuple(int(h) for h in ge.hidden_dims), int(ge.enc_dim), _exam_norm_type_id(ge.in_norm), tuple(_exam_norm_type_id(n) for n in ge.norms))
             if ge is not None
             else None
         )
@@ -3554,6 +3839,7 @@ class _ExamFastActor:
         self.has_goal = ge is not None
         if ge is not None:
             self.prop_dim = int(actor_mod.prop_dim)
+            self.direct_dim = int(getattr(actor_mod, "direct_dim", self.prop_dim))
             self.goal_dim = int(ge.goal_dim)
             self.enc_dim = int(ge.enc_dim)
             self.trunk_in_dim = int(actor_mod.trunk_in_dim)
@@ -3702,7 +3988,7 @@ class _ExamFastActor:
             _exam_goal_concat_emb_norm_kernel[(M,)](
                 x_in, z_pre, self.ge_out_b, en["w"], en["b"], self.obs_mean, self.obs_inv_std, self.emb_in_buf[:M],
                 stride_x, self.enc_dim, self.trunk_in_dim, on_clip,
-                PROP_DIM=self.prop_dim, ENC_DIM=self.enc_dim, TRUNK_DIM=self.trunk_in_dim,
+                PROP_DIM=self.direct_dim, ENC_DIM=self.enc_dim, TRUNK_DIM=self.trunk_in_dim,
                 EPS=en["eps"], NORM_TYPE=en["type"], HAS_OBS_NORM=has_on, OUT_BF16=out_bf16,
                 BLOCK_D=en["bd"], num_warps=en["nw"],
             )
@@ -3831,6 +4117,10 @@ class G1CudaFullLibraryExam:
         )
         self.hist_frame_dim = (BM_PROPRIO_DIM + 6) if self.obs_ori_hist else BM_PROPRIO_DIM
         self.goal_frame_dim = 73 if self.goal_rel_pos_full6d else 68
+        self.use_pi_body = bool(getattr(task, "use_pi_body", False))
+        self.pi_body_dim = PI_BODY_DIM if self.use_pi_body else 0
+        self.prop_off = (self.obs_hist - 1) * self.hist_frame_dim
+        self.pi_off = self.obs_hist * self.hist_frame_dim + (0 if self.obs_ori_hist else 6)
         self.refill_every = int(refill_every)
         self.body_every = int(body_every)
         self.segment = int(segment)
@@ -4230,8 +4520,8 @@ class G1CudaFullLibraryExam:
             aobs_dt = ws["aobs_dt"]
             tcfg = self.sim._make_task_cfg()
             h_off = self.obs_hist * self.hist_frame_dim
-            g_off_aobs = h_off if self.obs_ori_hist else (h_off + 6)
             goal_dim = self.goal_steps * self.goal_frame_dim
+            g_off_aobs = self.aobs_dim - goal_dim
             has_sparse_go = bool(getattr(self.task, "has_sparse_goal_offsets", False)) or self.goal_rel_pos_full6d
             has_carry = carry_bank is not None
             has_oracle = oracle_pool is not None
@@ -4312,7 +4602,7 @@ class G1CudaFullLibraryExam:
                 _materialize_ref_fast(f_s, direct_goal_into_aobs=False)
                 return _kin_obs_fast(q_s, v_s, pa_s, int(f_s.shape[0]), f_s=f_s)
 
-            def _fill_slots_fused(sg: torch.Tensor, dst_ids: torch.Tensor | None) -> None:
+            def _fill_slots_fused(sg: torch.Tensor, dst_ids: torch.Tensor | None, n_w_scope: int | None = None) -> None:
                 n_w_loc = int(sg.shape[0])
                 f0 = seg_start[sg]
                 e0 = seg_end[sg]
@@ -4352,6 +4642,19 @@ class G1CudaFullLibraryExam:
                     BLOCK_G=128,
                     num_warps=4,
                 )
+                if self.use_pi_body:
+                    m_pi = n_w_loc if dst_ids is None else (int(n_w_scope) if n_w_scope is not None else W)
+                    launch_pi_body_fwd(
+                        self.sim,
+                        aobs_buf[:m_pi],
+                        f_cur[:m_pi],
+                        lib.last_i32,
+                        prop_off=self.prop_off,
+                        pi_off=self.pi_off,
+                        bones_ref=lib.ref,
+                        bones_is_fp16=bool(lib.is_fp16),
+                        skip_mask_u8=done[:m_pi].view(torch.uint8),
+                    )
 
             mat_stream = self._exam_mat_stream
             ev_fnext = self._ev_fnext
@@ -4541,6 +4844,19 @@ class G1CudaFullLibraryExam:
                     BLOCK_G=128,
                     num_warps=4,
                 )
+
+                if self.use_pi_body:
+                    launch_pi_body_fwd(
+                        self.sim,
+                        aobs_buf[:n_w_loc],
+                        f_cur[:n_w_loc],
+                        lib.last_i32,
+                        prop_off=self.prop_off,
+                        pi_off=self.pi_off,
+                        bones_ref=lib.ref,
+                        bones_is_fp16=bool(lib.is_fp16),
+                        skip_mask_u8=done[:n_w_loc].view(torch.uint8),
+                    )
 
                 if has_carry:
                     assert carry_bank is not None
@@ -4734,7 +5050,7 @@ class G1CudaFullLibraryExam:
                             sg = order[nxt : nxt + take]
                             nxt += take
                             slot_seg[ids] = sg
-                            _fill_slots_fused(sg, ids)
+                            _fill_slots_fused(sg, ids, n_w_scope=n_w)
                         if take < n_fin:
                             active[fin[take:]] = False
 
@@ -4895,11 +5211,20 @@ class G1CudaFullLibraryExam:
             h0 = fr0.unsqueeze(1).expand(n_w, self.obs_hist, self.hist_frame_dim).clone()
             ao0 = torch.empty((n_w, self.aobs_dim), dtype=torch.float32, device=dev)
             ao0[:, :h_off].copy_(h0.reshape(n_w, h_off))
-            if self.obs_ori_hist:
-                ao0[:, h_off:].copy_(gl0)
-            else:
+            if not self.obs_ori_hist:
                 ao0[:, h_off : h_off + 6].copy_(anc6_0)
-                ao0[:, h_off + 6 :].copy_(gl0)
+            ao0[:, self.aobs_dim - gl0.shape[1] :].copy_(gl0)
+            if self.use_pi_body:
+                launch_pi_body_fwd(
+                    self.sim,
+                    ao0,
+                    f0,
+                    lib.last_i32,
+                    prop_off=self.prop_off,
+                    pi_off=self.pi_off,
+                    bones_ref=lib.ref,
+                    bones_is_fp16=bool(lib.is_fp16),
+                )
             return f0, q0_s, v0_s, pa0_s, h0, ao0
 
         slot_seg = order[:W].clone()
@@ -5082,11 +5407,21 @@ class G1CudaFullLibraryExam:
                 else:
                     hist_cur[:n_w, 0, :].copy_(fr_n)
                 aobs_buf[:n_w, :h_off].copy_(hist_cur[:n_w].reshape(n_w, h_off))
-                if self.obs_ori_hist:
-                    aobs_buf[:n_w, h_off:].copy_(gl_n)
-                else:
+                if not self.obs_ori_hist:
                     aobs_buf[:n_w, h_off : h_off + 6].copy_(anc6_n)
-                    aobs_buf[:n_w, h_off + 6 :].copy_(gl_n)
+                aobs_buf[:n_w, self.aobs_dim - gl_n.shape[1] :].copy_(gl_n)
+                if self.use_pi_body:
+                    launch_pi_body_fwd(
+                        self.sim,
+                        aobs_buf[:n_w],
+                        f_cur,
+                        lib.last_i32,
+                        prop_off=self.prop_off,
+                        pi_off=self.pi_off,
+                        bones_ref=lib.ref,
+                        bones_is_fp16=bool(lib.is_fp16),
+                        skip_mask_u8=done[:n_w].view(torch.uint8),
+                    )
 
                 # Subsampled frame-0 carried states into OracleStatePool (with freshly updated post-step obs_hist!)
                 if oracle_pool is not None and oracle_carry_prob > 0.0:

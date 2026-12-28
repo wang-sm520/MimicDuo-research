@@ -1281,6 +1281,8 @@ def _rnorm_welford_merge_kernel(
     WRITE_DIRECT: tl.constexpr,
     SPLIT_R: tl.constexpr,
     BLOCK_C: tl.constexpr,
+    FREEZE_LO: tl.constexpr = 0,
+    FREEZE_HI: tl.constexpr = 0,
 ):
     """Parallel Chan merge across SPLIT_R chunks + Welford merge with running (mean, var, count)."""
     cid = tl.program_id(0)
@@ -1326,9 +1328,13 @@ def _rnorm_welford_merge_kernel(
     if WRITE_DIRECT:
         active = old_c < max_count
         if active:
-            tl.store(MEAN_ptr + offs, mu_next, mask=mask)
-            tl.store(VAR_ptr + offs, var_next, mask=mask)
-            tl.store(ISTD_ptr + offs, tl.rsqrt(var_next + eps), mask=mask)
+            if FREEZE_HI > FREEZE_LO:
+                m_upd = mask & (~((offs >= FREEZE_LO) & (offs < FREEZE_HI)))
+            else:
+                m_upd = mask
+            tl.store(MEAN_ptr + offs, mu_next, mask=m_upd)
+            tl.store(VAR_ptr + offs, var_next, mask=m_upd)
+            tl.store(ISTD_ptr + offs, tl.rsqrt(var_next + eps), mask=m_upd)
             if cid == 0:
                 tl.store(COUNT_ptr, new_c)
     else:
@@ -1351,6 +1357,8 @@ def _rnorm_sym_pool_finish_kernel(
     eps,
     max_count,
     BLOCK_C: tl.constexpr,
+    FREEZE_LO: tl.constexpr = 0,
+    FREEZE_HI: tl.constexpr = 0,
 ):
     """Exact mirror moment pooling + active guard + inv_std/count update in one pass."""
     cid = tl.program_id(0)
@@ -1367,9 +1375,13 @@ def _rnorm_sym_pool_finish_kernel(
     va_m = tl.load(BV_ptr + perm, mask=mask, other=0.0)
     mu_sym = 0.5 * (mu + mu_m)
     va_sym = tl.maximum(0.5 * (va + va_m) + 0.25 * (mu - mu_m) * (mu - mu_m), 0.0)
-    tl.store(MEAN_ptr + offs, mu_sym, mask=mask)
-    tl.store(VAR_ptr + offs, va_sym, mask=mask)
-    tl.store(ISTD_ptr + offs, tl.rsqrt(va_sym + eps), mask=mask)
+    if FREEZE_HI > FREEZE_LO:
+        m_upd = mask & (~((offs >= FREEZE_LO) & (offs < FREEZE_HI)))
+    else:
+        m_upd = mask
+    tl.store(MEAN_ptr + offs, mu_sym, mask=m_upd)
+    tl.store(VAR_ptr + offs, va_sym, mask=m_upd)
+    tl.store(ISTD_ptr + offs, tl.rsqrt(va_sym + eps), mask=m_upd)
     if cid == 0:
         tl.store(COUNT_ptr, old_c + B_rows.to(tl.float32))
 
@@ -1386,6 +1398,7 @@ class FastRunningNorm:
         clip: float = 10.0,
         max_count: float = 2e8,
         sym_map: tuple[Any, Any] | None = None,
+        freeze_slice: tuple[int, int] | None = None,
     ):
         self.dim = int(dim)
         self.device = torch.device(device)
@@ -1393,10 +1406,20 @@ class FastRunningNorm:
         self.clip = float(clip)
         self.max_count = float(max_count)
         self.block_d = _next_pow2(self.dim)
+        if freeze_slice is not None and int(freeze_slice[1]) > int(freeze_slice[0]):
+            self.freeze_lo = max(0, int(freeze_slice[0]))
+            self.freeze_hi = min(self.dim, int(freeze_slice[1]))
+        else:
+            self.freeze_lo = 0
+            self.freeze_hi = 0
 
         self.mean = torch.zeros((self.dim,), dtype=torch.float32, device=self.device)
         self.var = torch.ones((self.dim,), dtype=torch.float32, device=self.device)
         self.inv_std = torch.full((self.dim,), 1.0 / math.sqrt(1.0 + self.eps), dtype=torch.float32, device=self.device)
+        if self.freeze_hi > self.freeze_lo:
+            self.mean[self.freeze_lo : self.freeze_hi].zero_()
+            self.var[self.freeze_lo : self.freeze_hi].fill_(1.0)
+            self.inv_std[self.freeze_lo : self.freeze_hi].fill_(1.0)
         self.count = torch.zeros((), dtype=torch.float32, device=self.device)
         self._max_count_t = torch.tensor(self.max_count, dtype=torch.float32, device=self.device)
 
@@ -1433,14 +1456,18 @@ class FastRunningNorm:
                 self.mean, self.var, self.inv_std, self.count,
                 self._b_mean, self._b_var,
                 b_rows, d, self.eps, self.max_count,
-                WRITE_DIRECT=(not has_sym), SPLIT_R=sr, BLOCK_C=128, num_warps=4,
+                WRITE_DIRECT=(not has_sym), SPLIT_R=sr, BLOCK_C=128,
+                FREEZE_LO=self.freeze_lo, FREEZE_HI=self.freeze_hi,
+                num_warps=4,
             )
             if has_sym:
                 _rnorm_sym_pool_finish_kernel[(triton.cdiv(d, 128),)](
                     self._b_mean, self._b_var, self.sym_perm, self.sym_sign,
                     self.mean, self.var, self.inv_std, self.count,
                     b_rows, d, self.eps, self.max_count,
-                    BLOCK_C=128, num_warps=4,
+                    BLOCK_C=128,
+                    FREEZE_LO=self.freeze_lo, FREEZE_HI=self.freeze_hi,
+                    num_warps=4,
                 )
             return
 
@@ -1474,6 +1501,10 @@ class FastRunningNorm:
         self.var.copy_(torch.where(active, var_next.clamp_min(0.0), self.var))
         self.count.copy_(torch.where(active, new_c, old_c))
         self.inv_std.copy_(torch.rsqrt(self.var + self.eps))
+        if self.freeze_hi > self.freeze_lo:
+            self.mean[self.freeze_lo : self.freeze_hi].zero_()
+            self.var[self.freeze_lo : self.freeze_hi].fill_(1.0)
+            self.inv_std[self.freeze_lo : self.freeze_hi].fill_(1.0)
 
     @torch.no_grad()
     def apply_fwd(self, x: torch.Tensor, out: torch.Tensor) -> None:
@@ -1664,12 +1695,13 @@ def _fused_obs_norm_split_ge_rms_fwd_kernel(
     OBS_MEAN_ptr,     # [IN_DIM]
     OBS_ISTD_ptr,     # [IN_DIM]
     GE_W_ptr,         # [GOAL_DIM]
-    X_IN_ptr,         # [B, TRUNK_IN_DIM] BF16 (writes [:, :PROP_DIM])
+    X_IN_ptr,         # [B, TRUNK_IN_DIM] BF16 (writes [:, :DIRECT_DIM])
     G_X_IN_ptr,       # [B, GOAL_DIM] BF16
     G_IN_LN_ptr,      # [B, GOAL_DIM] BF16
     G_IN_R_ptr,       # [B] FP32
     IN_DIM: tl.constexpr,
     PROP_DIM: tl.constexpr,
+    DIRECT_DIM: tl.constexpr,
     GOAL_DIM: tl.constexpr,
     TRUNK_IN_DIM: tl.constexpr,
     obs_clip,
@@ -1678,13 +1710,13 @@ def _fused_obs_norm_split_ge_rms_fwd_kernel(
     BLOCK_P: tl.constexpr,
     BLOCK_G: tl.constexpr,
 ):
-    """Fuses Actor obs_norm + proprio/goal split + GoalBottleneck input RMSNorm into 1 launch!"""
+    """Fuses Actor obs_norm + proprio(+pi_skip)/goal split + GoalBottleneck input RMSNorm into 1 launch!"""
     row = tl.program_id(0)
     in_base = row * IN_DIM
 
-    # 1. Proprio slice -> X_IN[:, :PROP_DIM]
+    # 1. Direct slice (proprio + optional pi_skip goal frames) -> X_IN[:, :DIRECT_DIM]
     offs_p = tl.arange(0, BLOCK_P)
-    mp = offs_p < PROP_DIM
+    mp = offs_p < DIRECT_DIM
     xp = tl.load(OBS_ptr + in_base + offs_p, mask=mp, other=0.0).to(tl.float32)
     if HAS_OBS_NORM:
         mup = tl.load(OBS_MEAN_ptr + offs_p, mask=mp, other=0.0).to(tl.float32)
@@ -1723,11 +1755,13 @@ def fused_obs_norm_split_ge_rms_fwd(
     prop_dim: int,
     goal_dim: int,
     trunk_in_dim: int,
+    direct_dim: int | None = None,
     rms_eps: float = 1e-6,
 ) -> None:
     b = int(obs.shape[0])
     in_dim = int(obs.shape[1])
-    bp = _next_pow2(prop_dim)
+    ddim = int(prop_dim if direct_dim is None else direct_dim)
+    bp = _next_pow2(ddim)
     bg = _next_pow2(goal_dim)
     has_on = obs_norm is not None
     _fused_obs_norm_split_ge_rms_fwd_kernel[(b,)](
@@ -1741,6 +1775,7 @@ def fused_obs_norm_split_ge_rms_fwd(
         g_in_r_out,
         IN_DIM=in_dim,
         PROP_DIM=prop_dim,
+        DIRECT_DIM=ddim,
         GOAL_DIM=goal_dim,
         TRUNK_IN_DIM=trunk_in_dim,
         obs_clip=obs_norm.clip if has_on else 10.0,
@@ -1897,12 +1932,13 @@ def fused_goal_tanh_emb_rms_fwd(
 def _fused_obs_norm_combine_bwd_kernel(
     GX_CAT_ptr,     # [B, TRUNK_IN_DIM] FP32
     DG_X_IN_ptr,    # [B, GOAL_DIM] FP32
-    X_IN_ptr,       # [B, TRUNK_IN_DIM] BF16 (proprio normalized)
+    X_IN_ptr,       # [B, TRUNK_IN_DIM] BF16 (direct normalized)
     G_X_IN_ptr,     # [B, GOAL_DIM] BF16 (goal normalized)
     ISTD_ptr,       # [IN_DIM] FP32
     D_OBS_OUT_ptr,  # [B, IN_DIM] FP32 out
     IN_DIM: tl.constexpr,
     PROP_DIM: tl.constexpr,
+    SKIP_DIM: tl.constexpr,
     GOAL_DIM: tl.constexpr,
     TRUNK_IN_DIM: tl.constexpr,
     clip_lim,
@@ -1912,7 +1948,7 @@ def _fused_obs_norm_combine_bwd_kernel(
     BLOCK_P: tl.constexpr,
     BLOCK_G: tl.constexpr,
 ):
-    """Fuses d_obs_out[:, :PROP_DIM] + [:, PROP_DIM:] copy + obs_norm bwd + deferred inv_scale!"""
+    """Fuses d_obs_out[:, :PROP_DIM] + [:, PROP_DIM:] copy (+ optional pi_skip grad sum) + obs_norm bwd + deferred inv_scale!"""
     row = tl.program_id(0)
     out_base = row * IN_DIM
 
@@ -1930,6 +1966,9 @@ def _fused_obs_norm_combine_bwd_kernel(
     offs_g = tl.arange(0, BLOCK_G)
     mg = offs_g < GOAL_DIM
     gg = tl.load(DG_X_IN_ptr + row * GOAL_DIM + offs_g, mask=mg, other=0.0).to(tl.float32)
+    if SKIP_DIM > 0:
+        ms = offs_g < SKIP_DIM
+        gg = gg + tl.load(GX_CAT_ptr + row * TRUNK_IN_DIM + PROP_DIM + offs_g, mask=ms, other=0.0).to(tl.float32)
     if HAS_OBS_NORM:
         xng = tl.load(G_X_IN_ptr + row * GOAL_DIM + offs_g, mask=mg, other=0.0).to(tl.float32)
         isg = tl.load(ISTD_ptr + PROP_DIM + offs_g, mask=mg, other=1.0).to(tl.float32)
@@ -1950,10 +1989,12 @@ def fused_obs_norm_combine_bwd(
     prop_dim: int,
     goal_dim: int,
     trunk_in_dim: int,
+    direct_dim: int | None = None,
     grad_scale: float = 1.0,
 ) -> None:
     b = int(d_obs_out.shape[0])
     in_dim = int(d_obs_out.shape[1])
+    skip_dim = max(0, int((prop_dim if direct_dim is None else direct_dim) - prop_dim))
     bp = _next_pow2(prop_dim)
     bg = _next_pow2(goal_dim)
     has_on = obs_norm is not None
@@ -1961,7 +2002,7 @@ def fused_obs_norm_combine_bwd(
         gx_cat, dg_x_in, x_in, g_x_in,
         obs_norm.inv_std if has_on else gx_cat,
         d_obs_out,
-        IN_DIM=in_dim, PROP_DIM=prop_dim, GOAL_DIM=goal_dim, TRUNK_IN_DIM=trunk_in_dim,
+        IN_DIM=in_dim, PROP_DIM=prop_dim, SKIP_DIM=skip_dim, GOAL_DIM=goal_dim, TRUNK_IN_DIM=trunk_in_dim,
         clip_lim=(obs_norm.clip - 1e-3) if has_on else 1e9,
         grad_scale=float(grad_scale),
         HAS_OBS_NORM=has_on,
@@ -2312,6 +2353,7 @@ def _normuon_prep_sym_kernel(
     HK: tl.constexpr,
     TALL: tl.constexpr,
     BLOCK_C: tl.constexpr,
+    OUT_BF16: tl.constexpr = False,
 ):
     """Fused (g*gs, momentum update, Nesterov, sym fold u=a+b, v=a-b, norm_sq accum) for [N, 2*HM, 2*HK]."""
     n_idx = tl.program_id(0)
@@ -2343,18 +2385,43 @@ def _normuon_prep_sym_kernel(
             tl.store(M_ptr + base_bot + HK + offs, ma_new, mask=m)
         u = na + nb
         v = na - nb
-        row_sq += tl.sum(tl.where(m, u * u + v * v, 0.0), axis=0)
+        if not OUT_BF16:
+            row_sq += tl.sum(tl.where(m, u * u + v * v, 0.0), axis=0)
+        u_out = u.to(tl.bfloat16) if OUT_BF16 else u
+        v_out = v.to(tl.bfloat16) if OUT_BF16 else v
         if TALL:
             # Store transposed: [2*N, HK, HM], so (row, offs) -> (offs, row)
             uv_stride = HK * HM
-            tl.store(UV_ptr + (2 * n_idx) * uv_stride + offs * HM + row, u, mask=m)
-            tl.store(UV_ptr + (2 * n_idx + 1) * uv_stride + offs * HM + row, v, mask=m)
+            tl.store(UV_ptr + (2 * n_idx) * uv_stride + offs * HM + row, u_out, mask=m)
+            tl.store(UV_ptr + (2 * n_idx + 1) * uv_stride + offs * HM + row, v_out, mask=m)
         else:
             # Store normal: [2*N, HM, HK]
             uv_stride = HM * HK
-            tl.store(UV_ptr + (2 * n_idx) * uv_stride + row * HK + offs, u, mask=m)
-            tl.store(UV_ptr + (2 * n_idx + 1) * uv_stride + row * HK + offs, v, mask=m)
-    tl.atomic_add(SQ_ptr + n_idx, row_sq)
+            tl.store(UV_ptr + (2 * n_idx) * uv_stride + row * HK + offs, u_out, mask=m)
+            tl.store(UV_ptr + (2 * n_idx + 1) * uv_stride + row * HK + offs, v_out, mask=m)
+    if not OUT_BF16:
+        tl.atomic_add(SQ_ptr + n_idx, row_sq)
+
+
+@triton.jit
+def _normuon_sq_sum_bf16_kernel(
+    X_BF16_ptr, SQ_ptr,
+    HM: tl.constexpr,
+    HK: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+):
+    """Joint Frobenius norm-sq across [2*N, HM, HK] BF16 planes: sq[n] = sum(u^2 + v^2)."""
+    n_idx = tl.program_id(0)
+    row = tl.program_id(1)
+    uv_stride = HM * HK
+    rsq = 0.0
+    for c0 in range(0, HK, BLOCK_C):
+        offs = c0 + tl.arange(0, BLOCK_C)
+        m = offs < HK
+        u = tl.load(X_BF16_ptr + (2 * n_idx) * uv_stride + row * HK + offs, mask=m, other=0.0).to(tl.float32)
+        v = tl.load(X_BF16_ptr + (2 * n_idx + 1) * uv_stride + row * HK + offs, mask=m, other=0.0).to(tl.float32)
+        rsq += tl.sum(tl.where(m, u * u + v * v, 0.0), axis=0)
+    tl.atomic_add(SQ_ptr + n_idx, rsq)
 
 
 @triton.jit
@@ -2371,7 +2438,7 @@ def _normuon_norm_cast_kernel(
     sq = tl.load(SQ_ptr + n_idx)
     inv_nrm = 1.0 / (tl.maximum(tl.sqrt(sq), 1e-7) * 1.02)
     base = n_idx * tot
-    val = tl.load(UV_ptr + base + offs, mask=m, other=0.0)
+    val = tl.load(UV_ptr + base + offs, mask=m, other=0.0).to(tl.float32)
     tl.store(X_BF16_ptr + base + offs, (val * inv_nrm).to(tl.bfloat16), mask=m)
 
 
@@ -2382,8 +2449,9 @@ def _normuon_rms_accum_kernel(
     HK: tl.constexpr,
     TALL: tl.constexpr,
     BLOCK_C: tl.constexpr,
+    INV_D_HALF: tl.constexpr = 0.0,
 ):
-    """Compute exact Parseval row mean-sq = 0.25 * mean_c(u^2 + v^2) & global sum-sq per matrix."""
+    """Compute exact Parseval row mean-sq = 0.5/D * sum_c(u^2 + v^2) & global sum-sq per matrix."""
     n_idx = tl.program_id(0)
     row = tl.program_id(1)
     uv_stride = HM * HK
@@ -2397,32 +2465,81 @@ def _normuon_rms_accum_kernel(
         else:
             u = tl.load(X_BF16_ptr + (2 * n_idx) * uv_stride + row * HK + offs, mask=m, other=0.0).to(tl.float32)
             v = tl.load(X_BF16_ptr + (2 * n_idx + 1) * uv_stride + row * HK + offs, mask=m, other=0.0).to(tl.float32)
-        # oa^2 + ob^2 = 0.5*(u^2 + v^2); row has 2*HK cols, so mean = sum(oa^2 + ob^2) / (2*HK) = sum(u^2 + v^2) / (4*HK)
         rsq += tl.sum(tl.where(m, u * u + v * v, 0.0), axis=0)
-    row_mean_sq = rsq * (0.25 / HK)
+    scale_d = INV_D_HALF if INV_D_HALF > 0.0 else (0.25 / HK)
+    row_mean_sq = rsq * scale_d
     tl.store(ROW_SQ_ptr + n_idx * HM + row, row_mean_sq)
     tl.atomic_add(TOT_SQ_ptr + n_idx, row_mean_sq * (1.0 / HM))
 
 
 @triton.jit
+def _normuon_rms_accum_white_kernel(
+    U_BF16_ptr, B_BF16_ptr, USQ_ptr, BSQ_ptr, ROW_SQ_ptr, TOT_SQ_ptr,
+    HM: tl.constexpr,
+    HK: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+    INV_D_HALF: tl.constexpr = 0.0,
+):
+    """Single-pass Frobenius norm preservation (||U||_F^2, ||B||_F^2) + Parseval row/global RMS for whitened NorMuon."""
+    n_idx = tl.program_id(0)
+    row = tl.program_id(1)
+    uv_stride = HM * HK
+    usq = 0.0
+    bsq = 0.0
+    for c0 in range(0, HK, BLOCK_C):
+        offs = c0 + tl.arange(0, BLOCK_C)
+        m = offs < HK
+        p_off = (2 * n_idx) * uv_stride + row * HK + offs
+        m_off = (2 * n_idx + 1) * uv_stride + row * HK + offs
+        up = tl.load(U_BF16_ptr + p_off, mask=m, other=0.0).to(tl.float32)
+        um = tl.load(U_BF16_ptr + m_off, mask=m, other=0.0).to(tl.float32)
+        bp = tl.load(B_BF16_ptr + p_off, mask=m, other=0.0).to(tl.float32)
+        bm = tl.load(B_BF16_ptr + m_off, mask=m, other=0.0).to(tl.float32)
+        usq += tl.sum(tl.where(m, up * up + um * um, 0.0), axis=0)
+        bsq += tl.sum(tl.where(m, bp * bp + bm * bm, 0.0), axis=0)
+    scale_d = INV_D_HALF if INV_D_HALF > 0.0 else (0.25 / HK)
+    row_mean_sq = bsq * scale_d
+    tl.store(ROW_SQ_ptr + n_idx * HM + row, row_mean_sq)
+    tl.atomic_add(TOT_SQ_ptr + n_idx, row_mean_sq * (1.0 / HM))
+    tl.atomic_add(USQ_ptr + n_idx, usq)
+    tl.atomic_add(BSQ_ptr + n_idx, bsq)
+
+
+@triton.jit
 def _normuon_apply_sym_kernel(
     W_ptr, X_BF16_ptr, ROW_SQ_ptr, TOT_SQ_ptr,
+    USQ_ptr, BSQ_ptr,
     INF_ptr, LR_ptr,
     ratio,
+    wd,
     HM: tl.constexpr,
     HK: tl.constexpr,
     TALL: tl.constexpr,
     BLOCK_C: tl.constexpr,
+    HAS_WHITE_NORM: tl.constexpr = False,
 ):
-    """Fused sym unfold oa=0.5*(u+v), ob=0.5*(u-v) + NorMuon RMS equalization + in-place W update."""
+    """Fused sym unfold oa=0.5*(u+v), ob=0.5*(u-v) + Frobenius preserve + NorMuon RMS eq + WD + in-place W update."""
     n_idx = tl.program_id(0)
     row = tl.program_id(1)
     if tl.load(INF_ptr) > 0.5:
         return
-    step_scale = tl.load(LR_ptr) * ratio
-    rms_row = tl.sqrt(tl.load(ROW_SQ_ptr + n_idx * HM + row) + 1e-12)
-    rms_all = tl.sqrt(tl.load(TOT_SQ_ptr + n_idx) + 1e-12)
-    eff_s = step_scale * (rms_all / rms_row) * 0.5  # 0.5 folded from oa=0.5*(u+v)!
+    lr_val = tl.load(LR_ptr)
+    step_scale = lr_val * ratio
+    decay = 1.0 - lr_val * wd
+    rsq_raw = tl.load(ROW_SQ_ptr + n_idx * HM + row)
+    tsq_raw = tl.load(TOT_SQ_ptr + n_idx)
+    if HAS_WHITE_NORM:
+        u_n = tl.sqrt(tl.load(USQ_ptr + n_idx) + 1e-30)
+        b_n = tl.sqrt(tl.load(BSQ_ptr + n_idx) + 1e-30)
+        alpha = u_n / b_n
+        a2 = alpha * alpha
+        rms_row = tl.sqrt(a2 * rsq_raw + 1e-12)
+        rms_all = tl.sqrt(a2 * tsq_raw + 1e-12)
+        eff_s = step_scale * alpha * (rms_all / rms_row) * 0.5
+    else:
+        rms_row = tl.sqrt(rsq_raw + 1e-12)
+        rms_all = tl.sqrt(tsq_raw + 1e-12)
+        eff_s = step_scale * (rms_all / rms_row) * 0.5  # 0.5 folded from oa=0.5*(u+v)!
 
     K = 2 * HK
     mat_stride = (2 * HM) * K
@@ -2441,13 +2558,159 @@ def _normuon_apply_sym_kernel(
             v = tl.load(X_BF16_ptr + (2 * n_idx + 1) * uv_stride + row * HK + offs, mask=m, other=0.0).to(tl.float32)
         da = eff_s * (u + v)
         db = eff_s * (u - v)
-        wa = tl.load(W_ptr + base_top + offs, mask=m, other=0.0) - da
-        wb = tl.load(W_ptr + base_top + HK + offs, mask=m, other=0.0) - db
+        wa = tl.load(W_ptr + base_top + offs, mask=m, other=0.0) * decay - da
+        wb = tl.load(W_ptr + base_top + HK + offs, mask=m, other=0.0) * decay - db
         tl.store(W_ptr + base_top + offs, wa, mask=m)
         tl.store(W_ptr + base_top + HK + offs, wb, mask=m)
         # Mirror bottom half [[B, A]]!
         tl.store(W_ptr + base_bot + offs, wb, mask=m)
         tl.store(W_ptr + base_bot + HK + offs, wa, mask=m)
+
+
+@triton.jit
+def _normuon_prep_gen_mom_kernel(
+    G_ptr, M_ptr, NEST_TOP_ptr,
+    INF_ptr, GS_ptr,
+    mom,
+    HM: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+):
+    """Coalesced momentum update on [2*HM, D] + Nesterov top-half output [HM, D] for SymEigenBasis NorMuon."""
+    row = tl.program_id(0)
+    ok = tl.load(INF_ptr) <= 0.5
+    gs = tl.load(GS_ptr)
+    base = row * D
+    is_top = row < HM
+    for c0 in range(0, D, BLOCK_C):
+        offs = c0 + tl.arange(0, BLOCK_C)
+        m = offs < D
+        g = tl.load(G_ptr + base + offs, mask=m, other=0.0) * gs
+        mo = tl.load(M_ptr + base + offs, mask=m, other=0.0)
+        mn = mom * mo + (1.0 - mom) * g
+        if ok:
+            tl.store(M_ptr + base + offs, mn, mask=m)
+        if is_top:
+            tl.store(NEST_TOP_ptr + base + offs, g + mom * (mn - g), mask=m)
+
+
+@triton.jit
+def _normuon_gen_fold_kernel(
+    NEST_TOP_ptr,
+    PA_ptr, PB_ptr, WPCA_ptr, WPCB_ptr,
+    MA_ptr, MB_ptr, WMCA_ptr, WMCB_ptr,
+    UV_ptr, SQ_ptr,
+    HM: tl.constexpr,
+    D: tl.constexpr,
+    Dp: tl.constexpr,
+    Dm: tl.constexpr,
+    D_BLK: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+    OUT_BF16: tl.constexpr = False,
+):
+    """Exact orthonormal eigenspace fold H_M N U^T -> zero-padded [2, HM, D_BLK] for SymEigenBasis NorMuon."""
+    row = tl.program_id(0)
+    row_in = row * D
+    uv_stride = HM * D_BLK
+    row_sq = 0.0
+    for c0 in range(0, D_BLK, BLOCK_C):
+        offs = c0 + tl.arange(0, BLOCK_C)
+        mb = offs < D_BLK
+        mp = offs < Dp
+        mm = offs < Dm
+
+        pa = tl.load(PA_ptr + offs, mask=mp, other=0)
+        pb = tl.load(PB_ptr + offs, mask=mp, other=0)
+        pca = tl.load(WPCA_ptr + offs, mask=mp, other=0.0)
+        pcb = tl.load(WPCB_ptr + offs, mask=mp, other=0.0)
+        gp = tl.where(
+            mp,
+            pca * tl.load(NEST_TOP_ptr + row_in + pa, mask=mp, other=0.0)
+            + pcb * tl.load(NEST_TOP_ptr + row_in + pb, mask=mp, other=0.0),
+            0.0,
+        )
+
+        ma = tl.load(MA_ptr + offs, mask=mm, other=0)
+        mb_i = tl.load(MB_ptr + offs, mask=mm, other=0)
+        mca = tl.load(WMCA_ptr + offs, mask=mm, other=0.0)
+        mcb = tl.load(WMCB_ptr + offs, mask=mm, other=0.0)
+        gm = tl.where(
+            mm,
+            mca * tl.load(NEST_TOP_ptr + row_in + ma, mask=mm, other=0.0)
+            + mcb * tl.load(NEST_TOP_ptr + row_in + mb_i, mask=mm, other=0.0),
+            0.0,
+        )
+
+        if not OUT_BF16:
+            row_sq += tl.sum(tl.where(mb, gp * gp + gm * gm, 0.0), axis=0)
+        gp_out = gp.to(tl.bfloat16) if OUT_BF16 else gp
+        gm_out = gm.to(tl.bfloat16) if OUT_BF16 else gm
+        tl.store(UV_ptr + row * D_BLK + offs, gp_out, mask=mb)
+        tl.store(UV_ptr + uv_stride + row * D_BLK + offs, gm_out, mask=mb)
+    if not OUT_BF16:
+        tl.atomic_add(SQ_ptr, row_sq)
+
+
+@triton.jit
+def _normuon_apply_gen_kernel(
+    W_ptr, X_BF16_ptr,
+    RKP_ptr, RKM_ptr, RCP_ptr, RCM_ptr,
+    ROW_SQ_ptr, TOT_SQ_ptr,
+    USQ_ptr, BSQ_ptr,
+    INF_ptr, LR_ptr,
+    ratio,
+    wd,
+    HM: tl.constexpr,
+    D: tl.constexpr,
+    D_BLK: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+    HAS_WHITE_NORM: tl.constexpr = False,
+):
+    """Exact eigenspace unfold H_M^T blkdiag(B_+, B_-) U + Frobenius preserve + NorMuon RMS eq + WD into W [2*HM, D]."""
+    row = tl.program_id(0)
+    if tl.load(INF_ptr) > 0.5:
+        return
+    lr_val = tl.load(LR_ptr)
+    step_scale = lr_val * ratio
+    decay = 1.0 - lr_val * wd
+    rsq_raw = tl.load(ROW_SQ_ptr + row)
+    tsq_raw = tl.load(TOT_SQ_ptr)
+    inv_sqrt2 = 0.7071067811865476
+    if HAS_WHITE_NORM:
+        u_n = tl.sqrt(tl.load(USQ_ptr) + 1e-30)
+        b_n = tl.sqrt(tl.load(BSQ_ptr) + 1e-30)
+        alpha = u_n / b_n
+        a2 = alpha * alpha
+        rms_row = tl.sqrt(a2 * rsq_raw + 1e-12)
+        rms_all = tl.sqrt(a2 * tsq_raw + 1e-12)
+        eff_s = step_scale * alpha * (rms_all / rms_row) * inv_sqrt2
+    else:
+        rms_row = tl.sqrt(rsq_raw + 1e-12)
+        rms_all = tl.sqrt(tsq_raw + 1e-12)
+        eff_s = step_scale * (rms_all / rms_row) * inv_sqrt2
+
+    base_top = row * D
+    base_bot = (row + HM) * D
+    p_row = row * D_BLK
+    m_row = HM * D_BLK + row * D_BLK
+
+    for c0 in range(0, D, BLOCK_C):
+        offs = c0 + tl.arange(0, BLOCK_C)
+        m = offs < D
+        kp = tl.load(RKP_ptr + offs, mask=m, other=0)
+        km = tl.load(RKM_ptr + offs, mask=m, other=0)
+        cp = tl.load(RCP_ptr + offs, mask=m, other=0.0)
+        cm = tl.load(RCM_ptr + offs, mask=m, other=0.0)
+        bp = tl.load(X_BF16_ptr + p_row + kp, mask=m, other=0.0).to(tl.float32)
+        bm = tl.load(X_BF16_ptr + m_row + km, mask=m, other=0.0).to(tl.float32)
+        up = cp * bp
+        vm = cm * bm
+        da = eff_s * (up + vm)
+        db = eff_s * (up - vm)
+        wt = tl.load(W_ptr + base_top + offs, mask=m, other=0.0) * decay - da
+        wb = tl.load(W_ptr + base_bot + offs, mask=m, other=0.0) * decay - db
+        tl.store(W_ptr + base_top + offs, wt, mask=m)
+        tl.store(W_ptr + base_bot + offs, wb, mask=m)
 
 
 @torch.no_grad()
@@ -2517,8 +2780,24 @@ def _eval_lr_schedule(
     boost_hold,
     boost_decay,
     decay_start,
+    lr_mid=0.0,
+    lr_mid_step=0,
 ):
-    if decay_start > 0:
+    if lr_mid > 0.0 and lr_mid_step > warmup_steps and decay_start <= 0:
+        if warmup_steps > 0 and step_i < warmup_steps:
+            frac = (step_i + 1).to(tl.float32) / warmup_steps
+            lr = lr_init + (lr_peak - lr_init) * frac
+        elif step_i < lr_mid_step:
+            prog = (step_i - warmup_steps).to(tl.float32) / (lr_mid_step - warmup_steps)
+            prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
+            lr = lr_mid + (lr_peak - lr_mid) * 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
+        elif decay_steps <= lr_mid_step:
+            lr = lr_mid
+        else:
+            prog = (step_i - lr_mid_step).to(tl.float32) / (decay_steps - lr_mid_step)
+            prog = tl.minimum(tl.maximum(prog, 0.0), 1.0)
+            lr = lr_end + (lr_mid - lr_end) * 0.5 * (1.0 + tl.cos(3.141592653589793 * prog))
+    elif decay_start > 0:
         if warmup_steps > 0 and step_i < warmup_steps:
             frac = (step_i + 1).to(tl.float32) / warmup_steps
             lr = lr_init + (lr_peak - lr_init) * frac
@@ -2567,6 +2846,8 @@ def _compute_lr_gscale_kernel(
     boost_hold=0,
     boost_decay=0,
     decay_start=0,
+    lr_mid=0.0,
+    lr_mid_step=0,
 ):
     step_i = tl.load(STEP_ptr)
     lr = _eval_lr_schedule(
@@ -2580,6 +2861,8 @@ def _compute_lr_gscale_kernel(
         boost_hold,
         boost_decay,
         decay_start,
+        lr_mid,
+        lr_mid_step,
     )
     lr = lr * tl.load(LR_MULT_ptr)
     g_scale = 1.0
@@ -2604,13 +2887,29 @@ def eval_lr_schedule_scalar(
     boost_hold: int = 0,
     boost_decay: int = 0,
     decay_start: int = 0,
+    lr_mid: float = 0.0,
+    lr_mid_step: int = 0,
 ) -> float:
-    """Host-side reference matching `_eval_lr_schedule` (warmup -> boost -> hold -> cosine)."""
+    """Host-side reference matching `_eval_lr_schedule` (warmup -> optional 2-phase anytime cosine)."""
     s = int(step_i)
     w = int(warmup_steps)
     d = int(decay_steps)
     ds = int(decay_start)
-    if ds > 0:
+    lm = float(lr_mid)
+    lms = int(lr_mid_step)
+    if lm > 0.0 and lms > w and ds <= 0:
+        if w > 0 and s < w:
+            frac = float(s + 1) / float(w)
+            lr = float(lr_init) + (float(lr_peak) - float(lr_init)) * frac
+        elif s < lms:
+            prog = min(max(float(s - w) / float(lms - w), 0.0), 1.0)
+            lr = lm + (float(lr_peak) - lm) * 0.5 * (1.0 + math.cos(math.pi * prog))
+        elif d <= lms:
+            lr = lm
+        else:
+            prog = min(max(float(s - lms) / float(d - lms), 0.0), 1.0)
+            lr = float(lr_end) + (lm - float(lr_end)) * 0.5 * (1.0 + math.cos(math.pi * prog))
+    elif ds > 0:
         if w > 0 and s < w:
             frac = float(s + 1) / float(w)
             lr = float(lr_init) + (float(lr_peak) - float(lr_init)) * frac
@@ -2660,6 +2959,8 @@ def compute_lr_gscale(
     boost_hold: int = 0,
     boost_decay: int = 0,
     decay_start: int = 0,
+    lr_mid: float = 0.0,
+    lr_mid_step: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Zero-sync, CUDA-Graph-safe wrapper around `_compute_lr_gscale_kernel`."""
     _compute_lr_gscale_kernel[(1,)](
@@ -2678,6 +2979,8 @@ def compute_lr_gscale(
         int(boost_hold),
         int(boost_decay),
         int(decay_start),
+        float(lr_mid),
+        int(lr_mid_step),
         num_warps=1,
     )
     return lr_out_t, gscale_out_t
@@ -2726,6 +3029,8 @@ def _flat_adam_step_kernel(
     boost_hold=0,
     boost_decay=0,
     decay_start=0,
+    lr_mid=0.0,
+    lr_mid_step=0,
 ):
     pid = tl.program_id(0)
     offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -2741,7 +3046,7 @@ def _flat_adam_step_kernel(
     step_i = tl.load(STEP_ptr)
     t = (step_i + 1).to(tl.float32)
 
-    # Device-side warmup + optional early boost + hold-then-cosine LR schedule
+    # Device-side warmup + optional early boost + hold-then-cosine / 2-phase anytime LR schedule
     lr = _eval_lr_schedule(
         step_i,
         lr_init,
@@ -2753,6 +3058,8 @@ def _flat_adam_step_kernel(
         boost_hold,
         boost_decay,
         decay_start,
+        lr_mid,
+        lr_mid_step,
     )
     lr = lr * tl.load(LR_MULT_ptr)
 
@@ -2795,6 +3102,9 @@ def _flat_bf16_and_polyak_kernel(
     HAS_TGT: tl.constexpr,
     ANNEAL_EMA: tl.constexpr,
     BLOCK: tl.constexpr,
+    tau_mid=0.0,
+    ema_mid_steps=0.0,
+    ema_end_steps=0.0,
 ):
     pid = tl.program_id(0)
     offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -2805,8 +3115,18 @@ def _flat_bf16_and_polyak_kernel(
         if ANNEAL_EMA:
             step_i = tl.load(STEP_ptr)
             sf = step_i.to(tl.float32)
-            frac = tl.minimum(tl.maximum((sf - 1.0) / ema_ramp_steps, 0.0), 1.0)
-            d_tgt = (1.0 - tau_start) + ((1.0 - tau) - (1.0 - tau_start)) * frac
+            if tau_mid > 0.0 and ema_mid_steps > 0.0:
+                if sf <= ema_mid_steps:
+                    frac = tl.minimum(tl.maximum(sf / ema_mid_steps, 0.0), 1.0)
+                    d_tgt = (1.0 - tau_start) + ((1.0 - tau_mid) - (1.0 - tau_start)) * frac
+                elif ema_end_steps > ema_mid_steps:
+                    frac = tl.minimum(tl.maximum((sf - ema_mid_steps) / (ema_end_steps - ema_mid_steps), 0.0), 1.0)
+                    d_tgt = (1.0 - tau_mid) + ((1.0 - tau) - (1.0 - tau_mid)) * frac
+                else:
+                    d_tgt = 1.0 - tau_mid
+            else:
+                frac = tl.minimum(tl.maximum((sf - 1.0) / ema_ramp_steps, 0.0), 1.0)
+                d_tgt = (1.0 - tau_start) + ((1.0 - tau) - (1.0 - tau_start)) * frac
             d_wu = sf / (sf + 7.0)
             tau_eff = 1.0 - tl.minimum(d_tgt, d_wu)
         else:
@@ -2815,6 +3135,41 @@ def _flat_bf16_and_polyak_kernel(
         t_new = t + tau_eff * (w - t)
         tl.store(TGT_ptr + offs, t_new, mask=mask)
         tl.store(TGT_BF16_ptr + offs, t_new.to(tl.bfloat16), mask=mask)
+
+
+def eval_ema_tau_scalar(
+    step_i: int,
+    *,
+    tau: float,
+    tau_start: float | None = None,
+    ema_ramp_steps: int = 0,
+    tau_mid: float = 0.0,
+    ema_mid_steps: int = 0,
+    ema_end_steps: int = 0,
+) -> float:
+    """Host-side reference matching `_flat_bf16_and_polyak_kernel` (legacy & 2-phase anytime EMA)."""
+    anneal = (tau_start is not None) and ((int(ema_ramp_steps) > 0) or (float(tau_mid) > 0.0 and int(ema_mid_steps) > 0))
+    if not anneal:
+        return float(tau)
+    sf = float(step_i)
+    ts = float(tau_start) if tau_start is not None else float(tau)
+    tm = float(tau_mid)
+    ms = float(ema_mid_steps)
+    es = float(ema_end_steps)
+    if tm > 0.0 and ms > 0.0:
+        if sf <= ms:
+            frac = min(max(sf / ms, 0.0), 1.0)
+            d_tgt = (1.0 - ts) + ((1.0 - tm) - (1.0 - ts)) * frac
+        elif es > ms:
+            frac = min(max((sf - ms) / (es - ms), 0.0), 1.0)
+            d_tgt = (1.0 - tm) + ((1.0 - float(tau)) - (1.0 - tm)) * frac
+        else:
+            d_tgt = 1.0 - tm
+    else:
+        frac = min(max((sf - 1.0) / float(max(int(ema_ramp_steps), 1)), 0.0), 1.0)
+        d_tgt = (1.0 - ts) + ((1.0 - float(tau)) - (1.0 - ts)) * frac
+    d_wu = sf / (sf + 7.0)
+    return float(1.0 - min(d_tgt, d_wu))
 
 
 # ============================================================================
@@ -3505,6 +3860,8 @@ class FlatGSACPack:
         boost_hold: int = 0,
         boost_decay: int = 0,
         decay_start: int = 0,
+        lr_mid: float = 0.0,
+        lr_mid_step: int = 0,
         beta1: float = 0.9,
         beta2: float = 0.999,
         eps: float = 1e-8,
@@ -3512,8 +3869,16 @@ class FlatGSACPack:
         tau: float = 0.0,
         tau_start: float | None = None,
         ema_ramp_steps: int = 0,
+        tau_mid: float = 0.0,
+        ema_mid_steps: int = 0,
+        ema_end_steps: int = 0,
         opt_type: str = "adam",
         muon_indices: list[int] | None = None,
+        muon_sym_indices: set[int] | None = None,
+        muon_gen_bases: dict[int, Any] | None = None,
+        white_indices: list[int] | None = None,
+        weight_decay: float = 0.0,
+        wd_exclude_indices: set[int] | None = None,
         muon_momentum: float = 0.95,
         muon_lr_mult: float = 1.0,
         muon_steps: int = 3,
@@ -3535,6 +3900,8 @@ class FlatGSACPack:
         self.boost_hold = int(boost_hold)
         self.boost_decay = int(boost_decay)
         self.decay_start = int(decay_start)
+        self.lr_mid = float(lr_mid)
+        self.lr_mid_step = int(lr_mid_step)
         self.beta1 = float(beta1)
         self.beta2 = float(beta2)
         self.eps = float(eps)
@@ -3542,12 +3909,18 @@ class FlatGSACPack:
         self.tau = float(tau)
         self.tau_start = float(tau_start) if tau_start is not None else float(tau)
         self.ema_ramp_steps = int(ema_ramp_steps)
-        self.anneal_ema = (tau_start is not None) and (int(ema_ramp_steps) > 0)
+        self.tau_mid = float(tau_mid)
+        self.ema_mid_steps = int(ema_mid_steps)
+        self.ema_end_steps = int(ema_end_steps)
+        self.anneal_ema = (tau_start is not None) and (
+            (int(ema_ramp_steps) > 0) or (self.tau_mid > 0.0 and self.ema_mid_steps > 0)
+        )
         self.opt_type = str(opt_type)
         self.muon_momentum = float(muon_momentum)
         self.muon_lr_mult = float(muon_lr_mult)
         self.muon_steps = max(1, min(int(muon_steps), 3))
         self.muon_sym_block = bool(muon_sym_block)
+        self.weight_decay = float(weight_decay)
         self.has_target = target_params is not None and len(target_params) == len(params)
 
         # Compute 16-aligned offsets
@@ -3580,19 +3953,78 @@ class FlatGSACPack:
         self.lr_cur_t = torch.zeros((1,), dtype=torch.float32, device=dev)
         self.gscale_cur_t = torch.ones((1,), dtype=torch.float32, device=dev)
 
-        # Build NorMuon element mask and shape-grouped view list (2D [M, N] or 3D [E, M, N])
+        # Build NorMuon element mask, optional per-layer whiteners, and shape-grouped view list
         self.muon_mask_t = torch.zeros((total,), dtype=torch.uint8, device=dev)
-        self._muon_groups: list[tuple[tuple[int, int], list[int]]] = []
+        self._muon_groups: list[tuple[tuple[int, int, bool, bool], list[int]]] = []
+        self._muon_gen_bases: dict[int, Any] = dict(muon_gen_bases) if muon_gen_bases else {}
+        self._white_C: dict[int, torch.Tensor] = {}
+        self._white_C_bf16: dict[int, torch.Tensor] = {}
+        self._white_C_pm: dict[int, torch.Tensor] = {}
+        self._white_C_pm_bf16: dict[int, torch.Tensor] = {}
+        self._white_C_pm_grp_bf16: dict[tuple[int, int, tuple[int, ...]], torch.Tensor] = {}
+        self._white_C_gen: dict[int, torch.Tensor] = {}
+        self._white_C_gen_bf16: dict[int, torch.Tensor] = {}
+        self._adam_wd_indices: list[int] = []
+        self._muon_streams: list[torch.cuda.Stream] = (
+            [torch.cuda.Stream(device=dev), torch.cuda.Stream(device=dev)]
+            if (dev.type == "cuda" and self.opt_type == "normuon")
+            else []
+        )
+        self._has_nonsym_muon = False
+        self._has_primal_white = False
+        white_set = set(white_indices) if white_indices else set()
         self.has_muon = (self.opt_type == "normuon") and bool(muon_indices)
+        muon_set = set(muon_indices) if (self.has_muon and muon_indices) else set()
         if self.has_muon and muon_indices:
-            by_shape: dict[tuple[int, int], list[int]] = {}
+            by_key: dict[tuple[int, int, bool, bool], list[int]] = {}
             for idx_p in muon_indices:
                 s, e, shp = offsets[idx_p]
                 assert len(shp) in (2, 3), f"NorMuon param must be 2D/3D, got {shp}"
                 self.muon_mask_t[s:e].fill_(1)
-                mn = (int(shp[-2]), int(shp[-1]))
-                by_shape.setdefault(mn, []).append(idx_p)
-            self._muon_groups = list(by_shape.items())
+                m_d, n_d = int(shp[-2]), int(shp[-1])
+                is_sym_sw = bool(self.muon_sym_block if muon_sym_indices is None else (idx_p in muon_sym_indices))
+                is_sym_gen = (not is_sym_sw) and (idx_p in self._muon_gen_bases) and (len(shp) == 2) and (m_d % 2 == 0)
+                if (not is_sym_sw) and (not is_sym_gen):
+                    self._has_nonsym_muon = True
+                is_wh = idx_p in white_set
+                if is_wh:
+                    assert len(shp) == 2, f"Whitened NorMuon currently supports 2D matrices, got {shp}"
+                    if is_sym_gen:
+                        basis = self._muon_gen_bases[idx_p]
+                        d_blk = max(int(basis.d_plus_pad), int(basis.d_minus_pad))
+                        c_gen = torch.zeros((2, d_blk, d_blk), dtype=torch.float32, device=dev)
+                        dp, dm = int(basis.d_plus), int(basis.d_minus)
+                        c_gen[0, :dp, :dp] = torch.eye(dp, dtype=torch.float32, device=dev)
+                        c_gen[1, :dm, :dm] = torch.eye(dm, dtype=torch.float32, device=dev)
+                        self._white_C_gen[idx_p] = c_gen
+                        self._white_C_gen_bf16[idx_p] = c_gen.to(torch.bfloat16)
+                        self._white_C[idx_p] = c_gen[0, :dp, :dp]
+                    elif not (is_sym_sw and (m_d % 2 == 0) and (n_d % 2 == 0) and (max(m_d, n_d) >= 64)):
+                        self._has_primal_white = True
+                        eye_f = torch.eye(n_d, dtype=torch.float32, device=dev)
+                        self._white_C[idx_p] = eye_f
+                        self._white_C_bf16[idx_p] = eye_f.to(torch.bfloat16)
+                by_key.setdefault((m_d, n_d, is_sym_sw, is_wh), []).append(idx_p)
+            self._muon_groups = list(by_key.items())
+            # Allocate contiguous group-packed [2*N, hk, hk] whiteners for fused sym-swap whitened groups!
+            for (m_d, n_d, is_sym_sw, is_wh), idx_list in self._muon_groups:
+                if is_sym_sw and is_wh and (m_d % 2 == 0) and (n_d % 2 == 0) and (max(m_d, n_d) >= 64):
+                    hk = n_d // 2
+                    n_g = len(idx_list)
+                    eye_hk = torch.eye(hk, dtype=torch.float32, device=dev)
+                    c_grp = eye_hk.unsqueeze(0).expand(2 * n_g, -1, -1).contiguous().clone()
+                    c_grp_bf16 = c_grp.to(torch.bfloat16)
+                    g_key = (m_d, n_d, tuple(idx_list))
+                    self._white_C_pm_grp_bf16[g_key] = c_grp_bf16
+                    for k_i, idx_p in enumerate(idx_list):
+                        self._white_C_pm[idx_p] = c_grp[2 * k_i : 2 * k_i + 2]
+                        self._white_C_pm_bf16[idx_p] = c_grp_bf16[2 * k_i : 2 * k_i + 2]
+                        self._white_C[idx_p] = self._white_C_pm[idx_p][0]
+        wd_excl = set(wd_exclude_indices) if wd_exclude_indices else set()
+        if self.weight_decay > 0.0:
+            for idx_p, (_, _, shp) in enumerate(offsets):
+                if len(shp) >= 2 and (idx_p not in muon_set) and (idx_p not in wd_excl):
+                    self._adam_wd_indices.append(idx_p)
 
         # Rebind module parameters to contiguous views inside w_fp32 / tgt_fp32!
         self.param_views_fp32: list[torch.Tensor] = []
@@ -3669,21 +4101,33 @@ class FlatGSACPack:
             boost_hold=self.boost_hold,
             boost_decay=self.boost_decay,
             decay_start=self.decay_start,
+            lr_mid=self.lr_mid * lrs,
+            lr_mid_step=self.lr_mid_step,
         )
         ok = (inf_t[0] <= 0.5)
         lr_s = self.lr_cur_t[0]
         gs = self.gscale_cur_t[0]
         mom = self.muon_momentum
+        wd = self.weight_decay
 
-        for (m_dim, n_dim), idx_list in self._muon_groups:
+        def _run_one_group(m_dim: int, n_dim: int, is_sym_sw: bool, is_wh: bool, idx_list: list[int]) -> None:
             use_sym_ns = (
-                self.muon_sym_block
+                is_sym_sw
                 and (m_dim % 2 == 0)
                 and (n_dim % 2 == 0)
-                and (max(m_dim, n_dim) >= 512)
+                and (max(m_dim, n_dim) >= 64)
             )
-            if use_sym_ns and self._step_normuon_sym_fused(m_dim, n_dim, idx_list, inf_t):
-                continue
+            if use_sym_ns and self._step_normuon_sym_fused(m_dim, n_dim, idx_list, inf_t, is_wh=is_wh):
+                return
+
+            if (not is_sym_sw) and (m_dim % 2 == 0) and all(idx_p in self._muon_gen_bases for idx_p in idx_list):
+                all_done = True
+                for idx_p in idx_list:
+                    if not self._step_normuon_gen_fused(m_dim, n_dim, idx_p, inf_t, is_wh=is_wh):
+                        all_done = False
+                        break
+                if all_done:
+                    return
 
             nests: list[torch.Tensor] = []
             slices: list[tuple[int, int, int]] = []  # (idx_p, start_batch, count)
@@ -3694,6 +4138,9 @@ class FlatGSACPack:
                 m_new = mom * m_buf + (1.0 - mom) * g
                 nest = g + mom * (m_new - g)
                 m_buf.copy_(torch.where(ok, m_new, m_buf))
+                if is_wh:
+                    # Exact PyTorch [out, in] transpose of XMimic `C @ G`: `nest @ C.T` (BF16 Tensor Core!)
+                    nest = torch.mm(nest.to(torch.bfloat16), self._white_C_bf16[idx_p].t()).float()
                 if g.ndim == 2:
                     nests.append(nest.unsqueeze(0))
                     slices.append((idx_p, cur_b, 1))
@@ -3705,17 +4152,23 @@ class FlatGSACPack:
                     cur_b += cnt
 
             stack = torch.cat(nests, dim=0)  # [N_tot, M, N]
-            use_sym_ns = (
-                self.muon_sym_block
-                and (m_dim % 2 == 0)
-                and (n_dim % 2 == 0)
-                and (max(m_dim, n_dim) >= 512)
-            )
             upd = (
                 _polar_ns_sym(stack, steps=self.muon_steps)
                 if use_sym_ns
                 else _polar_ns_batched(stack, steps=self.muon_steps).float()
             )
+            if is_wh:
+                # Exact PyTorch [out, in] transpose of XMimic `C.T @ U` (BF16 TC) + Frobenius norm preservation
+                outs_wh: list[torch.Tensor] = []
+                for idx_p, sb, cnt in slices:
+                    assert cnt == 1
+                    u_k = upd[sb]
+                    b_k = torch.mm(u_k.to(torch.bfloat16), self._white_C_bf16[idx_p]).float()
+                    u_n = torch.sqrt(u_k.square().sum() + 1e-30)
+                    b_n = torch.sqrt(b_k.square().sum() + 1e-30)
+                    outs_wh.append((b_k * (u_n / b_n)).unsqueeze(0))
+                upd = torch.cat(outs_wh, dim=0)
+
             # NorMuon per-output-neuron (per-row in PyTorch [out, in]) RMS equalization
             rms_row = torch.sqrt(upd.square().mean(dim=-1, keepdim=True) + 1e-12)
             rms_all = torch.sqrt(upd.square().mean(dim=(-2, -1), keepdim=True) + 1e-12)
@@ -3726,19 +4179,61 @@ class FlatGSACPack:
             for idx_p, sb, cnt in slices:
                 w = self.param_views_fp32[idx_p]
                 u_slice = upd[sb] if cnt == 1 and w.ndim == 2 else upd[sb : sb + cnt]
-                w_new = w - step_scale * u_slice
+                w_base = w * (1.0 - lr_s * wd) if wd > 0.0 else w
+                w_new = w_base - step_scale * u_slice
                 w.copy_(torch.where(ok, w_new, w))
+
+        # KDA-v3: Run >= 3 independent Actor NorMuon groups as a 3-stream fork-join DAG inside the CUDA graph!
+        if len(self._muon_groups) >= 3 and self._muon_streams:
+            groups_sorted = sorted(
+                self._muon_groups,
+                key=lambda kv: -(kv[0][0] * kv[0][1] * min(kv[0][0], kv[0][1]) * len(kv[1])),
+            )
+            buckets: list[list[Any]] = [[], [], []]
+            loads = [0.0, 0.0, 0.0]
+            for kv in groups_sorted:
+                bi_min = min(range(3), key=lambda i: loads[i])
+                buckets[bi_min].append(kv)
+                m_d, n_d, _, _ = kv[0]
+                loads[bi_min] += float(m_d) * float(n_d) * float(min(m_d, n_d)) * float(len(kv[1]))
+            cur_s = torch.cuda.current_stream(self.device)
+            ev_fork = torch.cuda.Event()
+            ev_fork.record(cur_s)
+            ev_done: list[torch.cuda.Event] = []
+            for s_idx in (0, 1):
+                if buckets[s_idx + 1]:
+                    aux_s = self._muon_streams[s_idx]
+                    with torch.cuda.stream(aux_s):
+                        aux_s.wait_event(ev_fork)
+                        for (m_dim, n_dim, is_sym_sw, is_wh), idx_list in buckets[s_idx + 1]:
+                            _run_one_group(m_dim, n_dim, is_sym_sw, is_wh, idx_list)
+                        ev = torch.cuda.Event()
+                        ev.record(aux_s)
+                        ev_done.append(ev)
+            for (m_dim, n_dim, is_sym_sw, is_wh), idx_list in buckets[0]:
+                _run_one_group(m_dim, n_dim, is_sym_sw, is_wh, idx_list)
+            for ev in ev_done:
+                cur_s.wait_event(ev)
+        else:
+            for (m_dim, n_dim, is_sym_sw, is_wh), idx_list in self._muon_groups:
+                _run_one_group(m_dim, n_dim, is_sym_sw, is_wh, idx_list)
+
+        if wd > 0.0 and self._adam_wd_indices:
+            for idx_p in self._adam_wd_indices:
+                w = self.param_views_fp32[idx_p]
+                w.copy_(torch.where(ok, w * (1.0 - lr_s * wd), w))
+
+        if self.sym_proj is not None and (self._has_nonsym_muon or self._has_primal_white):
+            self.sym_proj.project_grad(self.w_fp32)
 
     @torch.no_grad()
     def _step_normuon_sym_fused(
-        self, m_dim: int, n_dim: int, idx_list: list[int], inf_t: torch.Tensor
+        self, m_dim: int, n_dim: int, idx_list: list[int], inf_t: torch.Tensor, *, is_wh: bool = False
     ) -> bool:
-        """Ultra-fast fused Triton + BF16 Tensor-Core Polar-NS NorMuon for sym-tied matrices (~4x faster!)."""
+        """Ultra-fast fused Triton + BF16 Tensor-Core Polar-NS NorMuon for sym-tied matrices (with or without whitening!)."""
         dev = self.device
         hm, hk = m_dim // 2, n_dim // 2
         tall = hm > hk
-        # Always keep row-major [2*N, hm, hk] in UV/X so prep, rms_accum, and apply are 100% coalesced!
-        # When tall (hm > hk), form symmetric A = X^T X ([hk, hk]) and update X <- ca*X + X @ B (exact!).
         small_dim = hk if tall else hm
         key = (m_dim, n_dim, tuple(idx_list))
         if not hasattr(self, "_muon_sym_cache"):
@@ -3748,7 +4243,7 @@ class FlatGSACPack:
             n_tot = sum(1 if self.grad_views_fp32[i].ndim == 2 else int(self.grad_views_fp32[i].shape[0]) for i in idx_list)
             cache = {
                 "n_tot": n_tot,
-                "uv_fp32": torch.empty((2 * n_tot, hm, hk), dtype=torch.float32, device=dev),
+                "uv_fp32": None if is_wh else torch.empty((2 * n_tot, hm, hk), dtype=torch.float32, device=dev),
                 "x_bf16": torch.empty((2 * n_tot, hm, hk), dtype=torch.bfloat16, device=dev),
                 "x_bf16_2": torch.empty((2 * n_tot, hm, hk), dtype=torch.bfloat16, device=dev),
                 "a_mat": torch.empty((2 * n_tot, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
@@ -3756,6 +4251,8 @@ class FlatGSACPack:
                 "b_mat": torch.empty((2 * n_tot, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
                 "bx_mat": torch.empty((2 * n_tot, hm, hk), dtype=torch.bfloat16, device=dev),
                 "sq": torch.empty((n_tot,), dtype=torch.float32, device=dev),
+                "u_sq": torch.empty((n_tot,), dtype=torch.float32, device=dev),
+                "b_sq": torch.empty((n_tot,), dtype=torch.float32, device=dev),
                 "row_sq": torch.empty((n_tot, hm), dtype=torch.float32, device=dev),
                 "tot_sq": torch.empty((n_tot,), dtype=torch.float32, device=dev),
             }
@@ -3770,6 +4267,8 @@ class FlatGSACPack:
         b_mat = cache["b_mat"]
         bx_mat = cache["bx_mat"]
         sq = cache["sq"]
+        u_sq = cache["u_sq"]
+        b_sq = cache["b_sq"]
         row_sq = cache["row_sq"]
         tot_sq = cache["tot_sq"]
 
@@ -3777,15 +4276,17 @@ class FlatGSACPack:
         block_c = min(256, triton.next_power_of_2(hk))
         cur_n = 0
         slices: list[tuple[int, int, int]] = []
+        prep_dst = x_alt if is_wh else uv_fp32
         for idx_p in idx_list:
             g = self.grad_views_fp32[idx_p]
             m_buf = self.mom_views_fp32[idx_p]
             cnt = 1 if g.ndim == 2 else int(g.shape[0])
             _normuon_prep_sym_kernel[(cnt, hm)](
-                g, m_buf, uv_fp32[2 * cur_n :], sq[cur_n:],
+                g, m_buf, prep_dst[2 * cur_n :], sq[cur_n:],
                 inf_t, self.gscale_cur_t,
                 self.muon_momentum,
                 HM=hm, HK=hk, TALL=False, BLOCK_C=block_c,
+                OUT_BF16=is_wh,
                 num_warps=4,
             )
             slices.append((idx_p, cur_n, cnt))
@@ -3793,9 +4294,20 @@ class FlatGSACPack:
 
         mat_elems = hm * hk
         blk_n = 1024
-        _normuon_norm_cast_kernel[(n_tot, triton.cdiv(2 * mat_elems, blk_n))](
-            uv_fp32, sq, x_cur, MAT_ELEMS=mat_elems, BLOCK=blk_n, num_warps=4,
-        )
+        if is_wh:
+            c_uv_bf16 = self._white_C_pm_grp_bf16[key]
+            # Exact block-diagonal pre-whitening: [N_+ U^T, N_- V^T] (4x fewer FLOPs!)
+            torch.bmm(x_alt, c_uv_bf16.transpose(-1, -2), out=bx_mat)
+            _normuon_sq_sum_bf16_kernel[(n_tot, hm)](
+                bx_mat, sq, HM=hm, HK=hk, BLOCK_C=block_c, num_warps=4,
+            )
+            _normuon_norm_cast_kernel[(n_tot, triton.cdiv(2 * mat_elems, blk_n))](
+                bx_mat, sq, x_cur, MAT_ELEMS=mat_elems, BLOCK=blk_n, num_warps=4,
+            )
+        else:
+            _normuon_norm_cast_kernel[(n_tot, triton.cdiv(2 * mat_elems, blk_n))](
+                uv_fp32, sq, x_cur, MAT_ELEMS=mat_elems, BLOCK=blk_n, num_warps=4,
+            )
 
         # Pure BF16 Tensor-Core Polar Express NS (zero FP32 HBM round-trips, zero transpose!)
         n_a = a_mat.numel()
@@ -3819,19 +4331,184 @@ class FlatGSACPack:
             _bf16_lincomb_kernel[g_x](x_cur, bx_mat, x_alt, ca, 1.0, n_x, BLOCK=1024, num_warps=4)
             x_cur, x_alt = x_alt, x_cur
 
-        # Parseval row-RMS & global RMS + fused sym unfold & in-place W update!
+        # Post-whiten (4x fewer FLOPs!) + Parseval row/global RMS + fused sym unfold & in-place W update!
         tot_sq.zero_()
-        _normuon_rms_accum_kernel[(n_tot, hm)](
-            x_cur, row_sq, tot_sq, HM=hm, HK=hk, TALL=False, BLOCK_C=block_c, num_warps=4,
-        )
+        if is_wh:
+            c_uv_bf16 = self._white_C_pm_grp_bf16[key]
+            torch.bmm(x_cur, c_uv_bf16, out=bx_mat)
+            u_sq.zero_()
+            b_sq.zero_()
+            _normuon_rms_accum_white_kernel[(n_tot, hm)](
+                x_cur, bx_mat, u_sq, b_sq, row_sq, tot_sq,
+                HM=hm, HK=hk, BLOCK_C=block_c, num_warps=4,
+            )
+            upd_src = bx_mat
+        else:
+            _normuon_rms_accum_kernel[(n_tot, hm)](
+                x_cur, row_sq, tot_sq, HM=hm, HK=hk, TALL=False, BLOCK_C=block_c, num_warps=4,
+            )
+            upd_src = x_cur
         ratio = 0.2 * math.sqrt(float(max(m_dim, n_dim))) * self.muon_lr_mult
+        wd_f = float(self.weight_decay)
         for idx_p, sb, cnt in slices:
             w = self.param_views_fp32[idx_p]
             _normuon_apply_sym_kernel[(cnt, hm)](
-                w, x_cur[2 * sb :], row_sq[sb:], tot_sq[sb:],
-                inf_t, self.lr_cur_t, ratio,
-                HM=hm, HK=hk, TALL=False, BLOCK_C=block_c, num_warps=4,
+                w, upd_src[2 * sb :], row_sq[sb:], tot_sq[sb:],
+                u_sq[sb:], b_sq[sb:],
+                inf_t, self.lr_cur_t, ratio, wd_f,
+                HM=hm, HK=hk, TALL=False, BLOCK_C=block_c,
+                HAS_WHITE_NORM=is_wh,
+                num_warps=4,
             )
+        return True
+
+    @torch.no_grad()
+    def _step_normuon_gen_fused(
+        self, m_dim: int, n_dim: int, idx_p: int, inf_t: torch.Tensor, *, is_wh: bool = False
+    ) -> bool:
+        """Exact Z_2 SymEigenBasis fused Triton + BF16 TC Polar-NS NorMuon for input layers (emb_w, ge0_w) — 4x fewer FLOPs!"""
+        dev = self.device
+        basis = self._muon_gen_bases[idx_p]
+        hm = m_dim // 2
+        d_in = int(basis.dim)
+        dp, dm = int(basis.d_plus), int(basis.d_minus)
+        d_blk = max(int(basis.d_plus_pad), int(basis.d_minus_pad))
+        tall = hm > d_blk
+        small_dim = d_blk if tall else hm
+        if not hasattr(self, "_muon_gen_cache"):
+            self._muon_gen_cache: dict[int, dict[str, Any]] = {}
+        cache = self._muon_gen_cache.get(idx_p)
+        if cache is None:
+            cache = {
+                "nest_top": torch.empty((hm, d_in), dtype=torch.float32, device=dev),
+                "uv_fp32": None if is_wh else torch.empty((2, hm, d_blk), dtype=torch.float32, device=dev),
+                "x_bf16": torch.empty((2, hm, d_blk), dtype=torch.bfloat16, device=dev),
+                "x_bf16_2": torch.empty((2, hm, d_blk), dtype=torch.bfloat16, device=dev),
+                "a_mat": torch.empty((2, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
+                "aa_mat": torch.empty((2, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
+                "b_mat": torch.empty((2, small_dim, small_dim), dtype=torch.bfloat16, device=dev),
+                "bx_mat": torch.empty((2, hm, d_blk), dtype=torch.bfloat16, device=dev),
+                "sq": torch.empty((1,), dtype=torch.float32, device=dev),
+                "u_sq": torch.empty((1,), dtype=torch.float32, device=dev),
+                "b_sq": torch.empty((1,), dtype=torch.float32, device=dev),
+                "row_sq": torch.empty((1, hm), dtype=torch.float32, device=dev),
+                "tot_sq": torch.empty((1,), dtype=torch.float32, device=dev),
+            }
+            self._muon_gen_cache[idx_p] = cache
+
+        nest_top = cache["nest_top"]
+        uv_fp32 = cache["uv_fp32"]
+        x_cur = cache["x_bf16"]
+        x_alt = cache["x_bf16_2"]
+        a_mat = cache["a_mat"]
+        aa_mat = cache["aa_mat"]
+        b_mat = cache["b_mat"]
+        bx_mat = cache["bx_mat"]
+        sq = cache["sq"]
+        u_sq = cache["u_sq"]
+        b_sq = cache["b_sq"]
+        row_sq = cache["row_sq"]
+        tot_sq = cache["tot_sq"]
+
+        g = self.grad_views_fp32[idx_p]
+        m_buf = self.mom_views_fp32[idx_p]
+        w = self.param_views_fp32[idx_p]
+        block_d = min(256, triton.next_power_of_2(d_in))
+        block_blk = min(256, triton.next_power_of_2(d_blk))
+
+        # 1. Coalesced momentum update + top-half Nesterov
+        _normuon_prep_gen_mom_kernel[(2 * hm,)](
+            g, m_buf, nest_top,
+            inf_t, self.gscale_cur_t,
+            self.muon_momentum,
+            HM=hm, D=d_in, BLOCK_C=block_d,
+            num_warps=4,
+        )
+
+        # 2. Orthonormal SymEigenBasis fold H_M N U^T -> [2, hm, d_blk]
+        sq.zero_()
+        fold_dst = x_alt if is_wh else uv_fp32
+        _normuon_gen_fold_kernel[(hm,)](
+            nest_top,
+            basis.plus_a, basis.plus_b, basis.w_plus_ca, basis.w_plus_cb,
+            basis.minus_a, basis.minus_b, basis.w_minus_ca, basis.w_minus_cb,
+            fold_dst, sq,
+            HM=hm, D=d_in, Dp=dp, Dm=dm, D_BLK=d_blk,
+            BLOCK_C=block_blk,
+            OUT_BF16=is_wh,
+            num_warps=4,
+        )
+
+        mat_elems = hm * d_blk
+        blk_n = 1024
+        if is_wh:
+            c_gen_bf16 = self._white_C_gen_bf16[idx_p]
+            torch.bmm(x_alt, c_gen_bf16.transpose(-1, -2), out=bx_mat)
+            _normuon_sq_sum_bf16_kernel[(1, hm)](
+                bx_mat, sq, HM=hm, HK=d_blk, BLOCK_C=block_blk, num_warps=4,
+            )
+            _normuon_norm_cast_kernel[(1, triton.cdiv(2 * mat_elems, blk_n))](
+                bx_mat, sq, x_cur, MAT_ELEMS=mat_elems, BLOCK=blk_n, num_warps=4,
+            )
+        else:
+            _normuon_norm_cast_kernel[(1, triton.cdiv(2 * mat_elems, blk_n))](
+                uv_fp32, sq, x_cur, MAT_ELEMS=mat_elems, BLOCK=blk_n, num_warps=4,
+            )
+
+        # 3. Pure BF16 Tensor-Core Polar Express NS on [2, hm, d_blk] (4x fewer FLOPs!)
+        n_a = a_mat.numel()
+        n_x = x_cur.numel()
+        g_a = (triton.cdiv(n_a, 1024),)
+        g_x = (triton.cdiv(n_x, 1024),)
+        coeffs = _POLAR_COEFFS[: self.muon_steps]
+        for idx_s, (ca, cb, cc) in enumerate(coeffs):
+            if idx_s < len(coeffs) - 1:
+                ca, cb, cc = ca / 1.01, cb / (1.01**3), cc / (1.01**5)
+            if tall:
+                torch.bmm(x_cur.transpose(-1, -2), x_cur, out=a_mat)
+                torch.bmm(a_mat, a_mat, out=aa_mat)
+                _bf16_lincomb_kernel[g_a](a_mat, aa_mat, b_mat, cb, cc, n_a, BLOCK=1024, num_warps=4)
+                torch.bmm(x_cur, b_mat, out=bx_mat)
+            else:
+                torch.bmm(x_cur, x_cur.transpose(-1, -2), out=a_mat)
+                torch.bmm(a_mat, a_mat, out=aa_mat)
+                _bf16_lincomb_kernel[g_a](a_mat, aa_mat, b_mat, cb, cc, n_a, BLOCK=1024, num_warps=4)
+                torch.bmm(b_mat, x_cur, out=bx_mat)
+            _bf16_lincomb_kernel[g_x](x_cur, bx_mat, x_alt, ca, 1.0, n_x, BLOCK=1024, num_warps=4)
+            x_cur, x_alt = x_alt, x_cur
+
+        # 4. Post-whiten + exact Parseval row/global RMS (denom = D = basis.dim!) + fused unfold & W update
+        tot_sq.zero_()
+        inv_d_half = 0.5 / float(d_in)
+        if is_wh:
+            c_gen_bf16 = self._white_C_gen_bf16[idx_p]
+            torch.bmm(x_cur, c_gen_bf16, out=bx_mat)
+            u_sq.zero_()
+            b_sq.zero_()
+            _normuon_rms_accum_white_kernel[(1, hm)](
+                x_cur, bx_mat, u_sq, b_sq, row_sq, tot_sq,
+                HM=hm, HK=d_blk, BLOCK_C=block_blk, INV_D_HALF=inv_d_half, num_warps=4,
+            )
+            upd_src = bx_mat
+        else:
+            _normuon_rms_accum_kernel[(1, hm)](
+                x_cur, row_sq, tot_sq,
+                HM=hm, HK=d_blk, TALL=False, BLOCK_C=block_blk, INV_D_HALF=inv_d_half, num_warps=4,
+            )
+            upd_src = x_cur
+
+        ratio = 0.2 * math.sqrt(float(max(m_dim, n_dim))) * self.muon_lr_mult
+        wd_f = float(self.weight_decay)
+        _normuon_apply_gen_kernel[(hm,)](
+            w, upd_src,
+            basis.rev_kp, basis.rev_km, basis.rev_cp, basis.rev_cm,
+            row_sq, tot_sq,
+            u_sq, b_sq,
+            inf_t, self.lr_cur_t, ratio, wd_f,
+            HM=hm, D=d_in, D_BLK=d_blk, BLOCK_C=block_d,
+            HAS_WHITE_NORM=is_wh,
+            num_warps=4,
+        )
         return True
 
     @torch.no_grad()
@@ -3883,6 +4560,8 @@ class FlatGSACPack:
             boost_hold=self.boost_hold,
             boost_decay=self.boost_decay,
             decay_start=self.decay_start,
+            lr_mid=self.lr_mid * lrs,
+            lr_mid_step=self.lr_mid_step,
             num_warps=8,
         )
         if self.has_muon:
@@ -3903,6 +4582,9 @@ class FlatGSACPack:
             HAS_TGT=(self.has_target and do_polyak and (self.tau > 0.0 or self.anneal_ema)),
             ANNEAL_EMA=self.anneal_ema,
             BLOCK=block,
+            tau_mid=float(self.tau_mid),
+            ema_mid_steps=float(self.ema_mid_steps),
+            ema_end_steps=float(self.ema_end_steps),
             num_warps=8,
         )
         for fn in self._post_sync_fns:

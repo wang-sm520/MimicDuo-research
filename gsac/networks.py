@@ -241,6 +241,7 @@ class FlashSACActor(nn.Module):
         goal_dim: int = 0,
         goal_enc_dim: int = 0,
         goal_enc_hidden: int | Sequence[int] | str = 256,
+        goal_skip_dim: int = 0,
         hidden_dims: Sequence[int] | str | None = None,
         action_head_beta: float = 0.0,
         device: str | torch.device = "cpu",
@@ -256,6 +257,7 @@ class FlashSACActor(nn.Module):
             raise ValueError(f"action_head_beta must be in [0, 1], got {self.action_head_beta}")
 
         # Optional Goal-Encoder Bottleneck: splits aobs = [proprio_part, goal_part]
+        # Optional direct goal skip (`goal_skip_dim > 0`): feeds leading goal frames directly alongside z!
         self.goal_enc_dim = int(goal_enc_dim)
         if self.goal_enc_dim > 0:
             self.goal_dim = int(goal_dim)
@@ -264,6 +266,11 @@ class FlashSACActor(nn.Module):
                 f"when goal_enc_dim={self.goal_enc_dim}"
             )
             self.prop_dim = self.input_dim - self.goal_dim
+            self.goal_skip_dim = int(goal_skip_dim)
+            assert 0 <= self.goal_skip_dim <= self.goal_dim, (
+                f"goal_skip_dim={self.goal_skip_dim} must be in [0, goal_dim={self.goal_dim}]"
+            )
+            self.direct_dim = self.prop_dim + self.goal_skip_dim
             self.goal_enc_hidden = _normalize_int_tuple(goal_enc_hidden)
             self.goal_enc: GoalBottleneckEncoder | None = GoalBottleneckEncoder(
                 goal_dim=self.goal_dim,
@@ -273,11 +280,13 @@ class FlashSACActor(nn.Module):
                 norm_type=norm_type,
                 act=act,
             )
-            self.trunk_in_dim = self.prop_dim + self.goal_enc_dim
+            self.trunk_in_dim = self.direct_dim + self.goal_enc_dim
         else:
             self.goal_dim = 0
+            self.goal_skip_dim = 0
             self.goal_enc_hidden = ()
             self.prop_dim = self.input_dim
+            self.direct_dim = self.input_dim
             self.goal_enc = None
             self.trunk_in_dim = self.input_dim
 
@@ -349,6 +358,7 @@ class FlashSACActor(nn.Module):
             "goal_dim": self.goal_dim,
             "goal_enc_dim": self.goal_enc_dim,
             "goal_enc_hidden": list(self.goal_enc_hidden),
+            "goal_skip_dim": self.goal_skip_dim,
             "actor_mean_scale": float(self.predictor.mean_scale),
             "log_std_min": float(self.predictor.log_std_min),
             "log_std_max": float(self.predictor.log_std_max),
@@ -388,11 +398,13 @@ class FlashSACActor(nn.Module):
             goal_enc_hidden: tuple[int, ...] = tuple(
                 int(state_dict[f"goal_enc.layers.{i}.w.weight"].shape[0]) for i in ge_ids
             )
-            input_dim = trunk_in_dim - goal_enc_dim + goal_dim
+            goal_skip_dim = int(cfg_m.get("goal_skip_dim", 0))
+            input_dim = trunk_in_dim - goal_enc_dim - goal_skip_dim + goal_dim
         else:
             goal_dim = 0
             goal_enc_dim = 0
             goal_enc_hidden = ()
+            goal_skip_dim = 0
             input_dim = trunk_in_dim
 
         # Auto-infer Pyramid vs SimBa trunk directly from state_dict keys
@@ -442,6 +454,7 @@ class FlashSACActor(nn.Module):
             goal_dim=goal_dim,
             goal_enc_dim=goal_enc_dim,
             goal_enc_hidden=goal_enc_hidden,
+            goal_skip_dim=goal_skip_dim,
             hidden_dims=hidden_dims,
             action_head_beta=float(cfg_m.get("action_head_beta", args_m.get("action_head_beta", 0.0))),
             device=device,
@@ -466,10 +479,10 @@ class FlashSACActor(nn.Module):
 
     def _encode_trunk(self, observations: torch.Tensor, training: bool) -> torch.Tensor:
         if self.goal_enc is not None:
-            x_prop = observations[..., : self.prop_dim]
+            x_direct = observations[..., : self.direct_dim]
             x_goal = observations[..., self.prop_dim :]
             z = self.goal_enc(x_goal, training=training)
-            x = torch.cat((x_prop, z), dim=-1)
+            x = torch.cat((x_direct, z), dim=-1)
         else:
             x = observations
         x = self.embedder(x, training=training)
@@ -761,6 +774,7 @@ class GoalBottleneckActor(FlashSACActor):
             goal_dim=goal_dim,
             goal_enc_dim=goal_enc_dim,
             goal_enc_hidden=goal_enc_hidden,
+            goal_skip_dim=goal_skip_dim,
             hidden_dims=hidden_dims,
             action_head_beta=float(cfg_m.get("action_head_beta", args_m.get("action_head_beta", 0.0))),
             device=device,
@@ -1544,6 +1558,7 @@ class G1TrackingTask:
         anchor_pelvis: bool = False,
         obs_ori_hist: bool = False,
         goal_rel_pos_full6d: bool = False,
+        use_pi_body: bool = False,
     ):
         self.device = torch.device(device)
         self.nablamimic_dir = Path(nablamimic_dir).resolve()
@@ -1578,6 +1593,8 @@ class G1TrackingTask:
         self.anchor_pelvis = bool(anchor_pelvis)
         self.obs_ori_hist = bool(obs_ori_hist)
         self.goal_rel_pos_full6d = bool(goal_rel_pos_full6d)
+        self.use_pi_body = bool(use_pi_body)
+        self.pi_body_dim = 224 if self.use_pi_body else 0
         self.hist_frame_dim = (PROPRIO_DIM + ANCHOR_ORI_DIM) if self.obs_ori_hist else PROPRIO_DIM
         self.actor_goal_frame_dim = GOAL_FRAME_DIM_73 if self.goal_rel_pos_full6d else GOAL_FRAME_DIM
 
@@ -1698,12 +1715,12 @@ class G1TrackingTask:
         #   obs_ori_hist: proprio_ori_hist(H*99) + g_ref (exact XMimic v4 parity!)
         if self.actor_obs_mode == "deployable":
             if self.obs_ori_hist:
-                self.actor_obs_dim = self.obs_hist * self.hist_frame_dim + self.actor_goal_ref_dim
+                self.actor_obs_dim = self.obs_hist * self.hist_frame_dim + self.pi_body_dim + self.actor_goal_ref_dim
             else:
-                self.actor_obs_dim = self.obs_hist * PROPRIO_DIM + 6 + self.actor_goal_ref_dim
+                self.actor_obs_dim = self.obs_hist * PROPRIO_DIM + 6 + self.pi_body_dim + self.actor_goal_ref_dim
         else:
             self.actor_obs_dim = (
-                self.obs_hist * self.hist_frame_dim + ANCHOR_DIM + ROOT_ERR_DIM + self.actor_goal_ref_dim
+                self.obs_hist * self.hist_frame_dim + ANCHOR_DIM + ROOT_ERR_DIM + self.pi_body_dim + self.actor_goal_ref_dim
             )
         self.critic_obs_dim = (
             PROPRIO_DIM + ANCHOR_DIM + ROOT_ERR_DIM + self.mberr_dim + self.goal_ref_dim + XI_DIM

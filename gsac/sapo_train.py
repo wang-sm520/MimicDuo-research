@@ -74,6 +74,7 @@ from gsac.networks import (
     G1TrackingTask,
 )
 from gsac.oracle_branch import OracleBranchManager
+from gsac.pi_body import PI_BODY_DIM, launch_pi_body_bwd, launch_pi_body_fwd
 from gsac.real_ema_stream import RealPhysicsEMAStream
 from gsac.startup_align import (
     StartupAlignConfig,
@@ -102,6 +103,32 @@ def _sapo_hash_u32(a, b, c):
     x = x * tl.full((), 0x846CA68B, tl.uint32)
     x = x ^ (x >> 16)
     return x
+
+
+@triton.jit
+def _add_action_prior_kernel(
+    ACT_IN_ptr,     # [W, 29] fp32
+    FRAME_ptr,      # [W] int32
+    LAST_ptr,       # [N_frames] int32
+    REF_ptr,        # [N_frames, REF_STRIDE] fp16 or fp32
+    COEFF_ptr,      # [29] fp32
+    ACT_OUT_ptr,    # [W, 29] fp32
+    W_ENVS,
+    REF_STRIDE: tl.constexpr,
+    QD_OFF: tl.constexpr,
+):
+    w = tl.program_id(0).to(tl.int64)
+    if w >= W_ENVS:
+        return
+    f = tl.load(FRAME_ptr + w).to(tl.int64)
+    f_last = tl.load(LAST_ptr + f).to(tl.int64)
+    f_next = tl.minimum(f + 1, f_last)
+    j = tl.arange(0, 32)
+    m = j < 29
+    a = tl.load(ACT_IN_ptr + w * 29 + j, mask=m, other=0.0).to(tl.float32)
+    qd = tl.load(REF_ptr + f_next * REF_STRIDE + QD_OFF + j, mask=m, other=0.0).to(tl.float32)
+    c = tl.load(COEFF_ptr + j, mask=m, other=0.0).to(tl.float32)
+    tl.store(ACT_OUT_ptr + w * 29 + j, a + qd * c, mask=m)
 
 
 @triton.jit
@@ -493,6 +520,7 @@ def apply_bare_sim_overrides(args: argparse.Namespace) -> None:
     args.sc_project_soft_limits = False
     args.sc_pinit_gap = 0.0
     args.mid_pa_jitter = 0.0
+    args.reset_push = 0.0
 
 
 class SAPOTrainer:
@@ -511,6 +539,8 @@ class SAPOTrainer:
         self.root_anchor_mode = str(getattr(args, "root_anchor_mode", "pelvis"))
         self.anchor_pelvis = self.root_anchor_mode == "pelvis"
         self.bare_sim = bool(getattr(args, "bare_sim", False))
+        self.use_pi_body = bool(getattr(args, "actor_pi_body", False))
+        self.pi_body_dim = PI_BODY_DIM if self.use_pi_body else 0
 
         self.task = G1TrackingTask(
             device=dev,
@@ -529,6 +559,7 @@ class SAPOTrainer:
             ori_mode=args.ori_mode,
             baked_path=args.g1_model,
             anchor_pelvis=self.anchor_pelvis,
+            use_pi_body=self.use_pi_body,
         )
         self.is_bones = bool(self.task.is_bones)
         self.bones_lib = self.task.bones_lib
@@ -569,12 +600,27 @@ class SAPOTrainer:
         if self.is_bones and self.bones_lib is not None:
             self.bones_lib.bind_engine(self.sim)
 
-        aobs_sym = build_aobs_map(args.actor_obs_mode, args.obs_hist, self.task.goal_steps) if args.sym else None
+        aobs_sym = (
+            build_aobs_map(args.actor_obs_mode, args.obs_hist, self.task.goal_steps, use_pi_body=self.use_pi_body)
+            if args.sym
+            else None
+        )
         cobs_sym = build_cobs_map(self.task.goal_steps, args.use_mberr) if args.sym else None
         emb_norm = "rms" if args.sym else "ln"
 
+        self.pi_body_no_norm = bool(getattr(args, "pi_body_no_norm", False)) and self.use_pi_body
+        _anc_a_dim_init = 6 if (args.actor_obs_mode == "deployable") else 13
+        _pb_off_init = int(self.task.obs_hist) * int(self.task.hist_frame_dim) + _anc_a_dim_init
+        _actor_freeze_slice = (_pb_off_init, _pb_off_init + self.pi_body_dim) if self.pi_body_no_norm else None
+
         self.actor_obs_norm = (
-            FastRunningNorm(self.task.actor_obs_dim, device=dev, eps=args.obs_norm_eps, sym_map=aobs_sym)
+            FastRunningNorm(
+                self.task.actor_obs_dim,
+                device=dev,
+                eps=args.obs_norm_eps,
+                sym_map=aobs_sym,
+                freeze_slice=_actor_freeze_slice,
+            )
             if args.obs_norm
             else None
         )
@@ -587,6 +633,9 @@ class SAPOTrainer:
         goal_enc_dim = int(getattr(args, "goal_enc_dim", 0))
         goal_dim = int(self.task.actor_goal_ref_dim) if goal_enc_dim > 0 else 0
         goal_enc_hidden = _parse_int_tuple(getattr(args, "goal_enc_hidden", "512,256")) if goal_enc_dim > 0 else ()
+        self.pi_skip = max(int(getattr(args, "pi_skip", 0)), 0)
+        goal_frame_dim = int(self.task.actor_goal_ref_dim) // max(int(self.task.goal_steps), 1)
+        goal_skip_dim = (min(self.pi_skip, int(self.task.goal_steps)) * goal_frame_dim) if (goal_enc_dim > 0 and self.pi_skip > 0) else 0
         actor_hidden_dims = _parse_int_tuple(getattr(args, "actor_hidden_dims", "")) or None
         self.action_head_beta = float(getattr(args, "action_head_beta", 0.0))
         self.startup_cfg = StartupAlignConfig(
@@ -610,6 +659,7 @@ class SAPOTrainer:
             goal_dim=goal_dim,
             goal_enc_dim=goal_enc_dim,
             goal_enc_hidden=goal_enc_hidden,
+            goal_skip_dim=goal_skip_dim,
             hidden_dims=actor_hidden_dims,
             action_head_beta=self.action_head_beta,
             device=dev,
@@ -645,6 +695,9 @@ class SAPOTrainer:
             ema_tau=args.actor_ema_tau,
             ema_tau_start=args.ema_tau_start,
             ema_ramp_steps=args.ema_ramp_steps,
+            ema_tau_mid=float(getattr(args, "ema_tau_mid", 0.0)),
+            ema_mid_steps=int(getattr(args, "ema_mid_steps", 0)),
+            ema_end_steps=int(getattr(args, "ema_end_steps", 0)),
             opt_type=args.opt,
             muon_lr_mult=args.muon_lr_mult,
             muon_steps=args.muon_steps,
@@ -652,11 +705,19 @@ class SAPOTrainer:
             sym_in_map=aobs_sym,
             use_sym_fast_gemm=bool(args.sym),
             hoist_goal_bwd=bool(args.sym),
+            pi_muon_in=bool(getattr(args, "pi_muon_in", False)),
+            pi_white=float(getattr(args, "pi_white", 0.0)),
+            pi_white_every=int(getattr(args, "pi_white_every", 10)),
+            pi_white_in_only=bool(getattr(args, "pi_white_in_only", False)),
+            actor_wd=float(getattr(args, "actor_wd", 0.0)),
+            actor_wd_head=bool(getattr(args, "actor_wd_head", True)),
         )
         self.fast_actor.pack.boost_mult = self.lr_boost_mult
         self.fast_actor.pack.boost_hold = self.lr_boost_hold
         self.fast_actor.pack.boost_decay = self.lr_boost_decay
         self.fast_actor.pack.decay_start = self.lr_decay_start
+        self.fast_actor.pack.lr_mid = float(getattr(args, "lr_actor_mid", 0.0))
+        self.fast_actor.pack.lr_mid_step = int(getattr(args, "lr_mid_iters", 0))
 
         critic_type = "scalar" if self.critic_dist in ("scalar", "scalar_huber", "scalar_mse") else "c51"
         self.v_mod = FlashSACDoubleCritic(
@@ -707,6 +768,8 @@ class SAPOTrainer:
         self.fast_v.pack.boost_hold = self.lr_boost_hold * crit_step_mult
         self.fast_v.pack.boost_decay = self.lr_boost_decay * crit_step_mult
         self.fast_v.pack.decay_start = self.lr_decay_start * crit_step_mult
+        self.fast_v.pack.lr_mid = float(getattr(args, "lr_critic_mid", 0.0))
+        self.fast_v.pack.lr_mid_step = int(getattr(args, "lr_mid_iters", 0)) * crit_step_mult
         if getattr(args, "v_tau_start", None) is not None and float(args.v_tau_start) > 0.0:
             self.fast_v.pack.tau_start = float(args.v_tau_start)
             self.fast_v.pack.ema_ramp_steps = max(int(getattr(args, "v_tau_ramp_steps", 20000)), 1)
@@ -722,10 +785,11 @@ class SAPOTrainer:
 
         self.reward_normalizer = FastRewardNormalizer(gamma=args.gamma, g_max=5.0, device=dev)
         self.reward_normalizer._ensure_g_r_shape(self.w)
+        _mw_s = getattr(args, "max_wall_s", None)
         self.total_wall_s: float | None = (
             float(args.max_wall_mins) * 60.0
             if getattr(args, "max_wall_mins", None) is not None
-            else (float(args.max_wall_s) if getattr(args, "max_wall_s", None) is not None else None)
+            else (float(_mw_s) if (_mw_s is not None and float(_mw_s) > 0.0) else None)
         )
         self.failure_curr: BonesFailureCurriculum | None = None
         if self.is_bones:
@@ -755,10 +819,20 @@ class SAPOTrainer:
                     real_falls_only=bool(getattr(args, "real_falls_only", False)),
                     stage2_real_falls_only=bool(getattr(args, "stage2_real_falls_only", False)),
                     real_fall_top_k=int(getattr(args, "real_fall_top_k", 0)),
+                    real_fall_fallback_top_k=int(getattr(args, "real_fall_fallback_top_k", 64)),
                     frontier_share=float(getattr(args, "frontier_share", 0.0)),
                     frontier_share_end=getattr(args, "frontier_share_end", None),
                     frontier_win_frames=int(getattr(args, "frontier_win_frames", 50)),
                     hard_floor_q=float(getattr(args, "hard_floor_q", 0.0)),
+                    tier1_tables_pt=(getattr(args, "tier1_tables", "") or None),
+                    tier1_moments_share=float(getattr(args, "tier1_moments_share", 0.0)),
+                    tier1_moments_late_share=float(getattr(args, "tier1_moments_late_share", -1.0)),
+                    tier1_postures_share=float(getattr(args, "tier1_postures_share", 0.0)),
+                    tier1_postures_late_share=float(getattr(args, "tier1_postures_late_share", -1.0)),
+                    tier1_after_hard=bool(getattr(args, "tier1_after_hard", False)),
+                    tier1_stage2_scale=float(getattr(args, "tier1_stage2_scale", 1.0)),
+                    stage2_start_iter=int(getattr(args, "stage2_start_iter", -1)),
+                    stage2_ramp_iters=int(getattr(args, "stage2_ramp_iters", -1)),
                 )
                 self.sampler = self.failure_curr
             else:
@@ -862,7 +936,7 @@ class SAPOTrainer:
                 rot_period=int(getattr(args, "exam_rot_period", 8)),
                 anchor_pelvis=self.anchor_pelvis,
             )
-            if (self.is_bones and float(args.exam_every_s) > 0.0)
+            if (self.is_bones and (float(args.exam_every_s) > 0.0 or int(getattr(args, "exam_every_iters", 0)) > 0))
             else None
         )
 
@@ -937,9 +1011,36 @@ class SAPOTrainer:
         self.ori_mode = str(self.task.ori_mode)
         self.anc_a_dim = 6 if self.deployable else 13
         self._anc_a_buf_dim = self.anc_a_dim
-        self._a_gref_off = self.obs_hist * self.hist_frame_dim + self.anc_a_dim
+        self._pi_prop_off = (self.obs_hist - 1) * self.hist_frame_dim
+        self._pi_body_off = self.obs_hist * self.hist_frame_dim + self.anc_a_dim
+        self._a_gref_off = self.task.actor_obs_dim - self.task.actor_goal_ref_dim
         self._c_gref_off = (106 + BM_MBERR_DIM) if self.use_mberr else 106
         self.norm_stride = max(h // 4, 1)
+
+        # Tier-1 #4: Initial velocity perturbation (XMimic v6 reset_push, S2R only; disabled by --bare-sim)
+        self.reset_push = float(getattr(args, "reset_push", 0.0))
+        self.reset_push_size = float(getattr(args, "reset_push_size", 1.6))
+        self.reset_push_no_start = bool(getattr(args, "reset_push_no_start", False))
+        self.reset_push_start_frac = float(getattr(args, "reset_push_start_frac", 0.0))
+        self.reset_push_start_iter = int(getattr(args, "reset_push_start_iter", -1))
+        self.reset_push_ramp_iters = max(int(getattr(args, "reset_push_ramp_iters", 0)), 0)
+        self.reset_push_init_scale = float(min(max(float(getattr(args, "reset_push_init_scale", 0.25)), 0.0), 1.0))
+        _rp_delayed = self.reset_push_start_iter > 0 or self.reset_push_start_frac > 0.0
+        _rp_init_s = 0.0 if _rp_delayed else (self.reset_push_init_scale if self.reset_push_ramp_iters > 0 else 1.0)
+        self._reset_push_scale_t = torch.tensor(
+            [_rp_init_s],
+            dtype=torch.float32,
+            device=dev,
+        )
+        if self.pi_body_no_norm and self.actor_obs_norm is not None:
+            assert self.actor_obs_norm.freeze_lo == self._pi_body_off, (
+                f"pi_body freeze_lo={self.actor_obs_norm.freeze_lo} != _pi_body_off={self._pi_body_off}"
+            )
+        _rpl = torch.empty((1, G1_NV), dtype=torch.float32, device=dev)
+        _rpl[0, 0:3] = 0.6 * self.reset_push_size
+        _rpl[0, 3:6] = 1.2 * self.reset_push_size
+        _rpl[0, 6:35] = 1.5 * self.reset_push_size
+        self._reset_push_lim = _rpl
 
         if args.short_long_ep and args.max_episode_steps > 125:
             mep = torch.full((w,), args.max_episode_steps, dtype=torch.int32, device=dev)
@@ -1508,6 +1609,15 @@ class SAPOTrainer:
         self._mid_hist_mask.copy_((~self.rst_at_start) & (~used_carry))
         self.rst_from_start.copy_(self.rst_at_start | used_carry)
 
+        if self.reset_push > 0.0:
+            push_m = (torch.rand((self.w,), device=self.device) < self.reset_push) & (~used_carry)
+            if self.reset_push_no_start:
+                push_m = push_m & (~self.rst_at_start)
+            if self.clean_n > 0:
+                push_m[: self.clean_n] = False
+            dv = (torch.rand((self.w, G1_NV), device=self.device) * 2.0 - 1.0) * (self._reset_push_lim * self._reset_push_scale_t[0])
+            st["v"].add_(torch.where(push_m.unsqueeze(-1), dv, torch.zeros_like(dv)))
+
         apply_startup_reset_alignment(
             self.rst_at_start,
             used_carry,
@@ -1525,12 +1635,32 @@ class SAPOTrainer:
         return st
 
     @torch.no_grad()
+    def _fill_pi_body(
+        self, aobs: torch.Tensor, fr_i32: torch.Tensor, skip_mask_u8: torch.Tensor | None = None
+    ) -> None:
+        if not self.use_pi_body:
+            return
+        launch_pi_body_fwd(
+            self.sim,
+            aobs,
+            fr_i32,
+            self.ref_last_i32,
+            prop_off=self._pi_prop_off,
+            pi_off=self._pi_body_off,
+            bones_ref=self.bones_lib.ref if (self.is_bones and self.bones_lib is not None) else None,
+            bones_is_fp16=bool(self.bones_lib.is_fp16) if (self.is_bones and self.bones_lib is not None) else True,
+            ref_qpos_xyzw=None if (self.is_bones and self.bones_lib is not None) else self.ref_qpos_xyzw,
+            ref_qvel=None if (self.is_bones and self.bones_lib is not None) else self.task.ref_qvel,
+            skip_mask_u8=skip_mask_u8,
+        )
+
+    @torch.no_grad()
     def _assemble_aobs(self, hist_bf16, anc_a_bf16, fr_i32, out_aobs) -> None:
         n_w = int(fr_i32.shape[0])
         h_off = self.obs_hist * self.hist_frame_dim
         out_aobs[:, :h_off].copy_(hist_bf16.view(n_w, h_off))
         out_aobs[:, h_off : h_off + self.anc_a_dim].copy_(anc_a_bf16)
-        g_off = h_off + self.anc_a_dim
+        g_off = self._a_gref_off
         if self.task.has_sparse_goal_offsets:
             fill_sparse_goal_inplace(
                 fr_i32,
@@ -1543,6 +1673,7 @@ class SAPOTrainer:
             )
         else:
             out_aobs[:, g_off:].copy_(self.task.goal_ref(fr_i32.long()).to(torch.bfloat16))
+        self._fill_pi_body(out_aobs, fr_i32)
 
     @torch.no_grad()
     def _obs_from_reset(
@@ -1667,7 +1798,7 @@ class SAPOTrainer:
             if mid_hist_mask is not None and self.mid_hist_from_ref:
                 mm_s = mid_hist_mask[row_slice] if row_slice is not None else mid_hist_mask
                 self._fill_mid_hist_from_ref_inplace(fr_s, eb_s, mm_s, out_h_s, out_aobs=out_aobs_s)
-            g_off = self.obs_hist * self.hist_frame_dim + self.anc_a_dim
+            g_off = self._a_gref_off
             if self.task.has_sparse_goal_offsets:
                 fill_sparse_goal_inplace(
                     fr_s,
@@ -1680,6 +1811,7 @@ class SAPOTrainer:
                 )
             else:
                 out_aobs_s[:, g_off:].copy_(self.task.goal_ref(fr_s.long()).to(torch.bfloat16))
+            self._fill_pi_body(out_aobs_s, fr_s)
         else:
             self._build_noisy_parts(
                 q_s, fr_s, self.rst_prop[:n_sub], self.rst_anc[:n_sub], self.rst_rerr[:n_sub],
@@ -1973,6 +2105,9 @@ class SAPOTrainer:
                             self.aobs_all[0],
                             valid_mask_override=self._br_only_buf,
                         )
+                        if self.use_pi_body:
+                            sl_b = self.oracle_mgr.branch_slice
+                            self._fill_pi_body(self.aobs_all[0][sl_b], self.frame_buf[0][sl_b])
                 else:
                     sl_d = slice(s_dirty, w)
                     if has_ora and self.oracle_mgr is not None and br_valid is not None:
@@ -1993,6 +2128,8 @@ class SAPOTrainer:
                         torch.where(bv2, self.rst_aobs[off_b:end_b], self.aobs_all[0][sl], out=self.aobs_all[0][sl])
                         torch.where(bv2, self.rst_cobs[off_b:end_b], self.cobs_all[0][sl], out=self.cobs_all[0][sl])
                         self.oracle_mgr.restore_branch_obs_hist_inplace(self.hist_buf[0], self.aobs_all[0], valid_mask_override=br_only)
+                        if self.use_pi_body:
+                            self._fill_pi_body(self.aobs_all[0][sl], self.frame_buf[0][sl])
                     if has_ema and ema_over is not None:
                         em_d = ema_over[sl_d]
                         if self.pa2_buf is not None:
@@ -2081,12 +2218,29 @@ class SAPOTrainer:
                 deterministic=False, use_snapshot=False,
             )
             if self.action_prior_rho != 0.0:
-                f_n_prior = torch.minimum(self.frame_buf[k] + 1, self.ref_last_i32[self.frame_buf[k].long()])
-                if self.is_bones and self.bones_lib is not None:
-                    ref_qd_p = self.bones_lib.ref[f_n_prior.long(), 42:71].float()
+                if dev.type == "cuda":
+                    ref_src = self.bones_lib.ref if (self.is_bones and self.bones_lib is not None) else self.task.ref_qvel
+                    ref_stride = int(ref_src.stride(0))
+                    qd_off = 42 if (self.is_bones and self.bones_lib is not None) else 6
+                    _add_action_prior_kernel[(w,)](
+                        act_k,
+                        self.frame_buf[k],
+                        self.ref_last_i32,
+                        ref_src,
+                        self._prior_vel_coeff_act,
+                        self._act_exec_buf,
+                        w,
+                        REF_STRIDE=ref_stride,
+                        QD_OFF=qd_off,
+                        num_warps=1,
+                    )
                 else:
-                    ref_qd_p = self.task.ref_qvel[f_n_prior.long(), 6:35]
-                torch.add(act_k, ref_qd_p * self._prior_vel_coeff_act.unsqueeze(0), out=self._act_exec_buf)
+                    f_n_prior = torch.minimum(self.frame_buf[k] + 1, self.ref_last_i32[self.frame_buf[k].long()])
+                    if self.is_bones and self.bones_lib is not None:
+                        ref_qd_p = self.bones_lib.ref[f_n_prior.long(), 42:71].float()
+                    else:
+                        ref_qd_p = self.task.ref_qvel[f_n_prior.long(), 6:35]
+                    torch.add(act_k, ref_qd_p * self._prior_vel_coeff_act.unsqueeze(0), out=self._act_exec_buf)
                 act_k = self._act_exec_buf
             self.logp_all[k].copy_(logp_k)
             tape_k = sim._get_tape_buf(w, k, dev)
@@ -2216,6 +2370,11 @@ class SAPOTrainer:
                             cobs_buf=self.cobs_H_raw, c_gref_off=self._c_gref_off,
                             q0=self.task.q0,
                         )
+                self._fill_pi_body(
+                    self.aobs_all[k + 1],
+                    self.frame_buf[k + 1],
+                    skip_mask_u8=self.done_all[k].view(torch.uint8),
+                )
             else:
                 torch.mul(act_k, self.action_range, out=self.a_nm_buf[k])
 
@@ -2706,6 +2865,17 @@ class SAPOTrainer:
                     )
                     if rc != 0:
                         raise RuntimeError(f"sapo bwd_prop_cotangents_v5 failed ({rc})")
+                    if self.use_pi_body:
+                        launch_pi_body_bwd(
+                            sim,
+                            self.aobs_all[k],
+                            self.d_aobs_k,
+                            self.g_prop,
+                            prop_off=self._pi_prop_off,
+                            pi_off=self._pi_body_off,
+                            gamma=float(gam),
+                            done_prev_u8=self.done_all[k - 1].view(torch.uint8),
+                        )
                     if self.gpa2_bm is not None and self.gpa2_carry is not None:
                         cg_prev = ((~self.done_all[k - 1]).float() * gam).unsqueeze(-1)
                         torch.mul(self.gpa2_bm, cg_prev, out=self.gpa2_carry)
@@ -2777,6 +2947,17 @@ class SAPOTrainer:
                     self.g_rerr.copy_(self.d_aobs_k[:, h_off + 9 : h_off + 13])
                 if self.g_mberr is not None:
                     self.g_mberr.zero_()
+                if self.use_pi_body:
+                    launch_pi_body_bwd(
+                        sim,
+                        self.aobs_all[k],
+                        self.d_aobs_k,
+                        self.g_prop,
+                        prop_off=self._pi_prop_off,
+                        pi_off=self._pi_body_off,
+                        gamma=1.0,
+                        done_prev_u8=None,
+                    )
 
         # K1.3: Batched H-step Actor dW GEMMs + zero-atomic LN/RMS/bias reductions
         if self._use_deferred_actor_dw:
@@ -3079,19 +3260,26 @@ class SAPOTrainer:
             if self.v_ring_cobs is not None:
                 self._init_v_ring(self.h)
 
-        kw = dict(self._task_kw_base)
-        kw["dt"] = float(dt)
-        kw["substeps"] = int(substeps)
-        kw["max_iterations"] = int(max_iters)
-        self.sim = G1TaskEngine(self.w, max_horizon=self.h, **kw)
-        self.sim.warmup()
-        if self.is_bones and self.bones_lib is not None:
-            self.bones_lib.bind_engine(self.sim)
-        for k in range(self.h):
-            self.sim._get_tape_buf(self.w, k, self.device)
-        self.sim._get_adj_tot_scratch(self.w, self.device)
-        if self.ema_stream is not None:
-            self.ema_stream.switch_physics(dt, substeps, max_iters)
+        phys_changed = (
+            abs(float(dt) - float(self._task_kw_base["dt"])) > 1e-9
+            or int(substeps) != int(self._task_kw_base["substeps"])
+            or int(max_iters) != int(self._task_kw_base["max_iterations"])
+        )
+        if phys_changed:
+            kw = dict(self._task_kw_base)
+            kw["dt"] = float(dt)
+            kw["substeps"] = int(substeps)
+            kw["max_iterations"] = int(max_iters)
+            self._task_kw_base = dict(kw)
+            self.sim = G1TaskEngine(self.w, max_horizon=self.h, **kw)
+            self.sim.warmup()
+            if self.is_bones and self.bones_lib is not None:
+                self.bones_lib.bind_engine(self.sim)
+            for k in range(self.h):
+                self.sim._get_tape_buf(self.w, k, self.device)
+            self.sim._get_adj_tot_scratch(self.w, self.device)
+            if self.ema_stream is not None:
+                self.ema_stream.switch_physics(dt, substeps, max_iters)
         use_ov = (self.args.mode == "graph_overlap") and (self.critic_every == 1)
         if new_horizon > 0 and new_horizon != old_h:
             self.rollout_and_bwd(update_norms=True, apply_actor_step=True, apply_critic_step=True, overlap_critic=False)
@@ -3173,6 +3361,8 @@ class SAPOTrainer:
             "goal_offsets": list(self.goal_offsets) if self.goal_offsets is not None else None,
             "root_anchor_mode": str(self.root_anchor_mode),
             "bare_sim": bool(self.bare_sim),
+            "use_pi_body": bool(self.use_pi_body),
+            "pi_body_dim": int(self.pi_body_dim),
             "actor_arch": actor_arch,
         }
         payload: dict[str, Any] = {
@@ -3202,10 +3392,31 @@ class SAPOTrainer:
         if save_critic:
             payload["critic"] = self.v_mod.state_dict()
             payload["critic_obs_norm"] = self.critic_obs_norm.state_dict() if self.critic_obs_norm is not None else None
-        torch.save(payload, tmp)
+        with tmp.open("wb") as f:
+            torch.save(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
         tmp.replace(p)
+        try:
+            dir_fd = os.open(str(p.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
         done_epoch = time.time()
         return p, done_epoch
+
+    def update_reset_push_scale(self, current_iter: int, act_iter: int) -> float:
+        """Update GPU `_reset_push_scale_t` in-place (zero CUDA-graph recapture)."""
+        if self.reset_push_ramp_iters <= 0:
+            scale = 1.0
+        else:
+            prog = min(max(float(int(current_iter) - int(act_iter)) / float(self.reset_push_ramp_iters), 0.0), 1.0)
+            scale = self.reset_push_init_scale + (1.0 - self.reset_push_init_scale) * prog
+        self._reset_push_scale_t.fill_(float(scale))
+        return float(scale)
 
     def read_metrics(self) -> dict[str, float]:
         torch.cuda.synchronize()
@@ -3319,6 +3530,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stage2-real-falls-only", dest="stage2_real_falls_only", action="store_true", default=True)
     ap.add_argument("--no-stage2-real-falls-only", dest="stage2_real_falls_only", action="store_false")
     ap.add_argument("--real-fall-top-k", type=int, default=0)
+    ap.add_argument("--real-fall-fallback-top-k", type=int, default=64, help="Worst-margin fallback clip top-K when real_falls==0 in Stage-2 real_falls_only mode (default 64)")
 
     # OracleBranch & RealPhysicsEMAStream & Late Survival Barrier
     ap.add_argument("--oracle-branch-frac", type=float, default=0.35)
@@ -3392,10 +3604,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--muon-lr-mult", type=float, default=1.0)
     ap.add_argument("--muon-steps", type=int, default=3)
     ap.add_argument("--lr-actor", type=float, default=5e-4)
+    ap.add_argument("--lr-actor-mid", type=float, default=0.0, help="Anytime 2-phase LR: mid polish LR reached at --lr-mid-iters (0=off)")
     ap.add_argument("--lr-actor-end", type=float, default=3e-5)
     ap.add_argument("--lr-critic", type=float, default=5e-4)
+    ap.add_argument("--lr-critic-mid", type=float, default=0.0, help="Anytime 2-phase critic LR reached at --lr-mid-iters (0=off)")
     ap.add_argument("--lr-critic-end", type=float, default=3e-5)
     ap.add_argument("--lr-warmup-iters", type=int, default=0)
+    ap.add_argument("--lr-mid-iters", type=int, default=0, help="Anytime 2-phase LR: fast-decay elbow iteration (e.g. 7000)")
     ap.add_argument("--lr-decay-iters", type=int, default=28000)
     ap.add_argument("--lr-boost-mult", type=float, default=1.0)
     ap.add_argument("--lr-boost-hold", type=int, default=0)
@@ -3406,6 +3621,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--actor-ema-tau", type=float, default=0.005)
     ap.add_argument("--ema-tau-start", type=float, default=0.08)
     ap.add_argument("--ema-ramp-steps", type=int, default=5500)
+    ap.add_argument("--ema-tau-mid", type=float, default=0.0, help="Anytime 2-phase EMA: mid tau reached at --ema-mid-steps (0=off/legacy)")
+    ap.add_argument("--ema-mid-steps", type=int, default=0, help="Anytime 2-phase EMA: Phase-1 elbow step")
+    ap.add_argument("--ema-end-steps", type=int, default=0, help="Anytime 2-phase EMA: Phase-2 end step reaching --actor-ema-tau")
 
     # Budget & Optional 2-Stage Physics
     ap.add_argument("--iters", type=int, default=100000)
@@ -3417,8 +3635,42 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Optional strict process-start-to-stop E2E wall-clock limit in minutes (0 = disabled)")
     ap.add_argument("--log-every", type=int, default=200)
     ap.add_argument("--ckpt-every", type=int, default=0)
+    ap.add_argument("--ckpt-iters", type=str, default="", help="Comma-separated iteration milestones to save ckpt_<iter>.pt")
     ap.add_argument("--ckpt-wall-mins", nargs="*", default=[])
+    ap.add_argument("--exam-start-iter", type=int, default=-1, help="Iteration-driven exam start (>=0 disables wall-s exam cadence)")
+    ap.add_argument("--exam-every-iters", type=int, default=0, help="Iteration-driven exam period in Stage 1")
+    ap.add_argument("--exam-every-iters-stage2", type=int, default=0, help="Iteration-driven exam period in Stage 2")
+
+    # Tier-1 Side-Branch Upgrades (all opt-in, default OFF for 0 regression on MimicDuo v2.0!)
+    ap.add_argument("--tier1-tables", type=str, default="", help="Path to Tier-1 #1 moments+postures CSR .pt table")
+    ap.add_argument("--tier1-moments-share", type=float, default=0.0, help="Tier-1 #1 early risky-moments reset share (e.g. 0.30)")
+    ap.add_argument("--tier1-moments-late-share", type=float, default=-1.0, help="Tier-1 #1 late risky-moments reset share (e.g. 0.20)")
+    ap.add_argument("--tier1-postures-share", type=float, default=0.0, help="Tier-1 #1 early rare-postures reset share (e.g. 0.15)")
+    ap.add_argument("--tier1-postures-late-share", type=float, default=-1.0, help="Tier-1 #1 late rare-postures reset share (e.g. 0.10)")
+    ap.add_argument("--tier1-after-hard", action="store_true", default=False, help="Tier-1 v2: sample frontier/review/reverse FIRST so static Tier-1 never crowds Stage-2 hard mining")
+    ap.add_argument("--tier1-stage2-scale", type=float, default=1.0, help="Tier-1 v2: Stage-2 multiplier on static Tier-1 shares (e.g. 0.0 or 0.15)")
+    ap.add_argument("--actor-pi-body", action="store_true", default=False, help="Tier-1 #2 deployable 224D local-pelvis 14-body FK features (decoder-only)")
+    ap.add_argument("--pi-body-no-norm", action="store_true", default=False, help="Tier-1 v2: keep 224D pi_body at fixed physical units (exempt from FastRunningNorm)")
+    ap.add_argument("--pi-skip", type=int, default=0, help="Tier-1 v2: direct leading goal-frame skip into decoder alongside z (e.g. 3)")
+    ap.add_argument("--pi-muon-in", action="store_true", default=False, help="Tier-1 #3 include actor input matrices in NorMuon")
+    ap.add_argument("--pi-white", type=float, default=0.0, help="Tier-1 #3 split-whitened NorMuon ridge (e.g. 0.2; 0=off)")
+    ap.add_argument("--pi-white-every", type=int, default=10, help="Tier-1 #3 whitening inverse refresh cadence (iters)")
+    ap.add_argument("--pi-white-in-only", action="store_true", default=False, help="Tier-1 v2: whiten only input projections (keep hidden trunk in fused sym NorMuon)")
+    ap.add_argument("--actor-wd", type=float, default=0.0, help="Tier-1 #3 actor decoupled weight decay (e.g. 0.002)")
+    ap.add_argument("--actor-wd-head", action=argparse.BooleanOptionalAction, default=True, help="Tier-1 v2: apply actor_wd to Adam policy head (use --no-actor-wd-head to exempt)")
+    ap.add_argument("--reset-push", type=float, default=0.0, help="Tier-1 #4 initial velocity perturbation probability (e.g. 0.15; S2R only)")
+    ap.add_argument("--reset-push-size", type=float, default=1.6, help="Tier-1 #4 velocity perturbation scale (XMimic v6 default 1.6)")
+    ap.add_argument("--reset-push-no-start", action="store_true", default=False, help="Tier-1 v2: never perturb frame-0 / at_start resets")
+    ap.add_argument("--reset-push-start-frac", type=float, default=0.0, help="Tier-1 v2: delay reset_push activation until budget progress >= frac")
+    ap.add_argument("--reset-push-start-iter", type=int, default=-1, help="Anytime Tier-1 v2: absolute iter to activate reset_push (decoupled from total iters)")
+    ap.add_argument("--reset-push-ramp-iters", type=int, default=0, help="Wave-3 soft reset_push ramp duration in iters after activation (0=instant legacy step)")
+    ap.add_argument("--reset-push-init-scale", type=float, default=0.25, help="Wave-3 initial reset_push amplitude scale when --reset-push-ramp-iters > 0")
+    ap.add_argument("--stage2-start-iter", type=int, default=-1, help="Anytime Tier-1 v2: absolute iter to enter Stage-2 curriculum (decoupled from total iters)")
+    ap.add_argument("--stage2-ramp-iters", type=int, default=-1, help="Anytime Tier-1 v2: absolute iter ramp length for Stage-2 curriculum")
+    ap.add_argument("--stage2-real-falls-thresh", type=int, default=-1, help="Anytime Tier-1 v2: online exam trigger (first exam with real_falls <= thresh triggers Stage-2 & fail barrier)")
+
     ap.add_argument("--stage2-wall-s", type=float, default=0.0)
+    ap.add_argument("--stage2-switch-iter", type=int, default=0, help="Iteration-driven Stage-2 physics/horizon switch (works with --max-wall-s 0)")
     ap.add_argument("--stage2-dt", type=float, default=0.005)
     ap.add_argument("--stage2-substeps", type=int, default=4)
     ap.add_argument("--stage2-max-iters", type=int, default=12)
@@ -3498,6 +3750,40 @@ def main(argv: list[str] | None = None) -> None:
         tags.append(f"exInc={args.exam_near_thresh}/r{args.exam_rot_period}")
     if tr.goal_offsets is not None:
         tags.append("go=" + ",".join(str(x) for x in tr.goal_offsets))
+    if tr.use_pi_body:
+        tags.append("piBody=224(noNorm)" if tr.pi_body_no_norm else "piBody=224")
+    if tr.pi_skip > 0:
+        tags.append(f"piSkip={tr.pi_skip}")
+    if tr.action_prior_rho != 0.0:
+        tags.append(f"priorRho={tr.action_prior_rho:g}")
+    if float(getattr(args, "pi_white", 0.0)) > 0.0:
+        tags.append(f"piW={args.pi_white:g}/{args.pi_white_every}" + ("(in)" if getattr(args, "pi_white_in_only", False) else ""))
+    if bool(getattr(args, "pi_muon_in", False)):
+        tags.append("muonIn=1")
+    if float(getattr(args, "actor_wd", 0.0)) > 0.0:
+        tags.append(f"aWD={args.actor_wd:g}" + ("(noHd)" if not getattr(args, "actor_wd_head", True) else ""))
+    if tr.reset_push > 0.0:
+        rp_tag = f"rPush={tr.reset_push:g}x{tr.reset_push_size:g}"
+        if tr.reset_push_no_start:
+            rp_tag += "(noS0)"
+        if tr.reset_push_start_frac > 0.0:
+            rp_tag += f"@{tr.reset_push_start_frac:g}"
+        if tr.reset_push_ramp_iters > 0:
+            rp_tag += f"(ramp{tr.reset_push_init_scale:g}->1/{tr.reset_push_ramp_iters})"
+        tags.append(rp_tag)
+    if tr.failure_curr is not None and tr.failure_curr.has_tier1:
+        tags.append(f"t1M={tr.failure_curr.tier1_moments_share_init:g}->{tr.failure_curr.tier1_moments_share_end:g}")
+        tags.append(f"t1P={tr.failure_curr.tier1_postures_share_init:g}->{tr.failure_curr.tier1_postures_share_end:g}")
+        if tr.failure_curr.tier1_after_hard:
+            tags.append(f"t1AfterH(s2x{tr.failure_curr.tier1_stage2_scale:g})")
+    if tr.failure_curr is not None and tr.failure_curr.real_fall_fallback_top_k != 64:
+        tags.append(f"rfFb={tr.failure_curr.real_fall_fallback_top_k}")
+    if float(getattr(args, "lr_actor_mid", 0.0)) > 0.0 and int(getattr(args, "lr_mid_iters", 0)) > 0:
+        tags.append(f"lr2P={args.lr_actor:g}->{args.lr_actor_mid:g}@{args.lr_mid_iters}->{args.lr_actor_end:g}")
+    if float(getattr(args, "ema_tau_mid", 0.0)) > 0.0 and int(getattr(args, "ema_mid_steps", 0)) > 0:
+        tags.append(f"ema2P={args.ema_tau_start:g}->{args.ema_tau_mid:g}@{args.ema_mid_steps}->{args.actor_ema_tau:g}@{args.ema_end_steps}")
+    if int(getattr(args, "stage2_start_iter", -1)) >= 0 or int(getattr(args, "stage2_real_falls_thresh", -1)) >= 0:
+        tags.append(f"anyS2=it{args.stage2_start_iter}/rf<={args.stage2_real_falls_thresh}/r{args.stage2_ramp_iters}")
     tag_str = (" " + " ".join(tags)) if tags else ""
 
     print(
@@ -3510,7 +3796,16 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     log_f = (out_dir / "log.jsonl").open("a", buffering=1)
-    max_wall_lim = float(args.max_wall_mins) * 60.0 if args.max_wall_mins is not None else args.max_wall_s
+    max_wall_lim = (
+        float(args.max_wall_mins) * 60.0
+        if args.max_wall_mins is not None
+        else (float(args.max_wall_s) if (args.max_wall_s is not None and float(args.max_wall_s) > 0.0) else None)
+    )
+    ckpt_iter_set = set(_parse_int_tuple(getattr(args, "ckpt_iters", "")))
+    use_iter_exam = (int(getattr(args, "exam_start_iter", -1)) >= 0) or (int(getattr(args, "exam_every_iters", 0)) > 0)
+    last_exam_iter: int | None = None
+    pi_white_on = float(getattr(args, "pi_white", 0.0)) > 0.0
+    pi_white_every = max(int(getattr(args, "pi_white_every", 10)), 1)
     ckpt_sched: list[tuple[float, str]] = [
         (m * 60.0, _fmt_wall_tag(m * 60.0, is_mins=True)) for m in _parse_float_list(args.ckpt_wall_mins)
     ]
@@ -3519,6 +3814,8 @@ def main(argv: list[str] | None = None) -> None:
     stage2_switched = False
     ema_stream_activated = False
     actor_fail_activated = False
+    reset_push_activated = not (tr.reset_push > 0.0 and (tr.reset_push_start_iter > 0 or tr.reset_push_start_frac > 0.0))
+    reset_push_act_iter: int | None = 1 if reset_push_activated else None
     last_exam_wall_s: float | None = None
     exam_round = 0
     train_wall_s = 0.0
@@ -3577,10 +3874,50 @@ def main(argv: list[str] | None = None) -> None:
                     flush=True,
                 )
 
+        if tr.reset_push > 0.0 and (not reset_push_activated):
+            est_wall = train_wall_s + (time.perf_counter() - last_t)
+            rp_trigger = (
+                (tr.reset_push_start_iter > 0 and it >= tr.reset_push_start_iter)
+                or (tr.reset_push_start_iter <= 0 and _budget_progress(it, est_wall) >= float(tr.reset_push_start_frac))
+            )
+            if rp_trigger:
+                reset_push_activated = True
+                reset_push_act_iter = it
+                rp_s = tr.update_reset_push_scale(it, reset_push_act_iter)
+                rp_ramp_info = (
+                    f" (soft ramp {rp_s:g}->1.0 over {tr.reset_push_ramp_iters} iters)"
+                    if tr.reset_push_ramp_iters > 0
+                    else ""
+                )
+                print(
+                    f"[MimicDuo] Activated Tier-1 reset_push={tr.reset_push:g}x{tr.reset_push_size:g} "
+                    f"@ it={it} wall={est_wall:.1f}s{rp_ramp_info}",
+                    flush=True,
+                )
+
         tr.step_iter(it)
         final_it = it
 
-        if (it % 10 != 0) and (it != 1) and (it != args.iters):
+        if pi_white_on and (it <= 20 or (it % pi_white_every == 0)):
+            tr.fast_actor.refresh_whitening(it, horizon=tr.h)
+
+        hit_ck_iter = it in ckpt_iter_set
+        hit_s2_iter = (not stage2_switched) and (int(args.stage2_switch_iter) > 0) and (it >= int(args.stage2_switch_iter))
+        iter_exam_due = False
+        if use_iter_exam and int(args.exam_every_iters) > 0:
+            ex_s0 = max(int(args.exam_start_iter), 1)
+            in_s2_now = bool(tr.failure_curr.in_stage2) if tr.failure_curr is not None else (it / max(args.iters, 1) >= float(args.stage2_start_frac))
+            cur_ex_it = (
+                int(args.exam_every_iters_stage2)
+                if (in_s2_now and int(args.exam_every_iters_stage2) > 0)
+                else int(args.exam_every_iters)
+            )
+            iter_exam_due = (
+                (last_exam_iter is None and it >= ex_s0)
+                or (last_exam_iter is not None and it >= (last_exam_iter + cur_ex_it))
+            )
+
+        if (it % 10 != 0) and (it != 1) and (it != args.iters) and (not hit_ck_iter) and (not iter_exam_due) and (not hit_s2_iter):
             continue
         torch.cuda.synchronize()
         now = time.perf_counter()
@@ -3590,28 +3927,41 @@ def main(argv: list[str] | None = None) -> None:
         last_t = now
         last_it = it
 
+        if tr.reset_push > 0.0 and reset_push_activated and tr.reset_push_ramp_iters > 0 and reset_push_act_iter is not None:
+            if it <= reset_push_act_iter + tr.reset_push_ramp_iters + 10:
+                tr.update_reset_push_scale(it, reset_push_act_iter)
+
         if tr.failure_curr is not None:
             tr.failure_curr.update_schedule(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
             tr.failure_curr.refresh_caches(it)
         if tr.oracle_mgr is not None:
             tr.oracle_mgr.update_schedule(
                 wall_s=train_wall_s,
+                current_iter=it,
+                total_iters=args.iters,
                 stage2_start_frac=float(args.stage2_start_frac),
+                stage2_start_iter=(tr.failure_curr.stage2_start_iter if tr.failure_curr is not None else int(getattr(args, "stage2_start_iter", -1))),
+                stage2_ramp_iters=(tr.failure_curr.stage2_ramp_iters if tr.failure_curr is not None else int(getattr(args, "stage2_ramp_iters", -1))),
                 total_wall_s=tr.total_wall_s,
             )
 
         # Periodic G1CUDA Full-129k Incremental Exam (honestly counted inside train_wall_s)
-        cur_exam_every_s = (
-            tr.failure_curr.current_exam_every_s(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
-            if tr.failure_curr is not None
-            else float(args.exam_every_s)
-        )
-        exam_due = (
-            (last_exam_wall_s is None and train_wall_s >= float(args.exam_start_s))
-            or (last_exam_wall_s is not None and train_wall_s >= (last_exam_wall_s + cur_exam_every_s))
-        )
+        if use_iter_exam:
+            exam_enabled = int(args.exam_every_iters) > 0
+            exam_due = iter_exam_due and (it < args.iters)
+        else:
+            exam_enabled = float(args.exam_every_s) > 0.0
+            cur_exam_every_s = (
+                tr.failure_curr.current_exam_every_s(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
+                if tr.failure_curr is not None
+                else float(args.exam_every_s)
+            )
+            exam_due = (
+                (last_exam_wall_s is None and train_wall_s >= float(args.exam_start_s))
+                or (last_exam_wall_s is not None and train_wall_s >= (last_exam_wall_s + cur_exam_every_s))
+            )
         if (
-            float(args.exam_every_s) > 0.0
+            exam_enabled
             and tr.exam_runner is not None
             and (tr.failure_curr is not None or tr.oracle_mgr is not None)
             and exam_due
@@ -3638,6 +3988,28 @@ def main(argv: list[str] | None = None) -> None:
                 else None
             )
             if tr.failure_curr is not None:
+                s2_rf_thr = int(getattr(args, "stage2_real_falls_thresh", -1))
+                if (
+                    s2_rf_thr >= 0
+                    and ex_st is not None
+                    and (not tr.failure_curr.in_stage2)
+                    and int(ex_st.get("n_real_falls", 999999)) <= s2_rf_thr
+                ):
+                    if tr.failure_curr.trigger_stage2_now(it):
+                        tr.failure_curr.update_schedule(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
+                        print(
+                            f"[MimicDuo-Anytime] Online Stage-2 triggered @ it={it} wall={train_wall_s:.1f}s "
+                            f"(real_falls={ex_st['n_real_falls']} <= {s2_rf_thr}, ramp={tr.failure_curr.stage2_ramp_iters})",
+                            flush=True,
+                        )
+                        if tr.actor_fail_penalty > 0.0 and (not actor_fail_activated):
+                            tr._actor_fail_P_t.fill_(float(tr.actor_fail_penalty))
+                            actor_fail_activated = True
+                            print(
+                                f"[MimicDuo-Anytime] Co-activated Actor-Only Fail Barrier P={tr.actor_fail_penalty:g} "
+                                f"@ it={it} wall={train_wall_s:.1f}s",
+                                flush=True,
+                            )
                 tr.failure_curr.refresh_caches(it)
             if tr.ema_stream is not None and float(args.ema_stream_priority_mix) > 0.0:
                 tr.ema_stream.set_clip_priority(ex["clip_risk"], float(args.ema_stream_priority_mix))
@@ -3645,6 +4017,7 @@ def main(argv: list[str] | None = None) -> None:
             train_wall_s += now_ex - last_t
             last_t = now_ex
             last_exam_wall_s = train_wall_s
+            last_exam_iter = it
             ex_msg = (
                 f"[G1CUDA-EXAM #{exam_round:2d} @ wall={train_wall_s:6.1f}s ({ex['exam_s']:.1f}s)]"
                 f" swept={ex['n_swept_clips']}/{tr.task.n_clips}"
@@ -3660,13 +4033,16 @@ def main(argv: list[str] | None = None) -> None:
                 ex_msg += f" oracle_push=+{ex.get('oracle_hard_pushed', 0)}H/+{ex.get('oracle_carry_pushed', 0)}C"
             print(ex_msg, flush=True)
 
-        if (not stage2_switched) and float(args.stage2_wall_s) > 0.0 and train_wall_s >= float(args.stage2_wall_s):
+        if (not stage2_switched) and (
+            (float(args.stage2_wall_s) > 0.0 and train_wall_s >= float(args.stage2_wall_s))
+            or (int(args.stage2_switch_iter) > 0 and it >= int(args.stage2_switch_iter))
+        ):
             stage2_switched = True
             recap_s = tr.switch_stage2_physics(
                 args.stage2_dt, args.stage2_substeps, args.stage2_max_iters, new_horizon=int(args.stage2_horizon)
             )
             print(
-                f"[MimicDuo] Stage-2 physics switch @ wall={train_wall_s:.1f}s "
+                f"[MimicDuo] Stage-2 physics switch @ it={it} wall={train_wall_s:.1f}s "
                 f"-> dt={args.stage2_dt}x{args.stage2_substeps}(it{args.stage2_max_iters}) H={tr.h} (recap={recap_s:.2f}s)",
                 flush=True,
             )
@@ -3674,7 +4050,7 @@ def main(argv: list[str] | None = None) -> None:
 
         hit_ck_wall = (next_ck_idx < len(ckpt_sched)) and (train_wall_s >= ckpt_sched[next_ck_idx][0])
         hit_max = (max_wall_lim is not None) and (train_wall_s >= float(max_wall_lim))
-        do_log = hit_ck_wall or hit_max or (it % args.log_every == 0) or (it == 1) or (it == args.iters)
+        do_log = hit_ck_wall or hit_ck_iter or hit_max or (it % args.log_every == 0) or (it == 1) or (it == args.iters)
 
         if do_log:
             m = tr.read_metrics()
@@ -3700,6 +4076,24 @@ def main(argv: list[str] | None = None) -> None:
                 f"pv={rec['phys_valid_frac']:.2f} sc={rec['sc_cost']:.3f} vram={peak_vram_gb:.2f}GB",
                 flush=True,
             )
+
+        if hit_ck_iter:
+            ck_p, ck_done_ep = tr.save_checkpoint(
+                out_dir / "ckpt" / f"ckpt_{it:06d}.pt",
+                it_num=it, train_wall_s=train_wall_s, compile_s=cap_s, compact=True,
+                process_start_epoch=process_start_epoch,
+            )
+            e2e_ck_s = ck_done_ep - process_start_epoch
+            _log_wc_event(
+                "checkpoint_saved", epoch_s=ck_done_ep, ckpt=ck_p.name,
+                iter=int(it), pure_train_s=round(train_wall_s, 3),
+                process_to_ckpt_s=round(e2e_ck_s, 3),
+            )
+            print(
+                f"[MimicDuo] saved iter ckpt {ck_p.name} @ it={it} wall={train_wall_s:.1f}s e2e={e2e_ck_s:.1f}s",
+                flush=True,
+            )
+            last_t = time.perf_counter()
 
         if hit_ck_wall:
             while next_ck_idx < len(ckpt_sched) and train_wall_s >= ckpt_sched[next_ck_idx][0]:

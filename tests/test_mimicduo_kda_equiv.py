@@ -37,6 +37,17 @@ except ImportError:  # Allow standalone python execution on hosts without pytest
 import torch
 import torch.nn.functional as F
 
+if pytest is not None:
+    @pytest.fixture(autouse=True)
+    def _restore_tf32_flags():
+        prev_mm = torch.backends.cuda.matmul.allow_tf32
+        prev_cudnn = torch.backends.cudnn.allow_tf32
+        try:
+            yield
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = prev_mm
+            torch.backends.cudnn.allow_tf32 = prev_cudnn
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -480,7 +491,8 @@ def test_normuon_optimizer_parity() -> None:
     # Check every NorMuon matrix group against independent pure-PyTorch reference
     mom = pack.muon_momentum
     lr = 5e-4
-    for (m_dim, n_dim), idx_list in pack._muon_groups:
+    for key, idx_list in pack._muon_groups:
+        m_dim, n_dim = key[0], key[1]
         ratio = 0.2 * math.sqrt(float(max(m_dim, n_dim))) * pack.muon_lr_mult
         for idx_p in idx_list:
             s, e, shp = pack.offsets[idx_p]

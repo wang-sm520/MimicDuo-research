@@ -38,6 +38,7 @@ from g1cuda.task_ops import (
 from gsac.bones_curriculum import KD_OVER_KP_G1
 from gsac.fast_kernels import unit_ln_fwd, unit_rms_fwd
 from gsac.fast_nets import _goal_tanh_fwd_kernel, _policy_head_fwd_kernel
+from gsac.pi_body import PI_BODY_DIM, launch_pi_body_fwd
 from gsac.startup_align import hybrid_policy_head_fwd
 
 __all__ = ["RealPhysicsEMAStream"]
@@ -200,8 +201,8 @@ def _stream_post_step_mux_kernel(
             else:
                 tl.store(AOBS_ptr + aobs_base + h_off + o16, anc_v, mask=ma)
 
-        # Write goal feature slice
-        g_base = aobs_base + h_off + ANC_DIM
+        # Write goal feature slice (always trailing GOAL_DIM so optional pi_body sits cleanly before goal)
+        g_base = aobs_base + (AOBS_DIM - GOAL_DIM)
         for off in tl.static_range(0, GOAL_DIM, BLOCK_G):
             idx = off + tl.arange(0, BLOCK_G)
             mg = idx < GOAL_DIM
@@ -460,9 +461,13 @@ class RealPhysicsEMAStream:
         )
         self.hist_frame_dim = (BM_PROPRIO_DIM + 6) if self.obs_ori_hist else BM_PROPRIO_DIM
         self.anc_a_dim = (0 if self.obs_ori_hist else 6) if self.deployable else (BM_ANCHOR_DIM + BM_ROOT_ERR_DIM)
+        self.use_pi_body = bool(getattr(task, "use_pi_body", False))
+        self.pi_body_dim = PI_BODY_DIM if self.use_pi_body else 0
+        self.prop_off = (self.obs_hist_len - 1) * self.hist_frame_dim
+        self.pi_off = self.obs_hist_len * self.hist_frame_dim + self.anc_a_dim
         self.goal_frame_dim = 73 if self.goal_rel_pos_full6d else 68
         self.goal_dim = self.goal_steps * self.goal_frame_dim
-        self.aobs_dim = int(self.obs_hist_len * self.hist_frame_dim + self.anc_a_dim + self.goal_dim)
+        self.aobs_dim = int(self.obs_hist_len * self.hist_frame_dim + self.anc_a_dim + self.pi_body_dim + self.goal_dim)
         if hasattr(task, "actor_obs_dim") and int(task.actor_obs_dim) != self.aobs_dim:
             raise ValueError(
                 f"Stream aobs_dim={self.aobs_dim} != task.actor_obs_dim={int(task.actor_obs_dim)}"
@@ -495,7 +500,8 @@ class RealPhysicsEMAStream:
         if self._engine_supports_anchor_pelvis:
             self._sim_kw["anchor_pelvis"] = self.anchor_pelvis
         self.sim = G1TaskEngine(self.width, **self._sim_kw)
-        self.sim.warmup()
+        with torch.enable_grad():
+            self.sim.warmup()
 
         self.alpha = self.sim.action_scale.to(dev).float()
         self.q0 = self.sim.q0.to(dev).float()
@@ -689,7 +695,8 @@ class RealPhysicsEMAStream:
         self._sim_kw["substeps"] = self.substeps
         self._sim_kw["max_iterations"] = self.max_iters
         self.sim = G1TaskEngine(self.width, **self._sim_kw)
-        self.sim.warmup()
+        with torch.enable_grad():
+            self.sim.warmup()
         self._step_graph_plain = None
         self._step_graph_refresh = None
         self._step_graph_key = None
@@ -851,7 +858,20 @@ class RealPhysicsEMAStream:
             if self._need_pelvis_ori_fallback:
                 out_aobs[:, h_off + 3 : h_off + 9].copy_(ori6)
             out_aobs[:, h_off + BM_ANCHOR_DIM : h_off + self.anc_a_dim].copy_(self._rst_rerr)
-        out_aobs[:, h_off + self.anc_a_dim :].copy_(self._rst_goal)
+        out_aobs[:, self.aobs_dim - self.goal_dim :].copy_(self._rst_goal)
+        if self.use_pi_body:
+            launch_pi_body_fwd(
+                self.sim,
+                out_aobs,
+                out_frame,
+                self.ref_last_i32,
+                prop_off=self.prop_off,
+                pi_off=self.pi_off,
+                bones_ref=self.bones_lib.ref if (self.is_bones and self.bones_lib is not None) else None,
+                bones_is_fp16=bool(self.bones_lib.is_fp16) if (self.is_bones and self.bones_lib is not None) else True,
+                ref_qpos_xyzw=None if (self.is_bones and self.bones_lib is not None) else self.task.ref_qpos_xyzw,
+                ref_qvel=None if (self.is_bones and self.bones_lib is not None) else self.task.ref_qvel,
+            )
 
     @torch.no_grad()
     def _sample_clip_ids(self, n: int) -> torch.Tensor:
@@ -1349,6 +1369,19 @@ class RealPhysicsEMAStream:
             BLOCK_G=128,
             num_warps=4,
         )
+        if self.use_pi_body:
+            launch_pi_body_fwd(
+                self.sim,
+                self.aobs,
+                self.frame,
+                self.ref_last_i32,
+                prop_off=self.prop_off,
+                pi_off=self.pi_off,
+                bones_ref=self.bones_lib.ref if (self.is_bones and self.bones_lib is not None) else None,
+                bones_is_fp16=bool(self.bones_lib.is_fp16) if (self.is_bones and self.bones_lib is not None) else True,
+                ref_qpos_xyzw=None if (self.is_bones and self.bones_lib is not None) else self.task.ref_qpos_xyzw,
+                ref_qvel=None if (self.is_bones and self.bones_lib is not None) else self.task.ref_qvel,
+            )
         self.total_steps += 1
 
     @torch.no_grad()

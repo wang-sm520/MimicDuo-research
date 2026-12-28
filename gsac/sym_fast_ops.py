@@ -1044,6 +1044,246 @@ def fused_post_rms_scalar_head_sym_bwd(
     )
 
 
+# --- KDA v3: Exact Sym-Hadamard Categorical (HL-Gauss / C51) Even-Head Kernels ---
+
+
+@triton.jit
+def _pack_sym_weight_even_half_kernel(
+    W_ptr,       # [E, K, 2M] FP32 (even-symmetric: W[:,:,:M] == W[:,:,M:])
+    WH_ptr,      # [E, K, M] BF16 out (= sqrt(2) * W[:,:,:M])
+    M,
+    BLOCK_M: tl.constexpr,
+):
+    ek = tl.program_id(0)
+    offs = tl.arange(0, BLOCK_M)
+    mask = offs < M
+    w = tl.load(W_ptr + ek * (2 * M) + offs, mask=mask, other=0.0).to(tl.float32)
+    tl.store(WH_ptr + ek * M + offs, (w * _SQRT2).to(tl.bfloat16), mask=mask)
+
+
+@triton.jit
+def _add_sym_dw_even_half_kernel(
+    DWH_ptr,     # [E, K, M] BF16 in (= dlogits^T @ h_post_p)
+    G32_ptr,     # [E, K, 2M] FP32 in/out (+= (1/sqrt(2)) * dwh on both :M and M:)
+    M,
+    BLOCK_M: tl.constexpr,
+):
+    ek = tl.program_id(0)
+    offs = tl.arange(0, BLOCK_M)
+    mask = offs < M
+    d = tl.load(DWH_ptr + ek * M + offs, mask=mask, other=0.0).to(tl.float32) * _INV_SQRT2
+    base = ek * (2 * M) + offs
+    tl.store(G32_ptr + base, tl.load(G32_ptr + base, mask=mask, other=0.0) + d, mask=mask)
+    tl.store(G32_ptr + base + M, tl.load(G32_ptr + base + M, mask=mask, other=0.0) + d, mask=mask)
+
+
+def pack_sym_weight_even_half(w: torch.Tensor, wh_out: torch.Tensor) -> None:
+    e_num, k_bins, two_m = w.shape
+    m = two_m // 2
+    bm = _next_pow2(m)
+    _pack_sym_weight_even_half_kernel[(e_num * k_bins,)](
+        w, wh_out, m, BLOCK_M=bm, num_warps=_warps_sym(bm),
+    )
+
+
+def add_sym_dw_even_half(dw_half: torch.Tensor, g32_out: torch.Tensor) -> None:
+    e_num, k_bins, m = dw_half.shape
+    bm = _next_pow2(m)
+    _add_sym_dw_even_half_kernel[(e_num * k_bins,)](
+        dw_half, g32_out, m, BLOCK_M=bm, num_warps=_warps_sym(bm),
+    )
+
+
+@triton.jit
+def _fused_post_rms_sym_even_fwd_kernel(
+    HPM_ptr,     # [E, 2, B, M] BF16
+    PW_ptr,      # [E, 2M] FP32 (even-symmetric: PW[e,:M] == PW[e,M:])
+    HP_OUT_ptr,  # [E, B, M] BF16 out (= rrms * pw * hp)
+    RRMS_ptr,    # [E, B] FP32 out (when SAVE_RRMS)
+    B_rows,
+    M,
+    eps,
+    SAVE_RRMS: tl.constexpr,
+    TILE_R: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+):
+    """Fused Post-RMSNorm directly in Hadamard [E, 2, B, M] -> even-subspace h_post_p [E, B, M] BF16."""
+    pid_r = tl.program_id(0)
+    e = tl.program_id(1)
+    offs_r = pid_r * TILE_R + tl.arange(0, TILE_R)
+    offs_m = tl.arange(0, BLOCK_M)
+    mask_r = offs_r < B_rows
+    mask_m = offs_m < M
+    mask = mask_r[:, None] & mask_m[None, :]
+
+    pw = tl.load(PW_ptr + e * (2 * M) + offs_m, mask=mask_m, other=0.0).to(tl.float32)
+    p_ebase = (e * 2) * B_rows
+    m_ebase = (e * 2 + 1) * B_rows
+    hp = tl.load(HPM_ptr + (p_ebase + offs_r)[:, None] * M + offs_m[None, :], mask=mask, other=0.0).to(tl.float32)
+    hm = tl.load(HPM_ptr + (m_ebase + offs_r)[:, None] * M + offs_m[None, :], mask=mask, other=0.0).to(tl.float32)
+
+    sq = tl.sum(hp * hp, axis=1) + tl.sum(hm * hm, axis=1)
+    rrms = tl.rsqrt(sq * (0.5 / M) + eps)
+    y = hp * (rrms[:, None] * pw[None, :])
+    ebase = e * B_rows
+    tl.store(HP_OUT_ptr + (ebase + offs_r)[:, None] * M + offs_m[None, :], y.to(tl.bfloat16), mask=mask)
+    if SAVE_RRMS:
+        tl.store(RRMS_ptr + ebase + offs_r, rrms, mask=mask_r)
+
+
+def fused_post_rms_sym_even_fwd(
+    h_pm: torch.Tensor,
+    post_w: torch.Tensor,
+    h_post_p_out: torch.Tensor,
+    *,
+    rrms_out: torch.Tensor | None = None,
+    eps: float = 1e-6,
+) -> None:
+    e_num, _, b_rows, m = h_pm.shape
+    bm = _next_pow2(m)
+    tile_r = 8 if m <= 256 else 4
+    save_rrms = rrms_out is not None
+    _fused_post_rms_sym_even_fwd_kernel[(triton.cdiv(b_rows, tile_r), e_num)](
+        h_pm, post_w, h_post_p_out,
+        rrms_out if rrms_out is not None else h_post_p_out,
+        b_rows, m, float(eps),
+        SAVE_RRMS=save_rrms,
+        TILE_R=tile_r,
+        BLOCK_M=bm,
+        num_warps=_warps_sym(bm),
+    )
+
+
+@triton.jit
+def _fused_post_rms_sym_even_bwd_kernel(
+    GHP_ptr,     # [E, B, M] BF16 (cotangent w.r.t. h_post_p = dlogits @ W_half)
+    HPM_ptr,     # [E, 2, B, M] BF16
+    PW_ptr,      # [E, 2M] FP32
+    RRMS_ptr,    # [E, B] FP32
+    GHPM_ptr,    # [E, 2, B, M] BF16 out (cotangent w.r.t. HPM!)
+    DPW_ptr,     # [E, 2M] FP32 atomic out (when DO_DW)
+    B_rows,
+    M,
+    DO_DW: tl.constexpr,
+    GRID_PER_E: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+):
+    """Persistent 1-row-per-iter Post-RMSNorm backward from even-subspace cotangent gh_post_p -> gh_pm."""
+    pid = tl.program_id(0)
+    e = pid // GRID_PER_E
+    local_pid = pid - e * GRID_PER_E
+
+    offs = tl.arange(0, BLOCK_M)
+    mask = offs < M
+    w_off = e * (2 * M) + offs
+    pw = tl.load(PW_ptr + w_off, mask=mask, other=0.0).to(tl.float32)
+
+    if DO_DW:
+        dpw_acc = tl.zeros((BLOCK_M,), dtype=tl.float32)
+
+    p_ebase = (e * 2) * B_rows * M
+    m_ebase = (e * 2 + 1) * B_rows * M
+    ebase = e * B_rows
+    g_ebase = e * B_rows * M
+    inv_d = 0.5 / M
+
+    r = local_pid
+    while r < B_rows:
+        rrms = tl.load(RRMS_ptr + ebase + r)
+        row_off = r * M + offs
+        gh_p_in = tl.load(GHP_ptr + g_ebase + row_off, mask=mask, other=0.0).to(tl.float32)
+        hp = tl.load(HPM_ptr + p_ebase + row_off, mask=mask, other=0.0).to(tl.float32)
+        hm = tl.load(HPM_ptr + m_ebase + row_off, mask=mask, other=0.0).to(tl.float32)
+
+        xhp = tl.where(mask, hp * rrms, 0.0)
+        xhm = tl.where(mask, hm * rrms, 0.0)
+        if DO_DW:
+            dpw_acc += (0.5 * gh_p_in) * xhp
+
+        gxhp = tl.where(mask, gh_p_in * pw, 0.0)
+        c2 = tl.sum(gxhp * xhp, axis=0) * inv_d
+        ghp = rrms * (gxhp - xhp * c2)
+        ghm = rrms * (-xhm * c2)
+        tl.store(GHPM_ptr + p_ebase + row_off, ghp.to(tl.bfloat16), mask=mask)
+        tl.store(GHPM_ptr + m_ebase + row_off, ghm.to(tl.bfloat16), mask=mask)
+        r += GRID_PER_E
+
+    if DO_DW:
+        tl.atomic_add(DPW_ptr + w_off, dpw_acc, mask=mask)
+        tl.atomic_add(DPW_ptr + w_off + M, dpw_acc, mask=mask)
+
+
+def fused_post_rms_sym_even_bwd(
+    gh_post_p: torch.Tensor,
+    h_pm: torch.Tensor,
+    post_w: torch.Tensor,
+    rrms: torch.Tensor,
+    gh_pm_out: torch.Tensor,
+    dpw_out: torch.Tensor | None,
+) -> None:
+    e_num, _, b_rows, m = h_pm.shape
+    bm = _next_pow2(m)
+    sm_c = _get_sm_count(h_pm.device)
+    g_per_e = min(b_rows, max(1, (2 * sm_c) // e_num))
+    do_dw = dpw_out is not None
+    _fused_post_rms_sym_even_bwd_kernel[(e_num * g_per_e,)](
+        gh_post_p, h_pm, post_w, rrms, gh_pm_out,
+        dpw_out if do_dw else post_w,
+        b_rows, m,
+        DO_DW=do_dw,
+        GRID_PER_E=g_per_e,
+        BLOCK_M=bm,
+        num_warps=_warps_sym(bm),
+    )
+
+
+@triton.jit
+def _fused_logits_bias_to_val_kernel(
+    LOGITS_ptr,  # [E, B, K] BF16 (pre-bias logits from bmm)
+    BIAS_ptr,    # [E, K] FP32
+    SUPP_ptr,    # [K] FP32
+    V_OUT_ptr,   # [E, B] FP32 out
+    B_rows,
+    K: tl.constexpr,
+    TILE_R: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    """Single-launch bias + softmax + E[support] directly from BF16 logits (zero FP32 prob HBM traffic!)."""
+    pid_r = tl.program_id(0)
+    e = tl.program_id(1)
+    offs_r = pid_r * TILE_R + tl.arange(0, TILE_R)
+    offs_k = tl.arange(0, BLOCK_K)
+    mask_r = offs_r < B_rows
+    mask_k = offs_k < K
+    mask = mask_r[:, None] & mask_k[None, :]
+
+    bias = tl.load(BIAS_ptr + e * K + offs_k, mask=mask_k, other=0.0).to(tl.float32)
+    supp = tl.load(SUPP_ptr + offs_k, mask=mask_k, other=0.0).to(tl.float32)
+    ebase = e * B_rows
+    z = tl.load(LOGITS_ptr + (ebase + offs_r)[:, None] * K + offs_k[None, :], mask=mask, other=-1e9).to(tl.float32)
+    z = tl.where(mask, z + bias[None, :], -1e9)
+    zm = tl.max(z, axis=1)
+    ez = tl.where(mask, tl.exp(z - zm[:, None]), 0.0)
+    v = tl.sum(ez * supp[None, :], axis=1) / tl.sum(ez, axis=1)
+    tl.store(V_OUT_ptr + ebase + offs_r, v, mask=mask_r)
+
+
+def fused_logits_bias_to_val(
+    logits_nobias: torch.Tensor,
+    bias: torch.Tensor,
+    support: torch.Tensor,
+    v_out: torch.Tensor,
+) -> None:
+    e_num, b_rows, k_bins = logits_nobias.shape
+    bk = max(32, int(triton.next_power_of_2(k_bins)))
+    tile_r = 8 if bk <= 64 else 4
+    _fused_logits_bias_to_val_kernel[(triton.cdiv(b_rows, tile_r), e_num)](
+        logits_nobias, bias, support, v_out,
+        b_rows, K=k_bins, TILE_R=tile_r, BLOCK_K=bk,
+        num_warps=4,
+    )
+
+
 # ============================================================================
 # 4. General Involution Input Norm Fwd & Bwd (Critic cobs + Actor Goal & Emb)
 # ============================================================================
@@ -1337,13 +1577,14 @@ def _fused_obs_norm_split_ge_rms_sym_fwd_kernel(
     GE_W_ptr,         # [GOAL_DIM]
     PA_ptr, PB_ptr, XCA_ptr, XCB_ptr,  # [Dp]
     MA_ptr, MB_ptr, MCA_ptr, MCB_ptr,  # [Dm]
-    X_IN_ptr,         # [B, TRUNK_IN_DIM] BF16 (writes [:, :PROP_DIM])
+    X_IN_ptr,         # [B, TRUNK_IN_DIM] BF16 (writes [:, :DIRECT_DIM])
     G_X_IN_ptr,       # [B, GOAL_DIM] BF16
     G_IN_P_ptr,       # [B, Dp_pad] BF16
     G_IN_M_ptr,       # [B, Dm_pad] BF16
     G_IN_R_ptr,       # [B] FP32
     IN_DIM: tl.constexpr,
     PROP_DIM: tl.constexpr,
+    DIRECT_DIM: tl.constexpr,
     GOAL_DIM: tl.constexpr,
     TRUNK_IN_DIM: tl.constexpr,
     Dp: tl.constexpr,
@@ -1358,13 +1599,13 @@ def _fused_obs_norm_split_ge_rms_sym_fwd_kernel(
     BLOCK_GP: tl.constexpr,
     BLOCK_GM: tl.constexpr,
 ):
-    """Fuses Actor obs_norm + proprio store + Goal input RMSNorm + Goal SymEigenBasis split in 1 launch!"""
+    """Fuses Actor obs_norm + direct(proprio+pi_skip) store + Goal input RMSNorm + Goal SymEigenBasis split in 1 launch!"""
     row = tl.program_id(0)
     in_base = row * IN_DIM
 
-    # 1. Proprio slice -> X_IN[:, :PROP_DIM]
+    # 1. Direct slice (proprio + optional pi_skip goal frames) -> X_IN[:, :DIRECT_DIM]
     offs_p = tl.arange(0, BLOCK_P)
-    mp = offs_p < PROP_DIM
+    mp = offs_p < DIRECT_DIM
     xp = tl.load(OBS_ptr + in_base + offs_p, mask=mp, other=0.0).to(tl.float32)
     if HAS_OBS_NORM:
         xp = tl.minimum(tl.maximum((xp - tl.load(OBS_MEAN_ptr + offs_p, mask=mp, other=0.0)) * tl.load(OBS_ISTD_ptr + offs_p, mask=mp, other=1.0), -obs_clip), obs_clip)
@@ -1427,11 +1668,13 @@ def fused_obs_norm_split_ge_rms_sym_fwd(
     prop_dim: int,
     goal_dim: int,
     trunk_in_dim: int,
+    direct_dim: int | None = None,
     rms_eps: float = 1e-6,
 ) -> None:
     b = int(obs.shape[0])
     in_dim = int(obs.shape[1])
-    bp = _next_pow2(prop_dim)
+    ddim = int(prop_dim if direct_dim is None else direct_dim)
+    bp = _next_pow2(ddim)
     bg = _next_pow2(goal_dim)
     bgp = _next_pow2(goal_basis.d_plus_pad)
     bgm = _next_pow2(goal_basis.d_minus_pad)
@@ -1444,7 +1687,7 @@ def fused_obs_norm_split_ge_rms_sym_fwd(
         goal_basis.plus_a, goal_basis.plus_b, goal_basis.x_plus_ca, goal_basis.x_plus_cb,
         goal_basis.minus_a, goal_basis.minus_b, goal_basis.x_minus_ca, goal_basis.x_minus_cb,
         x_in_out, g_x_in_out, g_in_p_out, g_in_m_out, g_in_r_out,
-        IN_DIM=in_dim, PROP_DIM=prop_dim, GOAL_DIM=goal_dim, TRUNK_IN_DIM=trunk_in_dim,
+        IN_DIM=in_dim, PROP_DIM=prop_dim, DIRECT_DIM=ddim, GOAL_DIM=goal_dim, TRUNK_IN_DIM=trunk_in_dim,
         Dp=goal_basis.d_plus, Dm=goal_basis.d_minus,
         Dp_pad=goal_basis.d_plus_pad, Dm_pad=goal_basis.d_minus_pad,
         obs_clip=obs_norm.clip if has_on else 10.0,
@@ -1598,6 +1841,7 @@ def _actor_emb_rms_bwd_sym_hoist_kernel(
     B_rows,
     D: tl.constexpr,
     PROP_DIM: tl.constexpr,
+    DIRECT_DIM: tl.constexpr,
     Z_DIM: tl.constexpr,
     Dp_pad: tl.constexpr,
     Dm_pad: tl.constexpr,
@@ -1624,7 +1868,7 @@ def _actor_emb_rms_bwd_sym_hoist_kernel(
     cm = tl.load(RCM_ptr + offs, mask=mask, other=0.0)
     w = tl.load(W_ptr + offs, mask=mask, other=0.0).to(tl.float32)
     m_prop = offs < PROP_DIM
-    m_z = (offs >= PROP_DIM) & mask
+    m_z = (offs >= DIRECT_DIM) & mask
     if WRITE_D_OBS and FUSE_OBS_BWD:
         istd = tl.load(OBS_ISTD_ptr + offs, mask=m_prop, other=1.0).to(tl.float32)
 
@@ -1648,8 +1892,8 @@ def _actor_emb_rms_bwd_sym_hoist_kernel(
         c2 = tl.sum(gxhat * xhat, axis=0) / D
         gx = rrms * (gxhat - xhat * c2)
 
-        # Save goal latent cotangent gx[:, PROP_DIM:PROP_DIM+Z_DIM] for batched GoalEnc bwd!
-        tl.store(GZ_POST_ptr + r * Z_DIM + (offs - PROP_DIM), gx, mask=m_z)
+        # Save goal latent cotangent gx[:, DIRECT_DIM:DIRECT_DIM+Z_DIM] for batched GoalEnc bwd!
+        tl.store(GZ_POST_ptr + r * Z_DIM + (offs - DIRECT_DIM), gx, mask=m_z)
 
         if WRITE_D_OBS:
             gp = gx
@@ -1681,6 +1925,7 @@ def actor_emb_rms_bwd_sym_hoist(
     *,
     prop_dim: int,
     z_dim: int,
+    direct_dim: int | None = None,
     d_obs_out: torch.Tensor | None = None,
     obs_norm: FastRunningNorm | None = None,
     inv_g_scale: float = 1.0,
@@ -1691,6 +1936,7 @@ def actor_emb_rms_bwd_sym_hoist(
 ) -> None:
     b_rows = int(gyp.shape[0])
     d = trunk_basis.dim
+    ddim = int(prop_dim if direct_dim is None else direct_dim)
     bd = _next_pow2(d)
     do_partial = partial_dw is not None
     do_atomic = (not do_partial) and (dw_out is not None)
@@ -1709,7 +1955,7 @@ def actor_emb_rms_bwd_sym_hoist(
         dw_out if do_atomic else w,
         partial_dw if do_partial else w,
         b_rows,
-        D=d, PROP_DIM=prop_dim, Z_DIM=z_dim,
+        D=d, PROP_DIM=prop_dim, DIRECT_DIM=ddim, Z_DIM=z_dim,
         Dp_pad=trunk_basis.d_plus_pad, Dm_pad=trunk_basis.d_minus_pad,
         D_OBS_STRIDE=d_obs_stride,
         obs_clip_lim=(obs_norm.clip - 1e-3) if fuse_on else 1e9,  # type: ignore[union-attr]

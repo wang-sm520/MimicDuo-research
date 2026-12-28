@@ -58,15 +58,20 @@ from .sym import (
 from .sym_fast_ops import (
     SymEigenBasis,
     actor_emb_rms_bwd_sym_hoist,
+    add_sym_dw_even_half,
     add_sym_dw_gen,
     add_sym_dw_swap,
     fused_goal_tanh_emb_rms_sym_fwd,
+    fused_logits_bias_to_val,
     fused_obs_norm_ens_rms_sym_fp8_fwd,
     fused_obs_norm_ens_rms_sym_fwd,
     fused_obs_norm_split_ge_rms_sym_fwd,
     fused_post_rms_scalar_head_sym_bwd,
     fused_post_rms_scalar_head_sym_fwd,
+    fused_post_rms_sym_even_bwd,
+    fused_post_rms_sym_even_fwd,
     goal_tanh_bwd_sym_batched,
+    pack_sym_weight_even_half,
     pack_sym_weight_gen,
     pack_sym_weight_swap,
     quant_rows_to_fp8,
@@ -782,6 +787,7 @@ class _ActorWorkspace:
         goal_dim: int = 0,
         goal_enc_dim: int = 0,
         goal_enc_hidden: tuple[int, ...] = (),
+        goal_skip_dim: int = 0,
         hidden_dims: tuple[int, ...] | None = None,
         sym_trunk_basis: SymEigenBasis | None = None,
         sym_goal_basis: SymEigenBasis | None = None,
@@ -797,7 +803,8 @@ class _ActorWorkspace:
         if _skip_alloc:
             return
         prop_dim = in_dim - goal_dim if self.has_goal_enc else in_dim
-        trunk_in_dim = prop_dim + goal_enc_dim if self.has_goal_enc else in_dim
+        direct_dim = prop_dim + int(goal_skip_dim) if self.has_goal_enc else in_dim
+        trunk_in_dim = direct_dim + goal_enc_dim if self.has_goal_enc else in_dim
         trunk_in_dim_pad = ((trunk_in_dim + 31) // 32) * 32
         out_h_dim = int(hidden_dims[-1]) if hidden_dims is not None else int(h_dim)
 
@@ -1275,9 +1282,19 @@ class FastActor:
         ema_tau: float = 0.005,
         ema_tau_start: float | None = None,
         ema_ramp_steps: int = 0,
+        ema_tau_mid: float = 0.0,
+        ema_mid_steps: int = 0,
+        ema_end_steps: int = 0,
         opt_type: str = "adam",
         muon_lr_mult: float = 1.0,
         muon_steps: int = 3,
+        pi_muon_in: bool = False,
+        pi_white: float = 0.0,
+        pi_white_mem: float = 0.95,
+        pi_white_every: int = 10,
+        pi_white_in_only: bool = False,
+        actor_wd: float = 0.0,
+        actor_wd_head: bool = True,
         obs_norm: FastRunningNorm | None = None,
         goal_norm: FastRunningNorm | None = None,
         sym_in_map: SymMap | None = None,
@@ -1302,7 +1319,9 @@ class FastActor:
         self.goal_dim = int(actor.goal_dim)
         self.goal_enc_dim = int(actor.goal_enc_dim)
         self.goal_enc_hidden = tuple(actor.goal_enc_hidden)
+        self.goal_skip_dim = int(getattr(actor, "goal_skip_dim", 0))
         self.prop_dim = int(actor.prop_dim)
+        self.direct_dim = int(getattr(actor, "direct_dim", self.prop_dim))
         self.trunk_in_dim = int(actor.trunk_in_dim)
         self.trunk_in_dim_pad = ((self.trunk_in_dim + 31) // 32) * 32
         self._has_emb_pad = self.trunk_in_dim_pad != self.trunk_in_dim
@@ -1325,8 +1344,9 @@ class FastActor:
             assert sym_in_map is not None
             if self.has_goal_enc:
                 prop_map, goal_map = split_sym_map(sym_in_map, self.prop_dim)
+                direct_map = split_sym_map(sym_in_map, self.direct_dim)[0] if self.direct_dim < self.in_dim else sym_in_map
                 self._goal_basis = SymEigenBasis(goal_map, self.device, pad_align=32)
-                trunk_in_map = cat_maps(prop_map, swap_map(self.goal_enc_dim))
+                trunk_in_map = cat_maps(direct_map, swap_map(self.goal_enc_dim))
                 self._trunk_basis = SymEigenBasis(trunk_in_map, self.device, pad_align=32)
             else:
                 self._trunk_basis = SymEigenBasis(sym_in_map, self.device, pad_align=32)
@@ -1360,6 +1380,15 @@ class FastActor:
 
         ea = eval_actor
         muon_indices: list[int] = []
+        muon_sym_indices: set[int] = set()
+        self.pi_white = float(pi_white)
+        self.pi_white_mem = float(pi_white_mem)
+        self.pi_white_every = max(int(pi_white_every), 1)
+        self.pi_white_in_only = bool(pi_white_in_only)
+        self.pi_muon_in = bool(pi_muon_in or (self.pi_white > 0.0))
+        self.actor_wd = float(actor_wd)
+        self.actor_wd_head = bool(actor_wd_head)
+        self._sym_in_map = sym_in_map
 
         # 1. Optional GoalBottleneckEncoder
         self._ge_idx: list[dict[str, int]] = []
@@ -1380,9 +1409,17 @@ class FastActor:
                 # Layers i >= 1 have swap_map -> swap_map exact block-circulant symmetry!
                 if i >= 1:
                     muon_indices.append(i_w)
+                    if sym_in_map is not None:
+                        muon_sym_indices.add(i_w)
+                elif self.pi_muon_in:
+                    muon_indices.append(i_w)
                 self._ge_idx.append({"w": i_w, "ln_w": i_ln_w, "ln_b": i_ln_b})
             self._i_ge_out_w = _reg(ge.out_w.w.weight, get.out_w.w.weight if get else None)
             self._i_ge_out_b = _reg(ge.out_bias, get.out_bias if get else None)
+            if self.pi_muon_in:
+                muon_indices.append(self._i_ge_out_w)
+                if sym_in_map is not None and len(self.goal_enc_hidden) > 0:
+                    muon_sym_indices.add(self._i_ge_out_w)
         else:
             self._i_ge_in_w = -1
             self._i_ge_in_b = -1
@@ -1397,6 +1434,8 @@ class FastActor:
             else _reg(actor.embedder.norm.bias, ea.embedder.norm.bias if ea else None)
         )
         self._i_emb_w = _reg(actor.embedder.w.w.weight, ea.embedder.w.w.weight if ea else None)
+        if self.pi_muon_in:
+            muon_indices.append(self._i_emb_w)
 
         # 3. Trunk: SimBa ResNet OR Asymmetric Pyramid MLP
         self._blk_idx: list[dict[str, int]] = []
@@ -1412,6 +1451,8 @@ class FastActor:
                 i_ln_w = _reg(pl.norm.weight, plt.norm.weight if plt else None)
                 i_ln_b = _reg(pl.norm.bias, plt.norm.bias if plt else None)
                 muon_indices.append(i_w)
+                if sym_in_map is not None:
+                    muon_sym_indices.add(i_w)
                 self._pyr_idx.append({"w": i_w, "ln_w": i_ln_w, "ln_b": i_ln_b})
         else:
             self._i_emb_act_ln_w = -1
@@ -1426,6 +1467,8 @@ class FastActor:
                 i_ln2_w = _reg(b.norm2.weight, bt.norm2.weight if bt else None)
                 i_ln2_b = _reg(b.norm2.bias, bt.norm2.bias if bt else None)
                 muon_indices.extend([i_w1, i_w2])
+                if sym_in_map is not None:
+                    muon_sym_indices.update([i_w1, i_w2])
                 self._blk_idx.append(
                     {
                         "w1": i_w1,
@@ -1444,6 +1487,29 @@ class FastActor:
         self._i_std_w = _reg(actor.predictor.std_w.w.weight, ea.predictor.std_w.w.weight if ea else None)
         self._i_std_b = _reg(actor.predictor.std_bias, ea.predictor.std_bias if ea else None)
 
+        if self.pi_white > 0.0 and opt_type == "normuon":
+            if self.pi_white_in_only:
+                white_indices: list[int] | None = [self._i_emb_w]
+                if self.has_goal_enc:
+                    white_indices.append(self._ge_idx[0]["w"] if len(self._ge_idx) > 0 else self._i_ge_out_w)
+            else:
+                white_indices = list(muon_indices)
+        else:
+            white_indices = None
+
+        wd_excl = None if self.actor_wd_head else {self._i_mean_w, self._i_std_w}
+
+        # KDA-v3: Pass SymEigenBasis for input layers (emb_w, ge0_w) so NorMuon runs 4x-faster eigenblock Polar-NS!
+        muon_gen_bases: dict[int, Any] = {}
+        if self.use_sym_fast_gemm and opt_type == "normuon":
+            muon_set_local = set(muon_indices)
+            if self._i_emb_w in muon_set_local and self._trunk_basis is not None:
+                muon_gen_bases[self._i_emb_w] = self._trunk_basis
+            if self.has_goal_enc and self._goal_basis is not None:
+                ge_in_idx = self._ge_idx[0]["w"] if len(self._ge_idx) > 0 else self._i_ge_out_w
+                if ge_in_idx in muon_set_local:
+                    muon_gen_bases[ge_in_idx] = self._goal_basis
+
         # Build offsets early if symmetry projector is requested
         self.sym_proj: FlatSymProjector | None = None
         self.pack = FlatGSACPack(
@@ -1459,13 +1525,27 @@ class FastActor:
             tau=ema_tau,
             tau_start=ema_tau_start,
             ema_ramp_steps=ema_ramp_steps,
+            tau_mid=ema_tau_mid,
+            ema_mid_steps=ema_mid_steps,
+            ema_end_steps=ema_end_steps,
             opt_type=opt_type,
             muon_indices=muon_indices,
+            muon_sym_indices=(muon_sym_indices if sym_in_map is not None else None),
+            muon_gen_bases=(muon_gen_bases if muon_gen_bases else None),
+            white_indices=white_indices,
+            weight_decay=self.actor_wd,
+            wd_exclude_indices=wd_excl,
             muon_lr_mult=muon_lr_mult,
             muon_steps=muon_steps,
             muon_sym_block=(sym_in_map is not None),
             sym_proj=None,
         )
+        # Split-Whitened NorMuon EMA covariance & SymEigenBasis orthonormal transform caches
+        self._white_cov: dict[int, Any] = {}
+        self._white_basis_mats: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        self._white_refresh_count: int = 0
+        if white_indices:
+            self._init_whitening_state(white_indices, muon_sym_indices)
         if sym_in_map is not None:
             specs = build_actor_sym_specs(
                 sym_in_map,
@@ -1475,6 +1555,7 @@ class FastActor:
                 goal_dim=self.goal_dim,
                 goal_enc_dim=self.goal_enc_dim,
                 goal_enc_hidden=self.goal_enc_hidden,
+                goal_skip_dim=self.goal_skip_dim,
                 hidden_dims=self.hidden_dims,
             )
             self.sym_proj = FlatSymProjector(self.pack.total, self.pack.offsets, specs, self.device)
@@ -1626,6 +1707,312 @@ class FastActor:
         self._block_a = max(32, int(triton.next_power_of_2(self.a_dim_pad)))
         self._block_z = max(32, int(triton.next_power_of_2(self.goal_enc_dim))) if self.has_goal_enc else 32
 
+    @staticmethod
+    def _build_basis_u_mats(basis: SymEigenBasis) -> tuple[torch.Tensor, torch.Tensor]:
+        """Build orthonormal U_+ [d_plus, D] and U_- [d_minus, D] matrices matching SymEigenBasis."""
+        dev = basis.device
+        d = basis.dim
+        u_p = torch.zeros((basis.d_plus, d), dtype=torch.float32, device=dev)
+        rows_p = torch.arange(basis.d_plus, device=dev)
+        u_p[rows_p, basis.plus_a.long()] += basis.x_plus_ca
+        u_p[rows_p, basis.plus_b.long()] += basis.x_plus_cb
+        u_m = torch.zeros((basis.d_minus, d), dtype=torch.float32, device=dev)
+        rows_m = torch.arange(basis.d_minus, device=dev)
+        u_m[rows_m, basis.minus_a.long()] += basis.x_minus_ca
+        u_m[rows_m, basis.minus_b.long()] += basis.x_minus_cb
+        return u_p, u_m
+
+    def _init_whitening_state(self, white_indices: list[int], muon_sym_indices: set[int]) -> None:
+        dev = self.device
+        self._white_keep_t = torch.zeros((1,), dtype=torch.float32, device=dev)
+        self._white_graphs: dict[tuple[int, int, int], torch.cuda.CUDAGraph] = {}
+        self._white_warmed: set[tuple[int, int, int]] = set()
+        self._white_eye_batch_cache: dict[tuple[int, int], torch.Tensor] = {}
+        if dev.type == "cuda":
+            self._white_streams: list[torch.cuda.Stream] = [torch.cuda.Stream(device=dev), torch.cuda.Stream(device=dev)]
+            self._white_cap_stream: torch.cuda.Stream | None = torch.cuda.Stream(device=dev)
+        else:
+            self._white_streams = []
+            self._white_cap_stream = None
+        for idx_p in white_indices:
+            n_d = int(self.pack.param_views_fp32[idx_p].shape[-1])
+            if self.use_sym_fast_gemm:
+                if idx_p in self.pack._white_C_pm:
+                    h = n_d // 2
+                    self._white_cov[idx_p] = torch.zeros((2, h, h), dtype=torch.float32, device=dev)
+                elif idx_p in self.pack._white_C_gen:
+                    basis = self.pack._muon_gen_bases[idx_p]
+                    self._white_cov[idx_p] = (
+                        torch.zeros((basis.d_plus, basis.d_plus), dtype=torch.float32, device=dev),
+                        torch.zeros((basis.d_minus, basis.d_minus), dtype=torch.float32, device=dev),
+                    )
+                elif idx_p in muon_sym_indices:
+                    h = n_d // 2
+                    self._white_cov[idx_p] = (
+                        torch.zeros((h, h), dtype=torch.float32, device=dev),
+                        torch.zeros((h, h), dtype=torch.float32, device=dev),
+                    )
+                else:
+                    self._white_cov[idx_p] = torch.zeros((n_d, n_d), dtype=torch.float32, device=dev)
+            else:
+                self._white_cov[idx_p] = torch.zeros((n_d, n_d), dtype=torch.float32, device=dev)
+
+    @staticmethod
+    def _chol_inv_lower(mat: torch.Tensor, eye: torch.Tensor) -> torch.Tensor:
+        """Compute L^{-1} where mat = L L^T so (L^{-1})^T (L^{-1}) = mat^{-1} (20x faster than eigh!)."""
+        l_mat, info = torch.linalg.cholesky_ex(mat, check_errors=False)
+        w = torch.linalg.solve_triangular(l_mat, eye, upper=False)
+        ok = (info == 0) & torch.isfinite(w).all()
+        return torch.where(ok, w, eye)
+
+    @staticmethod
+    def _chol_inv_lower_batched(mat: torch.Tensor, eye: torch.Tensor) -> torch.Tensor:
+        """Batched [B, N, N] Cholesky L^{-1} with exact per-matrix branchless finite/PD guard."""
+        l_mat, info = torch.linalg.cholesky_ex(mat, check_errors=False)
+        w = torch.linalg.solve_triangular(l_mat, eye, upper=False)
+        ok = ((info == 0) & torch.isfinite(w).amin(dim=(-2, -1))).view(-1, 1, 1)
+        return torch.where(ok, w, eye)
+
+    def _get_white_eye(self, n: int) -> torch.Tensor:
+        if not hasattr(self, "_white_eye_cache"):
+            self._white_eye_cache: dict[int, torch.Tensor] = {}
+        e = self._white_eye_cache.get(n)
+        if e is None:
+            e = torch.eye(n, dtype=torch.float32, device=self.device)
+            self._white_eye_cache[n] = e
+        return e
+
+    def _get_white_eye_batched(self, b: int, n: int) -> torch.Tensor:
+        e = self._white_eye_batch_cache.get((b, n))
+        if e is None:
+            e = torch.eye(n, dtype=torch.float32, device=self.device).unsqueeze(0).expand(b, -1, -1).contiguous()
+            self._white_eye_batch_cache[(b, n)] = e
+        return e
+
+    @torch.no_grad()
+    def _run_refresh_whitening_sym_body(self, sl: _ActorDeferredSlab, h: int, stride: int) -> None:
+        """Graph-capturable multi-stream Z_2 eigenblock whitening refresh (zero host sync, zero full-matrix rebuild!)."""
+        keep = self._white_keep_t[0]
+        one_m_keep = 1.0 - keep
+        damp = self.pi_white
+
+        def _do_swap_pm(idx_p: int, act_pm: torch.Tensor) -> None:
+            hd = int(act_pm.shape[-1])
+            # act_pm: [2, H, B, hd] BF16 -> batched [2, M_sub, hd] BF16 TC Gram!
+            a2 = act_pm[:, :h, ::stride].reshape(2, -1, hd)
+            inv_n = 1.0 / float(max(a2.shape[1], 1))
+            s_now = torch.bmm(a2.transpose(1, 2), a2).float().mul_(inv_n)
+            ok_g = torch.isfinite(s_now).all()
+            cov = self._white_cov[idx_p]  # [2, hd, hd]
+            torch.where(ok_g, cov * keep + s_now * one_m_keep, cov, out=cov)
+            tr_mean = cov.diagonal(dim1=-2, dim2=-1).sum() * (1.0 / float(2 * hd))
+            ridge = damp * tr_mean + 1e-8
+            eye2 = self._get_white_eye_batched(2, hd)
+            s_reg = 0.5 * (cov + cov.transpose(-1, -2)) + ridge * eye2
+            uv = self._chol_inv_lower_batched(s_reg, eye2)
+            ok_c = torch.isfinite(uv).all()
+            dst = self.pack._white_C_pm[idx_p]
+            torch.where(ok_c, uv, dst, out=dst)
+            self.pack._white_C_pm_bf16[idx_p].copy_(dst)
+
+        def _do_basis_gen(idx_p: int, xp_all: torch.Tensor, xm_all: torch.Tensor, dp: int, dm: int) -> None:
+            ap = xp_all[:h, ::stride, :dp].reshape(-1, dp)
+            am = xm_all[:h, ::stride, :dm].reshape(-1, dm)
+            inv_n = 1.0 / float(max(ap.shape[0], 1))
+            sp_now = torch.mm(ap.t(), ap).float().mul_(inv_n)
+            sm_now = torch.mm(am.t(), am).float().mul_(inv_n)
+            ok_g = torch.isfinite(sp_now).all() & torch.isfinite(sm_now).all()
+            cov_p, cov_m = self._white_cov[idx_p]
+            torch.where(ok_g, cov_p * keep + sp_now * one_m_keep, cov_p, out=cov_p)
+            torch.where(ok_g, cov_m * keep + sm_now * one_m_keep, cov_m, out=cov_m)
+            tr_mean = (cov_p.diagonal().sum() + cov_m.diagonal().sum()) * (1.0 / float(dp + dm))
+            ridge = damp * tr_mean + 1e-8
+            if dp == dm:
+                eye2 = self._get_white_eye_batched(2, dp)
+                s2 = torch.stack((0.5 * (cov_p + cov_p.t()), 0.5 * (cov_m + cov_m.t())), dim=0) + ridge * eye2
+                w2 = self._chol_inv_lower_batched(s2, eye2)
+                wp, wm = w2[0], w2[1]
+            else:
+                ep = self._get_white_eye(dp)
+                em = self._get_white_eye(dm)
+                sp = 0.5 * (cov_p + cov_p.t()) + ridge * ep
+                sm = 0.5 * (cov_m + cov_m.t()) + ridge * em
+                wp = self._chol_inv_lower(sp, ep)
+                wm = self._chol_inv_lower(sm, em)
+            ok_c = torch.isfinite(wp).all() & torch.isfinite(wm).all()
+            dst_full = self.pack._white_C_gen[idx_p]
+            dst_p = dst_full[0, :dp, :dp]
+            dst_m = dst_full[1, :dm, :dm]
+            torch.where(ok_c, wp, dst_p, out=dst_p)
+            torch.where(ok_c, wm, dst_m, out=dst_m)
+            self.pack._white_C_gen_bf16[idx_p].copy_(dst_full)
+
+        # Collect all active tasks with estimated weight (n^3) and partition across 3 parallel streams!
+        tasks: list[tuple[int, Any]] = []
+        if self._i_emb_w in self.pack._white_C_gen:
+            assert self._trunk_basis is not None
+            tb = self._trunk_basis
+            tasks.append((max(tb.d_plus, tb.d_minus), lambda tb=tb: _do_basis_gen(self._i_emb_w, sl.x_p_all, sl.x_m_all, tb.d_plus, tb.d_minus)))
+        if self.is_pyramid:
+            for k, pi in enumerate(self._pyr_idx):
+                if pi["w"] in self.pack._white_C_pm:
+                    hd = int(sl.p_a_pm_all[k].shape[-1])
+                    tasks.append((hd, lambda idx=pi["w"], act=sl.p_a_pm_all[k]: _do_swap_pm(idx, act)))
+        else:
+            for k, bi in enumerate(self._blk_idx):
+                if bi["w1"] in self.pack._white_C_pm:
+                    hd = int(sl.h_in_pm_all[k].shape[-1])
+                    tasks.append((hd, lambda idx=bi["w1"], act=sl.h_in_pm_all[k]: _do_swap_pm(idx, act)))
+                if bi["w2"] in self.pack._white_C_pm:
+                    hd = int(sl.a1_pm_all[k].shape[-1])
+                    tasks.append((hd, lambda idx=bi["w2"], act=sl.a1_pm_all[k]: _do_swap_pm(idx, act)))
+        if self.has_goal_enc:
+            assert self._goal_basis is not None
+            gb = self._goal_basis
+            n_ge = len(self._ge_idx)
+            if n_ge > 0:
+                if self._ge_idx[0]["w"] in self.pack._white_C_gen:
+                    tasks.append((max(gb.d_plus, gb.d_minus), lambda idx=self._ge_idx[0]["w"], gb=gb: _do_basis_gen(idx, sl.g_in_p_all, sl.g_in_m_all, gb.d_plus, gb.d_minus)))
+                for i in range(1, n_ge):
+                    if self._ge_idx[i]["w"] in self.pack._white_C_pm:
+                        hd = int(sl.g_a_pm_all[i - 1].shape[-1])
+                        tasks.append((hd, lambda idx=self._ge_idx[i]["w"], act=sl.g_a_pm_all[i - 1]: _do_swap_pm(idx, act)))
+                if self._i_ge_out_w in self.pack._white_C_pm:
+                    hd = int(sl.g_a_pm_all[-1].shape[-1])
+                    tasks.append((hd, lambda idx=self._i_ge_out_w, act=sl.g_a_pm_all[-1]: _do_swap_pm(idx, act)))
+            elif self._i_ge_out_w in self.pack._white_C_gen:
+                tasks.append((max(gb.d_plus, gb.d_minus), lambda idx=self._i_ge_out_w, gb=gb: _do_basis_gen(idx, sl.g_in_p_all, sl.g_in_m_all, gb.d_plus, gb.d_minus)))
+
+        if not tasks:
+            return
+        if len(tasks) == 1 or (not self._white_streams):
+            for _, fn in tasks:
+                fn()
+            return
+
+        # Greedy LPT bin-packing by n^3 across 3 streams (main + 2 aux): pyr0 (~1024) || emb (~721) || rest!
+        tasks.sort(key=lambda x: -x[0])
+        buckets: list[list[Any]] = [[], [], []]
+        loads = [0.0, 0.0, 0.0]
+        for sz, fn in tasks:
+            bi_min = min(range(3), key=lambda i: loads[i])
+            buckets[bi_min].append(fn)
+            loads[bi_min] += float(sz) ** 3
+
+        cur_s = torch.cuda.current_stream(self.device)
+        ev_fork = torch.cuda.Event()
+        ev_fork.record(cur_s)
+        ev_done: list[torch.cuda.Event] = []
+        for s_idx in (0, 1):
+            if buckets[s_idx + 1]:
+                aux_s = self._white_streams[s_idx]
+                with torch.cuda.stream(aux_s):
+                    aux_s.wait_event(ev_fork)
+                    for fn in buckets[s_idx + 1]:
+                        fn()
+                    ev = torch.cuda.Event()
+                    ev.record(aux_s)
+                    ev_done.append(ev)
+        for fn in buckets[0]:
+            fn()
+        for ev in ev_done:
+            cur_s.wait_event(ev)
+
+    @torch.no_grad()
+    def refresh_whitening(self, it_num: int, *, horizon: int | None = None, stride: int = 8) -> None:
+        """Refresh Split-Whitened NorMuon inverse factors into fixed-address GPU buffers (ZERO host sync!).
+
+        Uses BF16 Tensor-Core Gram matrices (`X^T X`), batched Cholesky inverse (`cholesky_ex + solve_triangular`),
+        direct Z_2 eigenblock storage (zero full-matrix rebuild), and multi-stream CUDA-Graph replay!
+        """
+        if self.pi_white <= 0.0 or (not self.pack._white_C):
+            return
+        sl = self._active_defer_slab
+        if sl is None:
+            return
+        h = sl.horizon if horizon is None else int(horizon)
+        t = self._white_refresh_count
+        if it_num <= 20:
+            keep = min(self.pi_white_mem, float(t) / float(t + 1)) if t > 0 else 0.0
+        else:
+            keep = self.pi_white_mem ** float(self.pi_white_every)
+
+        if self.use_sym_fast_gemm and sl.use_sym_fast and (not self.pack._has_primal_white):
+            self._white_keep_t.fill_(float(keep))
+            g_key = (id(sl), h, int(stride))
+            in_cap = self.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+            if (not in_cap) and (self._white_cap_stream is not None):
+                g = self._white_graphs.get(g_key)
+                if g is not None:
+                    g.replay()
+                elif g_key in self._white_warmed:
+                    cur_s = torch.cuda.current_stream(self.device)
+                    cap_s = self._white_cap_stream
+                    cap_s.wait_stream(cur_s)
+                    g = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(g, stream=cap_s):
+                        self._run_refresh_whitening_sym_body(sl, h, int(stride))
+                    cur_s.wait_stream(cap_s)
+                    self._white_graphs[g_key] = g
+                    g.replay()
+                else:
+                    self._run_refresh_whitening_sym_body(sl, h, int(stride))
+                    self._white_warmed.add(g_key)
+            else:
+                self._run_refresh_whitening_sym_body(sl, h, int(stride))
+            self._white_refresh_count += 1
+            return
+
+        damp = self.pi_white
+
+        def _commit_c(idx_p: int, c_mat: torch.Tensor) -> None:
+            ok_c = torch.isfinite(c_mat).all()
+            dst = self.pack._white_C[idx_p]
+            torch.where(ok_c, c_mat, dst, out=dst)
+            self.pack._white_C_bf16[idx_p].copy_(dst)
+
+        def _update_primal(idx_p: int, act: torch.Tensor, *, sym_sqrt: bool = False) -> None:
+            del sym_sqrt
+            x = act[:h, ::stride].reshape(-1, act.shape[-1])
+            inv_n = 1.0 / float(max(x.shape[0], 1))
+            a_now = torch.mm(x.t(), x).float().mul_(inv_n)
+            ok_g = torch.isfinite(a_now).all()
+            cov = self._white_cov[idx_p]
+            torch.where(ok_g, cov * keep + a_now * (1.0 - keep), cov, out=cov)
+            nd = cov.shape[0]
+            ridge = damp * (torch.trace(cov) * (1.0 / float(nd))) + 1e-8
+            eye = self._get_white_eye(nd)
+            s_mat = 0.5 * (cov + cov.t()) + ridge * eye
+            c_mat = self._chol_inv_lower(s_mat, eye)
+            _commit_c(idx_p, c_mat)
+
+        if self._i_emb_w in self.pack._white_C:
+            _update_primal(self._i_emb_w, sl.x_ln_all, sym_sqrt=True)
+        if self.is_pyramid:
+            for k, pi in enumerate(self._pyr_idx):
+                if pi["w"] in self.pack._white_C:
+                    _update_primal(pi["w"], sl.p_a_all[k])
+        else:
+            for k, bi in enumerate(self._blk_idx):
+                if bi["w1"] in self.pack._white_C:
+                    _update_primal(bi["w1"], sl.h_in_all[k])
+                if bi["w2"] in self.pack._white_C:
+                    _update_primal(bi["w2"], sl.a1_all[k])
+        if self.has_goal_enc:
+            n_ge = len(self._ge_idx)
+            if n_ge > 0:
+                if self._ge_idx[0]["w"] in self.pack._white_C:
+                    _update_primal(self._ge_idx[0]["w"], sl.g_in_ln_all, sym_sqrt=True)
+                for i in range(1, n_ge):
+                    if self._ge_idx[i]["w"] in self.pack._white_C:
+                        _update_primal(self._ge_idx[i]["w"], sl.g_a_all[i - 1])
+                if self._i_ge_out_w in self.pack._white_C:
+                    _update_primal(self._i_ge_out_w, sl.g_a_all[-1])
+            elif self._i_ge_out_w in self.pack._white_C:
+                _update_primal(self._i_ge_out_w, sl.g_in_ln_all, sym_sqrt=True)
+
+        self._white_refresh_count += 1
+
     @torch.no_grad()
     def _copy_sym_to_snap(self) -> None:
         self._snap_emb_wp.copy_(self._emb_wp)
@@ -1713,6 +2100,7 @@ class FastActor:
                 goal_dim=self.goal_dim,
                 goal_enc_dim=self.goal_enc_dim,
                 goal_enc_hidden=self.goal_enc_hidden,
+                goal_skip_dim=self.goal_skip_dim,
                 hidden_dims=self.hidden_dims,
                 sym_trunk_basis=self._trunk_basis,
                 sym_goal_basis=self._goal_basis,
@@ -1798,6 +2186,7 @@ class FastActor:
                 ws.g_in_m,
                 ws.g_in_r,
                 prop_dim=self.prop_dim,
+                direct_dim=self.direct_dim,
                 goal_dim=self.goal_dim,
                 trunk_in_dim=self.trunk_in_dim,
             )
@@ -1839,7 +2228,7 @@ class FastActor:
                 ws.x_p,
                 ws.x_m,
                 ws.emb_r,
-                prop_dim=self.prop_dim,
+                prop_dim=self.direct_dim,
                 z_dim=self.goal_enc_dim,
                 trunk_in_dim=self.trunk_in_dim,
             )
@@ -1974,6 +2363,7 @@ class FastActor:
                 ws.g_in_ln,
                 ws.g_in_r,
                 prop_dim=self.prop_dim,
+                direct_dim=self.direct_dim,
                 goal_dim=self.goal_dim,
                 trunk_in_dim=self.trunk_in_dim,
             )
@@ -1994,7 +2384,7 @@ class FastActor:
                 ws.x_in,
                 ws.x_ln_pad,
                 ws.emb_r,
-                prop_dim=self.prop_dim,
+                prop_dim=self.direct_dim,
                 z_dim=self.goal_enc_dim,
                 trunk_in_dim=self.trunk_in_dim,
             )
@@ -2010,6 +2400,8 @@ class FastActor:
                     ws.prop_norm_buf.copy_(obs_p.to(torch.bfloat16))
                 self.goal_norm.apply_fwd(obs_g, ws.g_x_in)
                 ws.x_in[:, : self.prop_dim].copy_(ws.prop_norm_buf)
+                if self.goal_skip_dim > 0:
+                    ws.x_in[:, self.prop_dim : self.direct_dim].copy_(ws.g_x_in[:, : self.goal_skip_dim])
             else:
                 if self.obs_norm is not None:
                     self.obs_norm.apply_fwd(obs, ws.x_raw_norm)
@@ -2017,7 +2409,7 @@ class FastActor:
                     ws.x_raw_norm.copy_(obs)
                 else:
                     ws.x_raw_norm.copy_(obs.to(torch.bfloat16))
-                ws.x_in[:, : self.prop_dim].copy_(ws.x_raw_norm[:, : self.prop_dim])
+                ws.x_in[:, : self.direct_dim].copy_(ws.x_raw_norm[:, : self.direct_dim])
                 ws.g_x_in.copy_(ws.x_raw_norm[:, self.prop_dim :])
 
             if self.emb_is_rms:
@@ -2039,7 +2431,7 @@ class FastActor:
                 ws.z_fp32,
                 ws.x_in,
                 self.goal_enc_dim,
-                self.prop_dim,
+                self.direct_dim,
                 self.trunk_in_dim,
                 BLOCK_Z=self._block_z,
                 num_warps=2,
@@ -2471,6 +2863,7 @@ class FastActor:
                     tb,
                     gz_dst,
                     prop_dim=self.prop_dim,
+                    direct_dim=self.direct_dim,
                     z_dim=self.goal_enc_dim,
                     d_obs_out=d_obs_out,
                     obs_norm=self.obs_norm,
@@ -2904,7 +3297,7 @@ class FastActor:
                     pdzb_t,
                     b,
                     self.goal_enc_dim,
-                    self.prop_dim,
+                    self.direct_dim,
                     self.trunk_in_dim,
                     MODE=gt_mode,
                     GRID_G=gt_grid,
@@ -3000,6 +3393,8 @@ class FastActor:
                     if self.goal_norm is not None:
                         d_obs_out[:, : self.prop_dim].copy_(ws.gx_cat[:, : self.prop_dim])
                         d_obs_out[:, self.prop_dim :].copy_(ws.dg_x_in)
+                        if self.goal_skip_dim > 0:
+                            d_obs_out[:, self.prop_dim : self.direct_dim].add_(ws.gx_cat[:, self.prop_dim : self.direct_dim])
                         if self.obs_norm is not None:
                             self.obs_norm.apply_bwd_inplace(
                                 d_obs_out[:, : self.prop_dim], ws.prop_norm_buf, grad_scale=inv_g_scale
@@ -3019,6 +3414,7 @@ class FastActor:
                             self.obs_norm,
                             d_obs_out,
                             prop_dim=self.prop_dim,
+                            direct_dim=self.direct_dim,
                             goal_dim=self.goal_dim,
                             trunk_in_dim=self.trunk_in_dim,
                             grad_scale=inv_g_scale,
@@ -3568,6 +3964,12 @@ class _CriticWorkspace:
             self.dw_emb_m = torch.empty((e_num, mh, sym_cobs_basis.d_minus_pad), dtype=torch.bfloat16, device=dev)
             self.dw_w1_pm = torch.empty((e_num, 2, 2 * h_dim, mh), dtype=torch.bfloat16, device=dev)
             self.dw_w2_pm = torch.empty((e_num, 2, mh, 2 * h_dim), dtype=torch.bfloat16, device=dev)
+            # Zero-extra-VRAM contiguous views inside unused h_post / dw_logit_bf16 for Sym-Hadamard categorical heads!
+            half_hp = e_num * batch * mh
+            hp_flat = self.h_post.view(-1)
+            self.h_post_p = hp_flat[:half_hp].view(e_num, batch, mh)
+            self.gh_post_p = hp_flat[half_hp : 2 * half_hp].view(e_num, batch, mh)
+            self.dw_logit_half = self.dw_logit_bf16.view(-1)[: e_num * num_bins * mh].view(e_num, num_bins, mh)
             # Rowwise FP8 pure-inference scratch for large-batch v_mid (B >= 8192) on Blackwell sm>=10
             self.has_fp8_infer = (
                 dev.type == "cuda"
@@ -3666,7 +4068,6 @@ class FastDoubleCritic:
             and (sym_cobs_map is not None)
             and (self.a_dim == 0)
             and self.emb_is_rms
-            and self.is_scalar
         )
         self._cobs_basis: SymEigenBasis | None = (
             SymEigenBasis(sym_cobs_map, self.device, pad_align=32)
@@ -3814,6 +4215,10 @@ class FastDoubleCritic:
             self._tgt_w2_pm = [torch.empty_like(t) for t in self._w2_pm]
             self._tgt_snap_w1_pm = [torch.empty_like(t) for t in self._w1_pm]
             self._tgt_snap_w2_pm = [torch.empty_like(t) for t in self._w2_pm]
+            if not self.is_scalar:
+                self._logit_w_half = torch.empty((self.e_num, self.num_bins, mh), dtype=torch.bfloat16, device=self.device)
+                self._tgt_logit_w_half = torch.empty_like(self._logit_w_half)
+                self._tgt_snap_logit_w_half = torch.empty_like(self._logit_w_half)
             # Rowwise FP8 target weight shadows for large-batch pure-inference v_mid on Blackwell sm>=10
             self._use_fp8_vmid = (
                 self.device.type == "cuda"
@@ -3872,6 +4277,8 @@ class FastDoubleCritic:
             d.copy_(s)
         for s, d in zip(self._tgt_w2_pm, self._tgt_snap_w2_pm, strict=True):
             d.copy_(s)
+        if not self.is_scalar:
+            self._tgt_snap_logit_w_half.copy_(self._tgt_logit_w_half)
         if self._use_fp8_vmid:
             self._tgt_snap_emb_wp_fp8.copy_(self._tgt_emb_wp_fp8)
             self._tgt_snap_emb_wm_fp8.copy_(self._tgt_emb_wm_fp8)
@@ -3905,6 +4312,9 @@ class FastDoubleCritic:
                 pack_sym_weight_swap(w32[bi["w2"]], self._w2_pm[k])
                 pack_sym_weight_swap(t32[bi["w1"]], self._tgt_w1_pm[k])
                 pack_sym_weight_swap(t32[bi["w2"]], self._tgt_w2_pm[k])
+            if not self.is_scalar:
+                pack_sym_weight_even_half(w32[self._i_logit_w], self._logit_w_half)
+                pack_sym_weight_even_half(t32[self._i_logit_w], self._tgt_logit_w_half)
             if self._use_fp8_vmid:
                 quant_rows_to_fp8(self._tgt_emb_wp, self._tgt_emb_wp_fp8, self._tgt_emb_sp)
                 quant_rows_to_fp8(self._tgt_emb_wm, self._tgt_emb_wm_fp8, self._tgt_emb_sm)
@@ -4305,6 +4715,13 @@ class FastDoubleCritic:
                 shared_x=True,
             )
 
+    def _sym_logit_w_half(self, use_target: bool, use_snapshot: bool) -> torch.Tensor:
+        if use_target and use_snapshot:
+            return self._tgt_snap_logit_w_half
+        if use_target:
+            return self._tgt_logit_w_half
+        return self._logit_w_half
+
     @torch.no_grad()
     def forward_logits(
         self,
@@ -4316,8 +4733,20 @@ class FastDoubleCritic:
         use_snapshot: bool = False,
     ) -> torch.Tensor:
         if self.use_sym_fast_gemm and ws.use_sym_fast:
-            self.forward_values(cobs, act, ws, use_target=use_target, use_snapshot=use_snapshot)
-            ws.logits.copy_(ws.v_out.unsqueeze(-1).to(torch.bfloat16))
+            if self.is_scalar:
+                self.forward_values(cobs, act, ws, use_target=use_target, use_snapshot=use_snapshot)
+                ws.logits.copy_(ws.v_out.unsqueeze(-1).to(torch.bfloat16))
+                return ws.logits
+            w32 = self._forward_trunk_sym(
+                cobs, ws, use_target=use_target, use_snapshot=use_snapshot, save_for_bwd=True
+            )
+            _, w16 = self._views(use_target, use_snapshot)
+            fused_post_rms_sym_even_fwd(
+                ws.h_in_pm[self.n_blocks], w32[self._i_post_w], ws.h_post_p, rrms_out=ws.post_r, eps=1e-6
+            )
+            wh = self._sym_logit_w_half(use_target, use_snapshot)
+            torch.bmm(ws.h_post_p, wh.transpose(1, 2), out=ws.logits)
+            ws.logits.add_(w16[self._i_logit_b].unsqueeze(1))
             return ws.logits
         w32, w16 = self._forward_trunk_to_post(
             cobs, act, ws, use_target=use_target, use_snapshot=use_snapshot
@@ -4473,6 +4902,27 @@ class FastDoubleCritic:
         w32, w16 = self._views(use_target, use_snapshot)
         g32 = self.pack.grad_views_fp32 if do_dw else None
 
+        if self.use_sym_fast_gemm and ws.use_sym_fast:
+            wh = self._sym_logit_w_half(use_target, use_snapshot)
+            torch.bmm(ws.dlogits, wh, out=ws.gh_post_p)
+            if do_dw:
+                assert g32 is not None
+                torch.bmm(ws.dlogits.transpose(1, 2), ws.h_post_p, out=ws.dw_logit_half)
+                add_sym_dw_even_half(ws.dw_logit_half, g32[self._i_logit_w])
+                g32[self._i_logit_b].add_(ws.dlogits.float().sum(dim=1))
+            fused_post_rms_sym_even_bwd(
+                ws.gh_post_p,
+                ws.h_in_pm[self.n_blocks],
+                w32[self._i_post_w],
+                ws.post_r,
+                ws.gh_tmp_pm,
+                g32[self._i_post_w] if g32 is not None else None,
+            )
+            self._backward_from_gh_sym(
+                ws, w32, g32, use_target=use_target, use_snapshot=use_snapshot, do_dw=do_dw, do_dx=do_dx
+            )
+            return
+
         # Head bwd
         wl = w16[self._i_logit_w]
         for e in range(self.e_num):
@@ -4577,15 +5027,24 @@ class FastDoubleCritic:
                 w32 = self._forward_trunk_sym(
                     cobs, ws, use_target=use_target, use_snapshot=use_snapshot, save_for_bwd=False
                 )
-            fused_post_rms_scalar_head_sym_fwd(
-                ws.h_in_pm[self.n_blocks],
-                w32[self._i_post_w],
-                w32[self._i_logit_w],
-                w32[self._i_logit_b],
-                ws.v_out,
-                rrms_out=None,
-                eps=1e-6,
-            )
+            if self.is_scalar:
+                fused_post_rms_scalar_head_sym_fwd(
+                    ws.h_in_pm[self.n_blocks],
+                    w32[self._i_post_w],
+                    w32[self._i_logit_w],
+                    w32[self._i_logit_b],
+                    ws.v_out,
+                    rrms_out=None,
+                    eps=1e-6,
+                )
+            else:
+                assert self.support is not None
+                fused_post_rms_sym_even_fwd(
+                    ws.h_in_pm[self.n_blocks], w32[self._i_post_w], ws.h_post_p, rrms_out=None, eps=1e-6
+                )
+                wh = self._sym_logit_w_half(use_target, use_snapshot)
+                torch.bmm(ws.h_post_p, wh.transpose(1, 2), out=ws.logits)
+                fused_logits_bias_to_val(ws.logits, w32[self._i_logit_b], self.support, ws.v_out)
             return ws.v_out
         if self.is_scalar:
             w32, _ = self._forward_trunk_to_post(

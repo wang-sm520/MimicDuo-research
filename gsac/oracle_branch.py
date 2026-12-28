@@ -2093,13 +2093,21 @@ class OracleBranchManager:
         *,
         progress: float | None = None,
         wall_s: float | None = None,
+        current_iter: int | None = None,
+        total_iters: int | None = None,
         stage2_start_frac: float = 0.5,
         stage2_start_s: float | None = None,
+        stage2_start_iter: int = -1,
+        stage2_ramp_iters: int = -1,
         total_wall_s: float | None = None,
     ) -> float:
         """Linearly anneal `hard_frac` in-place on GPU (live inside captured CUDA graphs!)."""
         alpha = 0.0
-        if wall_s is not None and stage2_start_s is not None:
+        if current_iter is not None and stage2_start_iter >= 0:
+            if int(current_iter) >= stage2_start_iter:
+                ramp_i = int(stage2_ramp_iters) if int(stage2_ramp_iters) > 0 else max(int((total_iters or 1) - stage2_start_iter), 1)
+                alpha = 1.0 if ramp_i <= 0 else min(max(float(int(current_iter) - stage2_start_iter) / float(ramp_i), 0.0), 1.0)
+        elif wall_s is not None and stage2_start_s is not None:
             if wall_s >= stage2_start_s:
                 ramp = (total_wall_s - stage2_start_s) if total_wall_s is not None else max(stage2_start_s, 0.0)
                 alpha = 1.0 if ramp <= 0.0 else min(max((wall_s - stage2_start_s) / ramp, 0.0), 1.0)
@@ -2107,6 +2115,8 @@ class OracleBranchManager:
             p = progress
             if p is None and wall_s is not None and total_wall_s is not None and total_wall_s > 0.0:
                 p = wall_s / total_wall_s
+            elif p is None and current_iter is not None and total_iters is not None and total_iters > 0:
+                p = float(current_iter) / float(total_iters)
             if p is not None and p >= stage2_start_frac:
                 denom = max(1.0 - stage2_start_frac, 0.0)
                 alpha = 1.0 if denom <= 0.0 else min(max((p - stage2_start_frac) / denom, 0.0), 1.0)

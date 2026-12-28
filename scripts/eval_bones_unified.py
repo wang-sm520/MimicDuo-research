@@ -109,6 +109,7 @@ METHODS = (
     "blinkmimic2",
     "instanttrack",
     "xmimic_v4",
+    "xmimic_v6",
     "nablapo_latest",
 )
 DATASETS = ("bones_seed", "lafan1", "parkour16", "php5")
@@ -812,8 +813,26 @@ class _XMimicV4Layer(nn.Module):
                 self.register_buffer(
                     "dyt_b", torch.from_numpy(np.ascontiguousarray(layer_np["dyt_b"], dtype=np.float32))
                 )
+            if "g" in layer_np:
+                g_jax = np.asarray(layer_np["g"], dtype=np.float32)
+                g_pt = np.ascontiguousarray(g_jax.T)
+                self.register_buffer("gate_w", torch.from_numpy(g_pt))
+                self.register_buffer("gate_w_bf16", torch.from_numpy(g_pt).to(torch.bfloat16))
+            else:
+                self.gate_w = None  # type: ignore[assignment]
+                self.gate_w_bf16 = None  # type: ignore[assignment]
+        else:
+            self.gate_w = None  # type: ignore[assignment]
+            self.gate_w_bf16 = None  # type: ignore[assignment]
 
-    def forward(self, h: torch.Tensor, act_fn: Any, *, bf16_mm: bool = True) -> torch.Tensor:
+    def forward(
+        self,
+        h: torch.Tensor,
+        act_fn: Any,
+        *,
+        bf16_mm: bool = True,
+        gate_src: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if self.in_dim > h.shape[-1]:
             h = F.pad(h, (0, self.in_dim - h.shape[-1]))
         if bf16_mm:
@@ -831,11 +850,118 @@ class _XMimicV4Layer(nn.Module):
             h = h * torch.rsqrt((h * h).mean(dim=-1, keepdim=True) + 1e-5) * self.rms_g
         elif self.norm_kind == "dyt":
             h = torch.tanh(self.dyt_a * h) * self.dyt_g + self.dyt_b
-        return act_fn(h)
+        h = act_fn(h)
+        if self.gate_w is not None and gate_src is not None:
+            gx = gate_src[..., : self.gate_w.shape[1]]
+            if bf16_mm:
+                g_val = 1.0 + torch.tanh(F.linear(gx.to(torch.bfloat16), self.gate_w_bf16).float())
+            else:
+                g_val = 1.0 + torch.tanh(F.linear(gx, self.gate_w))
+            h = h * g_val
+        return h
+
+
+def _xmimic_fold(x: torch.Tensor, n: int) -> torch.Tensor:
+    """Exact PyTorch mirror of xmimic_v6/xmimic/nets.py:fold."""
+    m = x.shape[-1]
+    lead = x.shape[:-1]
+    if m == n:
+        return x
+    if m > n:
+        return x.reshape(*lead, 2, m // n, n // 2).sum(dim=-2).reshape(*lead, n) * math.sqrt(n / m)
+    return torch.cat([x.reshape(*lead, 2, m // 2)] * (n // m), dim=-1).reshape(*lead, n) * math.sqrt(m / n)
+
+
+_XMIMIC_V6_SIDE_PTS = [
+    ("ankle_roll_link", (x, y, -0.03), 0.005)
+    for x, y in ((-0.05, 0.025), (-0.05, -0.025), (0.12, 0.03), (0.12, -0.03))
+] + [
+    ("knee_link", (0.02, 0.0, 0.0), 0.05),
+    ("knee_link", (0.02, 0.0, -0.12), 0.04),
+    ("hip_roll_link", (0.03, 0.0, -0.05), 0.07),
+    ("shoulder_yaw_link", (0.0, 0.0, -0.05), 0.04),
+    ("elbow_link", (0.0, 0.0, -0.01), 0.04),
+    ("wrist_yaw_link", (0.03, 0.0, 0.0), 0.035),
+]
+_XMIMIC_V6_MID_PTS = [
+    ("pelvis", (0.0, 0.0, -0.08), 0.06),
+    ("torso_link", (0.03, 0.0, 0.18), 0.09),
+    ("torso_link", (0.0, 0.0, 0.43), 0.09),
+]
+_XMIMIC_V6_PBODY_FR = (1, 2, 3, 5, 7, 10)
+_XMIMIC_V6_PBODY_P = 23
+_XMIMIC_V6_PBODY_NEAR = 0.03
+
+
+class _XMimicV6PolicyBody(nn.Module):
+    """Exact PyTorch mirror of xmimic_v6/xmimic/pi_body.py (23-point local-pelvis FK)."""
+
+    def __init__(self, kin: Any, part: int, default_q: Sequence[float], device: torch.device):
+        super().__init__()
+        self.kin = kin
+        self.far = part in (1, 2)
+        self.near = part in (1, 3)
+        self.J = len(default_q)
+        names = list(kin.body_names)
+        pts = [(names.index("left_" + b), off, r) for b, off, r in _XMIMIC_V6_SIDE_PTS]
+        pts += [(names.index("right_" + b), (x, -y, z), r) for b, (x, y, z), r in _XMIMIC_V6_SIDE_PTS]
+        pts += [(names.index(b), off, r) for b, off, r in _XMIMIC_V6_MID_PTS]
+        self.body_idx = [p[0] for p in pts]
+        self.register_buffer("q0", torch.tensor(list(default_q), dtype=torch.float32, device=device))
+        self.register_buffer("off", torch.tensor([p[1] for p in pts], dtype=torch.float32, device=device))
+        self.register_buffer("r", torch.tensor([p[2] for p in pts], dtype=torch.float32, device=device))
+        self.register_buffer("fr_idx", torch.tensor([f - 1 for f in _XMIMIC_V6_PBODY_FR], dtype=torch.long, device=device))
+
+    def points(self, q: torch.Tensor, qd: torch.Tensor, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        lead = q.shape[:-1]
+        n = int(math.prod(lead)) if lead else 1
+        q_f = q.reshape(n, self.J).float()
+        qd_f = qd.reshape(n, self.J).float()
+        w_f = w.reshape(n, 3).float()
+        dev = q_f.device
+        zero = torch.zeros((n, 3), dtype=torch.float32, device=dev)
+        eye = torch.eye(3, dtype=torch.float32, device=dev).unsqueeze(0).expand(n, 3, 3)
+        p, R, v, om = self.kin.forward(zero, eye, zero, w_f, q_f, qd_f, all_bodies=True)
+        pb = p[:, self.body_idx, :]
+        Rb = R[:, self.body_idx, :, :]
+        vb = v[:, self.body_idx, :]
+        omb = om[:, self.body_idx, :]
+        d = (Rb * self.off.unsqueeze(0).unsqueeze(2)).sum(dim=-1)
+        xp = (pb + d).reshape(*lead, _XMIMIC_V6_PBODY_P, 3)
+        vp = (vb + torch.cross(omb, d, dim=-1)).reshape(*lead, _XMIMIC_V6_PBODY_P, 3)
+        return xp, vp
+
+    def goal(self, goal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        lead = goal.shape[:-1]
+        J = self.J
+        g_all = goal.reshape(*lead, -1, 15 + 2 * J)
+        g = g_all.index_select(-2, self.fr_idx)
+        c1 = g[..., 3:9:2]
+        c2 = g[..., 4:9:2]
+        up = torch.stack((c1[..., 2], c2[..., 2], c1[..., 0] * c2[..., 1] - c1[..., 1] * c2[..., 0]), dim=-1)
+        x, v = self.points(g[..., 15 : 15 + J], 10.0 * g[..., 15 + J :], g[..., 12:15])
+        h = g[..., 2:3] + (x * up.unsqueeze(-2)).sum(dim=-1) - self.r
+        h = h - h.amin(dim=(-2, -1), keepdim=True)
+        xf = x.reshape(*x.shape[:-2], 3 * _XMIMIC_V6_PBODY_P)
+        vf = v.reshape(*v.shape[:-2], 3 * _XMIMIC_V6_PBODY_P)
+        f = torch.cat((xf / 0.3, vf, h / 0.3, torch.exp(-h / _XMIMIC_V6_PBODY_NEAR)), dim=-1)
+        return f.reshape(*lead, 8 * _XMIMIC_V6_PBODY_P * len(_XMIMIC_V6_PBODY_FR)), f[..., 0, :]
+
+    def now(self, o: torch.Tensor, first: torch.Tensor) -> torch.Tensor:
+        J = self.J
+        x, v = self.points(o[..., :J] + self.q0, o[..., J : 2 * J], o[..., 2 * J : 2 * J + 3])
+        up = -o[..., 2 * J + 3 : 2 * J + 6].unsqueeze(-2)
+        h = (x * up).sum(dim=-1) - self.r
+        h = h - h.amin(dim=-1, keepdim=True)
+        xf = x.reshape(*x.shape[:-2], 3 * _XMIMIC_V6_PBODY_P)
+        vf = v.reshape(*v.shape[:-2], 3 * _XMIMIC_V6_PBODY_P)
+        p3 = 3 * _XMIMIC_V6_PBODY_P
+        e = torch.cat(((xf - 0.3 * first[..., :p3]) / 0.1, vf - first[..., p3 : 2 * p3]), dim=-1)
+        return torch.cat((torch.clamp(e, -5.0, 5.0), h / 0.3, torch.exp(-h / _XMIMIC_V6_PBODY_NEAR), first), dim=-1)
 
 
 class _XMimicV4Policy(nn.Module):
-    """Exact PyTorch mirror of XMimic v4 JAX Policy (xmimic/nets.py pi_encode + pi_apply)."""
+    """Exact PyTorch mirror of XMimic v4 & v6 JAX Policy (pi_encode + pi_apply + pi_skip + pi_body + prior)."""
 
     def __init__(
         self,
@@ -850,6 +976,11 @@ class _XMimicV4Policy(nn.Module):
         ref_offset: int = 15,
         default_q: Sequence[float] | None = None,
         alpha: Sequence[float] | None = None,
+        pi_skip: int = 0,
+        pi_res: bool = False,
+        pbody: _XMimicV6PolicyBody | None = None,
+        action_prior_rho: float = 0.0,
+        kd_over_kp: Sequence[float] | None = None,
     ):
         super().__init__()
         if pi_act not in _XMIMIC_ACTS:
@@ -857,6 +988,10 @@ class _XMimicV4Policy(nn.Module):
         self.pi_act_name = str(pi_act)
         self.act_fn = _XMIMIC_ACTS[self.pi_act_name]
         self.ref_off = int(ref_offset)
+        self.pi_skip_dims = 73 * int(pi_skip)
+        self.pi_res = bool(pi_res)
+        self.pbody = pbody
+        self.action_prior_rho = float(action_prior_rho)
 
         self.enc = nn.ModuleList(
             [_XMimicV4Layer(layer, is_last=(i == len(enc_layers) - 1)) for i, layer in enumerate(enc_layers)]
@@ -874,21 +1009,48 @@ class _XMimicV4Policy(nn.Module):
 
         q0 = default_joint_pos_list() if default_q is None else list(default_q)
         al = [action_scale(n) for n in G1_JOINT_NAMES] if alpha is None else list(alpha)
+        kk = (
+            [_kd(motor_of(n)[2]) / _kp(motor_of(n)[2]) for n in G1_JOINT_NAMES]
+            if kd_over_kp is None
+            else list(kd_over_kp)
+        )
         self.register_buffer("ref_q0", torch.tensor(q0, dtype=torch.float32))
         self.register_buffer("ref_alpha", torch.tensor(al, dtype=torch.float32))
+        self.register_buffer("ref_kd_over_kp", torch.tensor(kk, dtype=torch.float32))
 
-    def _run_mlp(self, layers: nn.ModuleList, x: torch.Tensor, *, bf16_mm: bool) -> torch.Tensor:
+    def _run_mlp(self, layers: nn.ModuleList, x: torch.Tensor, *, bf16_mm: bool, res: bool = False) -> torch.Tensor:
         h = x
-        for layer in layers:
-            h = layer(h, self.act_fn, bf16_mm=bf16_mm)
+        for i, layer in enumerate(layers):
+            prev = h
+            h = layer(h, self.act_fn, bf16_mm=bf16_mm, gate_src=x)
+            if res and i > 0 and (not layer.is_last):
+                h = h + _xmimic_fold(prev, layer.out_dim)
         return h
 
     def forward(self, obs_hist: torch.Tensor, goal: torch.Tensor, *, bf16_mm: bool = True) -> torch.Tensor:
         o = self.obs_norm(obs_hist).flatten(-2)
-        z = torch.tanh(self._run_mlp(self.enc, self.goal_norm(goal), bf16_mm=bf16_mm))
-        a = self._run_mlp(self.dec, torch.cat((z, o), dim=-1), bf16_mm=bf16_mm)
-        q_ref = goal[..., self.ref_off : self.ref_off + a.shape[-1]]
-        return a + (q_ref - self.ref_q0) / self.ref_alpha
+        g_n = self.goal_norm(goal)
+        if self.pbody is not None:
+            far_f, first_f = self.pbody.goal(goal)
+        else:
+            far_f, first_f = None, None
+        enc_in = torch.cat((g_n, far_f), dim=-1) if (self.pbody is not None and self.pbody.far and far_f is not None) else g_n
+        z = torch.tanh(self._run_mlp(self.enc, enc_in, bf16_mm=bf16_mm, res=False))
+        if self.pi_skip_dims > 0:
+            z = torch.cat((z, g_n[..., : self.pi_skip_dims]), dim=-1)
+        if self.pbody is not None and self.pbody.near and first_f is not None:
+            dec_in = torch.cat((z, o, self.pbody.now(obs_hist[..., -1, :], first_f)), dim=-1)
+        else:
+            dec_in = torch.cat((z, o), dim=-1)
+        a = self._run_mlp(self.dec, dec_in, bf16_mm=bf16_mm, res=self.pi_res)
+        J = a.shape[-1]
+        q_ref = goal[..., self.ref_off : self.ref_off + J]
+        if self.action_prior_rho > 0.0:
+            qd_ref = goal[..., self.ref_off + J : self.ref_off + 2 * J] * 10.0
+            prior = (q_ref - self.ref_q0 + self.action_prior_rho * self.ref_kd_over_kp * qd_ref) / self.ref_alpha
+        else:
+            prior = (q_ref - self.ref_q0) / self.ref_alpha
+        return a + prior
 
 
 # ============================================================================
@@ -2238,14 +2400,18 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
         # Strictly verify ZERO privileged observation leakage!
         goal_frame_dim = 73 if goal_rel_pos_full6d else 68
         hist_total_dim = obs_hist * 99 if obs_ori_hist else (obs_hist * 93 + 6)
-        expected_deployable_dim = hist_total_dim + goal_steps * goal_frame_dim
+        base_deployable_dim = hist_total_dim + goal_steps * goal_frame_dim
+        use_pi_body = bool(cargs.get("actor_pi_body", cfg.get("use_pi_body", False))) or (
+            input_dim == base_deployable_dim + 224
+        )
+        expected_deployable_dim = base_deployable_dim + (224 if use_pi_body else 0)
         if actor_obs_mode != "deployable" or input_dim != expected_deployable_dim:
             if not allow_non_deployable:
                 raise ValueError(
                     f"Privileged observation leakage guard tripped for {ckpt_path}: "
                     f"actor_obs_mode={actor_obs_mode!r}, input_dim={input_dim}, "
                     f"expected deployable dim={expected_deployable_dim} "
-                    f"(obs_hist={obs_hist}, obs_ori_hist={obs_ori_hist}, "
+                    f"(obs_hist={obs_hist}, obs_ori_hist={obs_ori_hist}, use_pi_body={use_pi_body}, "
                     f"goal_steps={goal_steps}, goal_rel_pos_full6d={goal_rel_pos_full6d}). "
                     f"All benchmarked actors must be 100% deployable!"
                 )
@@ -2266,6 +2432,12 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
             obs_ori_hist=obs_ori_hist,
             goal_rel_pos_full6d=goal_rel_pos_full6d,
         )
+        self.use_pi_body = use_pi_body
+        self.pi_body_fn = None
+        if self.use_pi_body:
+            from gsac.pi_body import G1LocalPiBodyTorch
+
+            self.pi_body_fn = G1LocalPiBodyTorch(device=device)
         self.action_range = action_range
         self.action_prior_rho = float(cargs.get("action_prior_rho", cfg.get("action_prior_rho", 0.0)))
         kd_over_kp = torch.tensor(
@@ -2288,11 +2460,12 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
 
         sym_tag = "_sym" if emb_norm == "rms" else ""
         ge_tag = f"_ge{actor.goal_enc_dim}" if actor.goal_enc_dim > 0 else ""
+        pb_tag = "_pibody" if self.use_pi_body else ""
         if actor.is_pyramid and actor.hidden_dims is not None:
             trunk_tag = "pyr" + "x".join(str(d) for d in actor.hidden_dims)
         else:
             trunk_tag = f"h{actor.hidden_dim}b{len(actor.encoder)}"
-        self.policy_type = f"{method}/flashsac{sym_tag}{ge_tag}_{trunk_tag}_{ori_mode}"
+        self.policy_type = f"{method}/flashsac{sym_tag}{ge_tag}{pb_tag}_{trunk_tag}_{ori_mode}"
         self.actor_key = akey
         self.resolved_policy_mode = resolved
         self._action_tanh_buf = torch.empty((self.num_envs, action_dim), dtype=torch.float32, device=device)
@@ -2307,7 +2480,24 @@ class FlashSACMethodAdapter(_NablaStyleBaseAdapter):
         else:
             hist_flat = self._compute_proprio_and_push(R, w_world, q, qd)
         g_ref = self._compute_goal_ref_73d(f) if self.goal_rel_pos_full6d else self._compute_goal_ref_68d(f)
-        raw = torch.cat((hist_flat, g_ref), dim=-1) if self.obs_ori_hist else torch.cat((hist_flat, ori6, g_ref), dim=-1)
+        if self.use_pi_body:
+            assert self.pi_body_fn is not None
+            Rt = R.transpose(-1, -2)
+            w_loc = matvec(Rt, w_world)
+            up_rob = R[..., 2, :]
+            clip_end = self.motion.clip_end[self.motion.clip_id[f]]
+            f1 = torch.minimum(f + 1, clip_end)
+            _, ref_R, _, ref_w_world, ref_q, ref_qd = self.motion.ref_state(f1)
+            w_ref_loc = matvec(ref_R.transpose(-1, -2), ref_w_world)
+            up_ref = ref_R[..., 2, :]
+            pi_b = self.pi_body_fn.compute(q, qd, w_loc, up_rob, ref_q, ref_qd, w_ref_loc, up_ref)
+            raw = (
+                torch.cat((hist_flat, pi_b, g_ref), dim=-1)
+                if self.obs_ori_hist
+                else torch.cat((hist_flat, ori6, pi_b, g_ref), dim=-1)
+            )
+        else:
+            raw = torch.cat((hist_flat, g_ref), dim=-1) if self.obs_ori_hist else torch.cat((hist_flat, ori6, g_ref), dim=-1)
         aobs = self.obs_norm.apply_fwd_copy(raw) if self.obs_norm is not None else raw
 
         prev_tf32 = torch.backends.cuda.matmul.allow_tf32
@@ -2502,13 +2692,20 @@ class XMimicV4Adapter(PolicyAdapter):
 
         z_dim = int(enc_layers[-1]["b"].shape[0])
         dec_in = int(dec_layers[0]["w"].shape[0])
-        assert (dec_in - z_dim) % obs_dim == 0, (
-            f"XMimicV4Adapter dec_in={dec_in}, z_dim={z_dim}, obs_dim={obs_dim} inconsistent"
+        pi_skip = int(cargs.get("pi_skip", 0) or 0)
+        pi_body = int(cargs.get("pi_body", 0) or 0)
+        pi_res = bool(int(cargs.get("pi_res", 0) or 0))
+        action_prior_rho = float(cargs.get("action_prior_rho", 0.0) or 0.0)
+        pbody_dec_dim = (16 * _XMIMIC_V6_PBODY_P) if pi_body in (1, 3) else 0
+        dec_extra = z_dim + 73 * pi_skip + pbody_dec_dim
+        assert (dec_in - dec_extra) % obs_dim == 0, (
+            f"XMimic adapter dec_in={dec_in}, dec_extra={dec_extra} (z={z_dim}, skip={pi_skip}, pi_body={pi_body}), "
+            f"obs_dim={obs_dim} inconsistent"
         )
-        inferred_hist = (dec_in - z_dim) // obs_dim
+        inferred_hist = (dec_in - dec_extra) // obs_dim
         self.hist_len = int(cargs.get("hist", inferred_hist))
         assert self.hist_len == inferred_hist, (
-            f"XMimicV4Adapter meta hist={self.hist_len} != weight-inferred hist={inferred_hist}"
+            f"XMimic meta hist={self.hist_len} != weight-inferred hist={inferred_hist}"
         )
         act_dim = int(dec_layers[-1]["b"].shape[0])
         assert act_dim == NUM_JOINTS, f"XMimicV4Adapter expects act_dim={NUM_JOINTS}, got {act_dim}"
@@ -2516,10 +2713,13 @@ class XMimicV4Adapter(PolicyAdapter):
         sim2real_flag = bool(cargs.get("sim2real", 0))
         self.obs_mode = str(cargs.get("obs_mode", "tilt" if sim2real_flag else "default"))
         if self.obs_mode not in ("default", "tilt"):
-            raise ValueError(f"Unsupported XMimic v4 obs_mode={self.obs_mode!r}")
+            raise ValueError(f"Unsupported XMimic obs_mode={self.obs_mode!r}")
         self.settled_starts = bool(cargs.get("settled_starts", 1 if sim2real_flag else 0))
         pi_act = str(cargs.get("pi_act", "elu"))
         pi_norm = str(cargs.get("pi_norm", "none"))
+        self.pi_body_mode = pi_body
+        self.pi_skip_frames = pi_skip
+        self.action_prior_rho = action_prior_rho
 
         # Clean policy_mode metadata from filename / meta
         fname = ckpt_path.name.lower()
@@ -2534,6 +2734,11 @@ class XMimicV4Adapter(PolicyAdapter):
             self.resolved_policy_mode = "ema_only_in_ckpt" if policy_mode == "online" else "ema"
             self.actor_key = "npz_ema"
 
+        pbody_mod = (
+            _XMimicV6PolicyBody(self.mdp.kin, pi_body, default_joint_pos_list(), device)
+            if pi_body > 0
+            else None
+        )
         self.policy = _XMimicV4Policy(
             enc_layers=enc_layers,
             dec_layers=dec_layers,
@@ -2545,6 +2750,10 @@ class XMimicV4Adapter(PolicyAdapter):
             ref_offset=15,
             default_q=default_joint_pos_list(),
             alpha=[action_scale(n) for n in G1_JOINT_NAMES],
+            pi_skip=pi_skip,
+            pi_res=pi_res,
+            pbody=pbody_mod,
+            action_prior_rho=action_prior_rho,
         ).to(device)
         self.policy.eval()
 
@@ -2585,7 +2794,11 @@ class XMimicV4Adapter(PolicyAdapter):
         settled_tag = "_settled" if self.settled_starts else ""
         norm_tag = f"_{pi_norm}" if pi_norm != "none" else ""
         act_tag = f"_{pi_act}" if pi_act != "elu" else ""
-        self.policy_type = f"xmimic_v4/mlp_{self.obs_mode}{settled_tag}{norm_tag}{act_tag}"
+        pb_tag = f"_pb{self.pi_body_mode}" if self.pi_body_mode > 0 else ""
+        sk_tag = f"_sk{self.pi_skip_frames}" if self.pi_skip_frames > 0 else ""
+        pr_tag = f"_rho{self.action_prior_rho:g}" if self.action_prior_rho > 0.0 else ""
+        ver_tag = "xmimic_v6" if (self.pi_body_mode > 0 or self.pi_skip_frames > 0 or self.action_prior_rho > 0.0) else "xmimic_v4"
+        self.policy_type = f"{ver_tag}/mlp_{self.obs_mode}{settled_tag}{norm_tag}{act_tag}{pb_tag}{sk_tag}{pr_tag}"
         self.uses_residual_action = True
         self.obs_hist = torch.zeros((self.num_envs, self.hist_len, obs_dim), device=device)
         self.fresh = torch.ones((self.num_envs,), dtype=torch.bool, device=device)
@@ -2887,7 +3100,7 @@ def build_adapter(
         return BlinkMimic2Adapter(env, ckpt_path, policy_mode, device)
     if method == "instanttrack":
         return InstantTrackAdapter(env, ckpt_path, policy_mode, device)
-    if method == "xmimic_v4":
+    if method in ("xmimic_v4", "xmimic_v6"):
         return XMimicV4Adapter(env, ckpt_path, policy_mode, device)
     if method == "nablapo_latest":
         return NablaPOLatestMethodAdapter(

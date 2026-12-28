@@ -7,6 +7,7 @@
 #include "g1_fast_ops.cu"
 #include "g1_bones_fk.cu"
 #include "g1_step_fuse_v5.cu"
+#include "g1_pi_body.cu"
 
 // Chained forward physics + 32-link kinematics in ONE C ABI call (zero host sync, CUDA-Graph-safe)
 extern "C" int g1_launch_step_kin_fwd(

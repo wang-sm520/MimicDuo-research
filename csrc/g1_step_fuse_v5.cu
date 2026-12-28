@@ -588,8 +588,9 @@ k_pack_post_and_mux_v5_t(const __grid_constant__ StepPackMuxArgs a) {
     }
 
     // 7. Goal ref (goal_steps * 68) -> cobs & aobs (skip completely if done_k && !WRITE_APOST && !WRITE_CPOST!)
+    // Use a.aobs_dim - a.goal_steps * 68 so optional decoder-side pi_body (224D) sits cleanly before goal_ref!
     __shared__ float s_gtail[WPB][16][10];
-    const int a_gref_off = h_off + a.anc_a_dim;
+    const int a_gref_off = a.aobs_dim - a.goal_steps * 68;
     if (WRITE_APOST || WRITE_CPOST || !done_k) {
         if (a.bones_ref != nullptr) {
             const float q0_lane = (lane < G1_NU) ? __ldg(&a.bm->q0[lane]) : 0.0f;

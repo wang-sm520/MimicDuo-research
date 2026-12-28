@@ -137,6 +137,18 @@ MBERR_MAP: SymMap = cat_maps(
     PJ_MAP,                                           # e_q    [29]    = 29D
 )  # 239D
 
+# Deployable local-pelvis 14-body FK decoder features (Tier-1 #2, 224D)
+PI_BODY_MAP: SymMap = cat_maps(
+    _body_block_map((1.0, -1.0, 1.0)),   # e_pos     [14, 3] = 42D
+    _body_block_map((1.0, -1.0, 1.0)),   # e_vel     [14, 3] = 42D
+    _body_block_map((1.0,)),             # h_rob     [14]    = 14D
+    _body_block_map((1.0,)),             # close_rob [14]    = 14D
+    _body_block_map((1.0, -1.0, 1.0)),   # x_ref     [14, 3] = 42D
+    _body_block_map((1.0, -1.0, 1.0)),   # v_ref     [14, 3] = 42D
+    _body_block_map((1.0,)),             # h_ref     [14]    = 14D
+    _body_block_map((1.0,)),             # close_ref [14]    = 14D
+)  # 224D
+
 
 def build_aobs_map(
     actor_obs_mode: str,
@@ -145,16 +157,18 @@ def build_aobs_map(
     *,
     obs_ori_hist: bool = False,
     goal_rel_pos_full6d: bool = False,
+    use_pi_body: bool = False,
 ) -> SymMap:
     hist_unit = PROPRIO_ORI_MAP if obs_ori_hist else PROPRIO_MAP
     goal_unit = GOAL_FRAME_73D_MAP if goal_rel_pos_full6d else GOAL_FRAME_MAP
     hist_maps = [hist_unit] * int(obs_hist)
     goal_maps = [goal_unit] * int(goal_steps)
+    pi_maps = [PI_BODY_MAP] if use_pi_body else []
     if actor_obs_mode == "deployable":
         if obs_ori_hist:
-            return cat_maps(*hist_maps, *goal_maps)
-        return cat_maps(*hist_maps, ANCHOR_ORI_MAP, *goal_maps)
-    return cat_maps(*hist_maps, ANCHOR_REL_MAP, ROOT_ERR_MAP, *goal_maps)
+            return cat_maps(*hist_maps, *pi_maps, *goal_maps)
+        return cat_maps(*hist_maps, ANCHOR_ORI_MAP, *pi_maps, *goal_maps)
+    return cat_maps(*hist_maps, ANCHOR_REL_MAP, ROOT_ERR_MAP, *pi_maps, *goal_maps)
 
 
 build_obs_perm_sign = build_aobs_map
@@ -333,6 +347,7 @@ def build_actor_sym_specs(
     goal_dim: int = 0,
     goal_enc_dim: int = 0,
     goal_enc_hidden: Sequence[int] = (),
+    goal_skip_dim: int = 0,
     hidden_dims: Sequence[int] | None = None,
 ) -> list[tuple[SymMap | None, SymMap, str]]:
     """Build exact parameter symmetry specs matching ``FastActor`` parameter registration order.
@@ -351,7 +366,9 @@ def build_actor_sym_specs(
     if goal_enc_dim > 0:
         assert goal_dim > 0, f"goal_dim must be > 0 when goal_enc_dim={goal_enc_dim}"
         prop_dim = len(in_map[0]) - int(goal_dim)
+        direct_dim = prop_dim + int(goal_skip_dim)
         prop_map, goal_map = split_sym_map(in_map, prop_dim)
+        direct_map = split_sym_map(in_map, direct_dim)[0] if direct_dim < len(in_map[0]) else in_map
         if emb_is_rms:
             specs.append((None, goal_map, "norm"))
         else:
@@ -367,7 +384,7 @@ def build_actor_sym_specs(
         sz = swap_map(int(goal_enc_dim))
         specs.append((prev_map, sz, "weight"))  # goal_enc.out_w
         specs.append((None, sz, "bias"))        # goal_enc.out_bias
-        trunk_in_map = cat_maps(prop_map, sz)
+        trunk_in_map = cat_maps(direct_map, sz)
     else:
         trunk_in_map = in_map
 

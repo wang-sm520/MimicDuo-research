@@ -1,0 +1,190 @@
+{
+  "title": "KDA-v3 Stage-2 RTX 5090 Profiler & Kernel Optimizer Summary",
+  "target_repo": "/home/user/ws/locomotion/mbrl/GSAC_tier1_v2",
+  "modified_files": [
+    "/home/user/ws/locomotion/mbrl/GSAC_tier1_v2/gsac/sym_fast_ops.py",
+    "/home/user/ws/locomotion/mbrl/GSAC_tier1_v2/gsac/fast_kernels.py",
+    "/home/user/ws/locomotion/mbrl/GSAC_tier1_v2/gsac/fast_nets.py",
+    "/home/user/ws/locomotion/mbrl/GSAC_tier1_v2/tests/test_tier1_v2.py"
+  ],
+  "phaseA_solo_59g0_waterfall_json": "/home/user/ws/locomotion/mbrl/GSAC_tier1_sidebranch_stage/kda_v3/waterfall_summary.json",
+  "phaseA_solo_59g0_nsys_H24_json": "/home/user/ws/locomotion/mbrl/GSAC_tier1_sidebranch_stage/kda_v3/nsys_w3_champ_H24.json",
+  "phaseA_solo_59g0_nsys_H12_json": "/home/user/ws/locomotion/mbrl/GSAC_tier1_sidebranch_stage/kda_v3/nsys_w3_champ_H12.json",
+  "phaseB_86g1_sm120_abab_json": "/home/user/ws/locomotion/mbrl/GSAC_tier1_sidebranch_stage/kda_v3/abab_86_rtx6000d_sm120.json",
+  "phaseB_59g0_rtx5090_sm120_abab_json": "/home/user/ws/locomotion/mbrl/GSAC_tier1_sidebranch_stage/kda_v3/abab_59_rtx5090_sm120.json",
+  "phaseB_59g0_opt123_waterfall_json": "/home/user/ws/locomotion/mbrl/GSAC_tier1_sidebranch_stage/kda_v3/waterfall_opt123_59.json",
+  "phaseA_solo_59g0_summary": {
+    "W0_v2_base_H24_ms": 24.214,
+    "W1_plus_piBody_ms": 25.071,
+    "W2_plus_piSkip3_ms": 25.857,
+    "W3_plus_muonIn_ms": 27.000,
+    "W4a_plus_whiteIn10_ms": 27.429,
+    "W4b_plus_whiteFull10_ms": 28.500,
+    "W4c_whiteFull100_ms": 28.000,
+    "W5a_plus_HLG_vU4_ms": 30.786,
+    "W5b_plus_HLG_vU3_ms": 30.071,
+    "W5c_plus_HLG_vU2_ms": 29.500,
+    "W6_w3champ_full_H24_ms": 30.000,
+    "W7_w3champ_full_H12_ms": 18.357,
+    "warm_startup_H24_s": 7.18,
+    "warm_startup_H12_s": 6.91,
+    "nvml_H24_base": {
+      "power_mean_w": 502.6,
+      "tdp_mean_pct": 87.4,
+      "sw_power_cap_pct": 83.3,
+      "sm_mean_mhz": 2822.0,
+      "util_mean_pct": 99.0,
+      "temp_max_c": 59.0
+    },
+    "nsys_H24_it66": {
+      "gpu_span_ms": 30.123,
+      "kernel_sum_ms": 43.483,
+      "actor_opt_serial_tail_ms": 2.799,
+      "actor_opt_serial_tail_kernels": 655,
+      "critic_s7_sum_ms": 12.970,
+      "refresh_whitening_span_ms": 6.478,
+      "refresh_whitening_kernels": 629,
+      "refresh_whitening_idle_ms": 1.085,
+      "pi_body_total_ms": 0.680
+    }
+  },
+  "phaseB_optimizations": {
+    "OPT-1": {
+      "name": "Unified Fused Z_2 Eigenblock Whitened NorMuon (Sym-Swap + SymEigenBasis Input + 3-Stream CUDA-Graph DAG)",
+      "parity_max_dW_abs_err": 4.437e-5,
+      "parity_min_dW_cos": 0.999364,
+      "parity_Z2_sym_leak": 1.49e-8,
+      "sm120_actor_pack_step_ms_before_nsys": 2.799,
+      "sm120_actor_pack_step_ms_after_6000d_serial": 0.732,
+      "sm120_muon_groups_us_serial_vs_3stream": [563.9, 412.2]
+    },
+    "OPT-2": {
+      "name": "Exact Sym-Hadamard 2x Half-Width GEMMs + Rowwise Sym-FP8 v_mid + Fused Even-Head for HL-Gauss 32-Atom Critic",
+      "parity_loss_abs_err": 9.894e-5,
+      "parity_all_g_fp32_max_err": 1.324e-4,
+      "parity_all_g_fp32_cos": 0.9999806,
+      "solo_59g0_H24_vU3_ms": [30.000, 28.214],
+      "solo_59g0_H24_vU3_delta_ms": -1.786,
+      "solo_59g0_H24_vU3_power_w": [502.6, 477.0],
+      "solo_59g0_H24_vU3_sw_power_cap_pct": [83.3, 18.8],
+      "solo_59g0_H24_vU4_ms": [30.786, 28.643],
+      "solo_59g0_H24_vU4_delta_ms": -2.143,
+      "solo_59g0_H12_vU3_ms": [18.357, 17.214],
+      "solo_59g0_H12_vU3_delta_ms": -1.143
+    },
+    "OPT-3": {
+      "name": "Multi-Stream CUDA-Graphed Direct-Eigenblock refresh_whitening()",
+      "parity_graph_captured": true,
+      "baseline_nsys_span_ms": 6.478,
+      "sm120_6000d_graph_replay_ms": 2.965,
+      "solo_59g0_14chol_graph_microbench_ms": 1.552
+    },
+    "combined_OPT123_86g1_sm120_ABAB": {
+      "gpu": "NVIDIA RTX 6000D (sm_120, idle g1, 0% power-capped @ 2415 MHz)",
+      "H24_A_base_ms": 31.583,
+      "H24_B_kda3_ms": 28.167,
+      "H24_delta_ms": -3.416,
+      "H24_speedup": 1.121,
+      "H24_power_w": [352.8, 341.6],
+      "H12_A_base_ms": 19.167,
+      "H12_B_kda3_ms": 16.125,
+      "H12_delta_ms": -3.042,
+      "H12_speedup": 1.189,
+      "H12_power_w": [357.6, 347.2],
+      "H24_vU4_A_base_ms": 32.417,
+      "H24_vU4_B_kda3_ms": 28.833,
+      "H24_vU4_delta_ms": -3.584
+    },
+    "combined_OPT123_59g0_rtx5090_ABBA": {
+      "gpu": "NVIDIA GeForce RTX 5090 (sm_120, solo idle 59:g0, 575W TDP, 0.0% thermal throttle)",
+      "w3_champ_H24": {
+        "A_base_ms": 30.071,
+        "B_kda3_ms": 25.965,
+        "delta_ms": -4.106,
+        "speedup": 1.1581,
+        "power_w": [499.34, 490.78],
+        "sw_power_cap_pct": [83.3, 50.0],
+        "sm_mean_mhz": [2823.9, 2820.0],
+        "warm_startup_B_s": 7.33
+      },
+      "w3_champ_H12": {
+        "A_base_ms": 18.322,
+        "B_kda3_ms": 14.929,
+        "delta_ms": -3.393,
+        "speedup": 1.2273,
+        "power_w": [502.58, 497.72],
+        "sw_power_cap_pct": [84.5, 71.4],
+        "sm_mean_mhz": [2822.6, 2817.1],
+        "warm_startup_B_s": 7.08
+      },
+      "v3_champ_frozen_H24": {
+        "flags": "--pi-white 0.2 --pi-white-every 10 --pi-white-in-only --actor-wd 0.0 --critic-dist hlg --num-atoms 32 --v-updates 3",
+        "A_base_ms": 28.965,
+        "B_kda3_ms": 25.786,
+        "delta_ms": -3.179,
+        "speedup": 1.1233,
+        "delta_vs_pre_kda3_w3champ_ms": -4.285,
+        "speedup_vs_pre_kda3_w3champ": 1.1662,
+        "power_w": [510.34, 493.22],
+        "sw_power_cap_pct": [94.5, 43.3],
+        "sm_mean_mhz": [2820.6, 2820.0],
+        "warm_startup_B_s": 7.17
+      },
+      "v3_champ_frozen_H12": {
+        "flags": "--pi-white 0.2 --pi-white-every 10 --pi-white-in-only --actor-wd 0.0 --critic-dist hlg --num-atoms 32 --v-updates 3",
+        "A_base_ms": 17.142,
+        "B_kda3_ms": 14.714,
+        "delta_ms": -2.428,
+        "speedup": 1.1650,
+        "delta_vs_pre_kda3_w3champ_ms": -3.608,
+        "speedup_vs_pre_kda3_w3champ": 1.2452,
+        "power_w": [519.51, 497.75],
+        "sw_power_cap_pct": [94.5, 87.5],
+        "sm_mean_mhz": [2818.2, 2813.0],
+        "warm_startup_B_s": 6.94
+      },
+      "w3_H24_vU4": {
+        "A_base_ms": 30.786,
+        "B_kda3_ms": 26.571,
+        "delta_ms": -4.215,
+        "speedup": 1.1586,
+        "power_w": [512.75, 505.72],
+        "sw_power_cap_pct": [89.5, 100.0],
+        "warm_startup_B_s": 7.24
+      }
+    }
+  },
+  "measured_solo_59g0_rtx5090_OPT123_e2e": {
+    "note": "Exact steady-state E2E projections from directly measured solo 59:g0 RTX 5090 fresh-process ABBA (abab_59_rtx5090_sm120.json): warm H12 launch->it=1 + 2000*H12 + 2.0s H24 recapture@it=2000 + (N-2000)*H24 (pure train wall-clock; add ~2-4s in formal runs for periodic ckpt I/O).",
+    "v3_champ_frozen": {
+      "H12_ms_it": 14.714,
+      "H24_vU3_ms_it": 25.786,
+      "warm_startup_H12_s": 6.94,
+      "e2e_it4000_s": 89.9,
+      "e2e_it4000_vs_xmimic_v6_86p72s": 1.04,
+      "e2e_it4700_s": 108.0,
+      "e2e_it4700_vs_xmimic_v6_86p72s": 1.25,
+      "e2e_it5400_s": 126.0,
+      "e2e_it5400_vs_xmimic_v6_86p72s": 1.45,
+      "iters_in_15min_e2e": 35414
+    },
+    "w3_champ_full_white": {
+      "H12_ms_it": 14.929,
+      "H24_vU3_ms_it": 25.965,
+      "H24_vU4_ms_it": 26.571,
+      "warm_startup_H12_s": 7.08,
+      "e2e_it4000_s": 90.9,
+      "e2e_it4000_vs_xmimic_v6_86p72s": 1.05,
+      "e2e_it4700_s": 109.0,
+      "e2e_it4700_vs_xmimic_v6_86p72s": 1.26,
+      "e2e_it5400_s": 127.2,
+      "e2e_it5400_vs_xmimic_v6_86p72s": 1.47,
+      "iters_in_15min_e2e": 35162
+    }
+  },
+  "sync_and_tests": {
+    "59_rtx5090_sm120": "synced (gsac/ + tests/) & 13/13 pytest PASSED + 18-leg solo 59:g0 fresh-process ABBA PASSED (all 8 GPUs verified 100% idle afterwards)",
+    "86_rtx6000d_sm120": "synced (gsac/ + tests/) & 13/13 pytest PASSED + full H12->H24 sapo_train smoke & 11-leg ABBA PASSED",
+    "841_45_rtx4090_sm89": "synced (gsac/ + tests/) & all KDA-v3 parity tests PASSED"
+  }
+}
