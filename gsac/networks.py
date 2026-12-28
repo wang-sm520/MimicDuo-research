@@ -256,87 +256,90 @@ class FlashSACActor(nn.Module):
         if not (0.0 <= self.action_head_beta <= 1.0):
             raise ValueError(f"action_head_beta must be in [0, 1], got {self.action_head_beta}")
 
-        # Optional Goal-Encoder Bottleneck: splits aobs = [proprio_part, goal_part]
-        # Optional direct goal skip (`goal_skip_dim > 0`): feeds leading goal frames directly alongside z!
-        self.goal_enc_dim = int(goal_enc_dim)
-        if self.goal_enc_dim > 0:
-            self.goal_dim = int(goal_dim)
-            assert 0 < self.goal_dim < self.input_dim, (
-                f"goal_dim={self.goal_dim} must satisfy 0 < goal_dim < input_dim ({self.input_dim}) "
-                f"when goal_enc_dim={self.goal_enc_dim}"
-            )
-            self.prop_dim = self.input_dim - self.goal_dim
-            self.goal_skip_dim = int(goal_skip_dim)
-            assert 0 <= self.goal_skip_dim <= self.goal_dim, (
-                f"goal_skip_dim={self.goal_skip_dim} must be in [0, goal_dim={self.goal_dim}]"
-            )
-            self.direct_dim = self.prop_dim + self.goal_skip_dim
-            self.goal_enc_hidden = _normalize_int_tuple(goal_enc_hidden)
-            self.goal_enc: GoalBottleneckEncoder | None = GoalBottleneckEncoder(
-                goal_dim=self.goal_dim,
-                hidden_dims=self.goal_enc_hidden,
-                enc_dim=self.goal_enc_dim,
-                emb_norm_type=self.emb_norm_type,
-                norm_type=norm_type,
-                act=act,
-            )
-            self.trunk_in_dim = self.direct_dim + self.goal_enc_dim
-        else:
-            self.goal_dim = 0
-            self.goal_skip_dim = 0
-            self.goal_enc_hidden = ()
-            self.prop_dim = self.input_dim
-            self.direct_dim = self.input_dim
-            self.goal_enc = None
-            self.trunk_in_dim = self.input_dim
+        # Build submodules directly on target `device` so nn.init.orthogonal_ runs on GPU (~5x faster startup!)
+        _target_dev = torch.device(device)
+        with torch.device(_target_dev):
+            # Optional Goal-Encoder Bottleneck: splits aobs = [proprio_part, goal_part]
+            # Optional direct goal skip (`goal_skip_dim > 0`): feeds leading goal frames directly alongside z!
+            self.goal_enc_dim = int(goal_enc_dim)
+            if self.goal_enc_dim > 0:
+                self.goal_dim = int(goal_dim)
+                assert 0 < self.goal_dim < self.input_dim, (
+                    f"goal_dim={self.goal_dim} must satisfy 0 < goal_dim < input_dim ({self.input_dim}) "
+                    f"when goal_enc_dim={self.goal_enc_dim}"
+                )
+                self.prop_dim = self.input_dim - self.goal_dim
+                self.goal_skip_dim = int(goal_skip_dim)
+                assert 0 <= self.goal_skip_dim <= self.goal_dim, (
+                    f"goal_skip_dim={self.goal_skip_dim} must be in [0, goal_dim={self.goal_dim}]"
+                )
+                self.direct_dim = self.prop_dim + self.goal_skip_dim
+                self.goal_enc_hidden = _normalize_int_tuple(goal_enc_hidden)
+                self.goal_enc: GoalBottleneckEncoder | None = GoalBottleneckEncoder(
+                    goal_dim=self.goal_dim,
+                    hidden_dims=self.goal_enc_hidden,
+                    enc_dim=self.goal_enc_dim,
+                    emb_norm_type=self.emb_norm_type,
+                    norm_type=norm_type,
+                    act=act,
+                )
+                self.trunk_in_dim = self.direct_dim + self.goal_enc_dim
+            else:
+                self.goal_dim = 0
+                self.goal_skip_dim = 0
+                self.goal_enc_hidden = ()
+                self.prop_dim = self.input_dim
+                self.direct_dim = self.input_dim
+                self.goal_enc = None
+                self.trunk_in_dim = self.input_dim
 
-        # Trunk: classic SimBa ResNet OR Asymmetric Pyramid MLP (e.g. [2048, 1024, 512, 256])
-        hd_tuple = _normalize_int_tuple(hidden_dims) if hidden_dims is not None else ()
-        if hd_tuple:
-            self.is_pyramid = True
-            self.hidden_dims: tuple[int, ...] | None = hd_tuple
-            self.hidden_dim = int(hd_tuple[0])
-            self.out_hidden_dim = int(hd_tuple[-1])
-            self.embedder = FlashSACEmbedder(self.trunk_in_dim, self.hidden_dim, norm_type=self.emb_norm_type)
-            self.emb_act_norm: nn.Module | None = make_unit_norm(self.hidden_dim, norm_type=norm_type)
-            self.encoder = nn.ModuleList([])
-            self.pyramid: nn.ModuleList | None = nn.ModuleList(
-                [
-                    PyramidLayer(hd_tuple[i], hd_tuple[i + 1], norm_type=norm_type, act=act)
-                    for i in range(len(hd_tuple) - 1)
-                ]
-            )
-        else:
-            self.is_pyramid = False
-            self.hidden_dims = None
-            self.hidden_dim = int(hidden_dim)
-            self.out_hidden_dim = int(hidden_dim)
-            self.embedder = FlashSACEmbedder(self.trunk_in_dim, self.hidden_dim, norm_type=self.emb_norm_type)
-            self.emb_act_norm = None
-            self.encoder = nn.ModuleList(
-                [FlashSACBlock(self.hidden_dim, norm_type=norm_type, act=act) for _ in range(num_blocks)]
-            )
-            self.pyramid = None
+            # Trunk: classic SimBa ResNet OR Asymmetric Pyramid MLP (e.g. [2048, 1024, 512, 256])
+            hd_tuple = _normalize_int_tuple(hidden_dims) if hidden_dims is not None else ()
+            if hd_tuple:
+                self.is_pyramid = True
+                self.hidden_dims: tuple[int, ...] | None = hd_tuple
+                self.hidden_dim = int(hd_tuple[0])
+                self.out_hidden_dim = int(hd_tuple[-1])
+                self.embedder = FlashSACEmbedder(self.trunk_in_dim, self.hidden_dim, norm_type=self.emb_norm_type)
+                self.emb_act_norm: nn.Module | None = make_unit_norm(self.hidden_dim, norm_type=norm_type)
+                self.encoder = nn.ModuleList([])
+                self.pyramid: nn.ModuleList | None = nn.ModuleList(
+                    [
+                        PyramidLayer(hd_tuple[i], hd_tuple[i + 1], norm_type=norm_type, act=act)
+                        for i in range(len(hd_tuple) - 1)
+                    ]
+                )
+            else:
+                self.is_pyramid = False
+                self.hidden_dims = None
+                self.hidden_dim = int(hidden_dim)
+                self.out_hidden_dim = int(hidden_dim)
+                self.embedder = FlashSACEmbedder(self.trunk_in_dim, self.hidden_dim, norm_type=self.emb_norm_type)
+                self.emb_act_norm = None
+                self.encoder = nn.ModuleList(
+                    [FlashSACBlock(self.hidden_dim, norm_type=norm_type, act=act) for _ in range(num_blocks)]
+                )
+                self.pyramid = None
 
-        self.post_norm = UnitRMSNorm(self.out_hidden_dim)
-        self.predictor = NormalTanhPolicy(
-            hidden_dim=self.out_hidden_dim,
-            action_dim=action_dim,
-            log_std_min=log_std_min,
-            log_std_max=log_std_max,
-            mean_scale=mean_scale,
-            std_bias_init=std_bias_init,
-        )
+            self.post_norm = UnitRMSNorm(self.out_hidden_dim)
+            self.predictor = NormalTanhPolicy(
+                hidden_dim=self.out_hidden_dim,
+                action_dim=action_dim,
+                log_std_min=log_std_min,
+                log_std_max=log_std_max,
+                mean_scale=mean_scale,
+                std_bias_init=std_bias_init,
+            )
 
-        self.noise_zeta_mu = float(noise_zeta_mu)
-        self.noise_zeta_max = int(noise_zeta_max)
-        ns = torch.arange(1, self.noise_zeta_max + 1, dtype=torch.float32)
-        pmf = ns.pow(-self.noise_zeta_mu)
-        self.register_buffer("zeta_cdf", torch.cumsum(pmf / pmf.sum(), dim=0))
-        self.register_buffer("_noise", torch.zeros(0), persistent=False)
-        self.register_buffer("_repeat_count", torch.zeros(0, dtype=torch.int32), persistent=False)
-        self.register_buffer("_repeat_target", torch.zeros(0, dtype=torch.int32), persistent=False)
-        self.register_buffer("_rng_counter", torch.zeros(1, dtype=torch.int64), persistent=False)
+            self.noise_zeta_mu = float(noise_zeta_mu)
+            self.noise_zeta_max = int(noise_zeta_max)
+            ns = torch.arange(1, self.noise_zeta_max + 1, dtype=torch.float32)
+            pmf = ns.pow(-self.noise_zeta_mu)
+            self.register_buffer("zeta_cdf", torch.cumsum(pmf / pmf.sum(), dim=0))
+            self.register_buffer("_noise", torch.zeros(0), persistent=False)
+            self.register_buffer("_repeat_count", torch.zeros(0, dtype=torch.int32), persistent=False)
+            self.register_buffer("_repeat_target", torch.zeros(0, dtype=torch.int32), persistent=False)
+            self.register_buffer("_rng_counter", torch.zeros(1, dtype=torch.int64), persistent=False)
         self._rng_seed: int = 0
         self._weight_sync_cache: tuple[int, list[torch.Tensor], list[torch.Tensor]] | None = None
         self._renormalizer: RowRenormalizer | None = None
@@ -815,33 +818,35 @@ class FlashSACDoubleCritic(nn.Module):
         self.critic_type = str(critic_type)
         self.zero_init_head = bool(zero_init_head)
 
-        self.embedder = EnsembleEmbedder(num_qs, input_dim, hidden_dim, norm_type=self.emb_norm_type)
-        self.encoder = nn.ModuleList(
-            [
-                EnsembleBlock(num_qs, hidden_dim, norm_type=norm_type, act=act)
-                for _ in range(num_blocks)
-            ]
-        )
-        self.post_norm = EnsembleUnitRMSNorm(num_qs, hidden_dim)
-        if self.critic_type == "c51":
-            self.predictor: nn.Module = EnsembleCategoricalValue(
-                num_ensemble=num_qs,
-                hidden_dim=hidden_dim,
-                num_bins=num_bins,
-                min_v=min_v,
-                max_v=max_v,
-                dist_type=self.critic_dist,
-                zero_init=self.zero_init_head,
+        _target_dev = torch.device(device)
+        with torch.device(_target_dev):
+            self.embedder = EnsembleEmbedder(num_qs, input_dim, hidden_dim, norm_type=self.emb_norm_type)
+            self.encoder = nn.ModuleList(
+                [
+                    EnsembleBlock(num_qs, hidden_dim, norm_type=norm_type, act=act)
+                    for _ in range(num_blocks)
+                ]
             )
-        elif self.critic_type == "scalar":
-            self.predictor = EnsembleScalarValue(num_ensemble=num_qs, hidden_dim=hidden_dim)
-            if self.zero_init_head:
-                with torch.no_grad():
-                    self.predictor.value_w.weight.zero_()
-                    self.predictor.value_bias.zero_()
-                self.predictor.value_w._skip_renorm = True  # type: ignore[attr-defined]
-        else:
-            raise ValueError(f"Unsupported critic_type {self.critic_type!r}; expected 'c51' or 'scalar'")
+            self.post_norm = EnsembleUnitRMSNorm(num_qs, hidden_dim)
+            if self.critic_type == "c51":
+                self.predictor: nn.Module = EnsembleCategoricalValue(
+                    num_ensemble=num_qs,
+                    hidden_dim=hidden_dim,
+                    num_bins=num_bins,
+                    min_v=min_v,
+                    max_v=max_v,
+                    dist_type=self.critic_dist,
+                    zero_init=self.zero_init_head,
+                )
+            elif self.critic_type == "scalar":
+                self.predictor = EnsembleScalarValue(num_ensemble=num_qs, hidden_dim=hidden_dim)
+                if self.zero_init_head:
+                    with torch.no_grad():
+                        self.predictor.value_w.weight.zero_()
+                        self.predictor.value_bias.zero_()
+                    self.predictor.value_w._skip_renorm = True  # type: ignore[attr-defined]
+            else:
+                raise ValueError(f"Unsupported critic_type {self.critic_type!r}; expected 'c51' or 'scalar'")
 
         self._renormalizer: RowRenormalizer | None = None
         self.to(device)
@@ -1559,6 +1564,7 @@ class G1TrackingTask:
         obs_ori_hist: bool = False,
         goal_rel_pos_full6d: bool = False,
         use_pi_body: bool = False,
+        async_ref_h2d: bool = False,
     ):
         self.device = torch.device(device)
         self.nablamimic_dir = Path(nablamimic_dir).resolve()
@@ -1621,7 +1627,9 @@ class G1TrackingTask:
         if bones_pt is not None:
             from nablamimic_pt.bones_motion import BonesMotionLibGPU
 
-            self.bones_lib: Any = BonesMotionLibGPU(bones_pt, device=self.device, q0_np=consts["q0"])
+            self.bones_lib: Any = BonesMotionLibGPU(
+                bones_pt, device=self.device, q0_np=consts["q0"], async_ref_h2d=bool(async_ref_h2d)
+            )
             self.is_bones = True
             self.clip_names: list[str] = self.bones_lib.names
             self.starts_np = self.bones_lib.starts_np

@@ -19,6 +19,7 @@ import ctypes
 import inspect
 import math
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -2007,6 +2008,43 @@ def build_mirror_bin_map(bones_lib: Any) -> tuple[torch.Tensor, torch.Tensor, in
     return m_bin.contiguous(), m_has.contiguous(), len(pairs)
 
 
+def save_curriculum_cache(
+    bones_lib: Any,
+    out_path: str | Path,
+    *,
+    seed: int = 0,
+    clusters: int = 1024,
+    iters: int = 12,
+) -> Path:
+    """Precompute and save exact bit-identical reference clusters & mirror-twin map for instant startup."""
+    if hasattr(bones_lib, "wait_ref_ready"):
+        bones_lib.wait_ref_ready()
+    c_off, c_size, c_ord = compute_bones_reference_clusters(bones_lib, clusters=clusters, iters=iters, seed=seed)
+    m_bin, m_has, n_pairs = build_mirror_bin_map(bones_lib)
+    p = Path(out_path).resolve()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "format": "bones_curr_cache_v1",
+        "n_clips": int(bones_lib.n_clips),
+        "n_bins": int(bones_lib.n_bins),
+        "n_frames": int(bones_lib.n_frames),
+        "names_sha256": str(getattr(bones_lib, "names_sha256", "")),
+        "seed": int(seed),
+        "clusters": int(clusters),
+        "iters": int(iters),
+        "cluster_offset": c_off.cpu(),
+        "cluster_size": c_size.cpu(),
+        "cluster_order": c_ord.cpu(),
+        "mirror_bin": m_bin.cpu(),
+        "mirror_has": m_has.cpu(),
+        "n_mirror_pairs": int(n_pairs),
+    }
+    tmp = p.with_suffix(".pt.tmp")
+    torch.save(payload, tmp)
+    tmp.replace(p)
+    return p
+
+
 class RealPhysicsCarryBank:
     """Compact hashed per-bin real-physics carried-state bank (~27 MB VRAM, 100% CUDA-Graph-safe)."""
 
@@ -2171,6 +2209,7 @@ class BonesFailureCurriculum:
         tier1_stage2_scale: float = 1.0,
         stage2_start_iter: int = -1,
         stage2_ramp_iters: int = -1,
+        curriculum_cache_pt: str | Path | None = None,
     ):
         self.lib = bones_lib
         self.device = bones_lib.device
@@ -2251,21 +2290,67 @@ class BonesFailureCurriculum:
         self.bin_clip = bones_lib.bin_clip_i32
         self.nonempty = self.bin_valid_len > 0
 
-        # 1. Type-balanced 1024-cluster base coverage (anti-forgetting!)
+        # 1 & 2. Type-balanced 1024-cluster base coverage + Mirror-twin pooling (fast cached load if verified!)
         t0 = time.perf_counter()
-        self.cluster_offset, self.cluster_size, self.cluster_order = compute_bones_reference_clusters(
-            bones_lib, clusters=1024, iters=12, seed=seed
-        )
-        self.n_clusters = int(self.cluster_size.shape[0])
-        self.cluster_size_f = self.cluster_size.float()
+        cache_p: Path | None = None
+        if curriculum_cache_pt:
+            cand = Path(curriculum_cache_pt)
+            if cand.is_file():
+                cache_p = cand
+        elif getattr(bones_lib, "source_dir", None) is not None:
+            cand = Path(bones_lib.source_dir) / f"curr_cache_seed{int(seed)}.pt"
+            if cand.is_file():
+                cache_p = cand
 
-        # 2. Mirror-twin pooling (64,722 pairs on BONES-SEED)
-        self.mirror_bin, self.mirror_has, self.n_mirror_pairs = build_mirror_bin_map(bones_lib)
-        print(
-            f"[BonesFailureCurriculum] built {self.n_clusters} reference clusters & {self.n_mirror_pairs} mirror pairs "
-            f"across {self.n_bins:,} bins in {time.perf_counter() - t0:.2f}s",
-            flush=True,
-        )
+        loaded_cache = False
+        if cache_p is not None:
+            try:
+                cc = torch.load(cache_p, map_location="cpu", weights_only=False)
+                sha_ok = (
+                    (not cc.get("names_sha256"))
+                    or (not getattr(bones_lib, "names_sha256", ""))
+                    or (str(cc["names_sha256"]) == str(bones_lib.names_sha256))
+                )
+                if (
+                    cc.get("format") == "bones_curr_cache_v1"
+                    and int(cc.get("n_clips", -1)) == self.n_clips
+                    and int(cc.get("n_bins", -1)) == self.n_bins
+                    and int(cc.get("seed", -1)) == int(seed)
+                    and int(cc.get("clusters", -1)) == 1024
+                    and int(cc.get("iters", -1)) == 12
+                    and sha_ok
+                ):
+                    self.cluster_offset = cc["cluster_offset"].to(dev).contiguous()
+                    self.cluster_size = cc["cluster_size"].to(dev).contiguous()
+                    self.cluster_order = cc["cluster_order"].to(dev).contiguous()
+                    self.n_clusters = int(self.cluster_size.shape[0])
+                    self.cluster_size_f = self.cluster_size.float()
+                    self.mirror_bin = cc["mirror_bin"].to(dev).contiguous()
+                    self.mirror_has = cc["mirror_has"].to(dev).contiguous()
+                    self.n_mirror_pairs = int(cc["n_mirror_pairs"])
+                    loaded_cache = True
+                    print(
+                        f"[BonesFailureCurriculum] loaded cached {self.n_clusters} clusters & {self.n_mirror_pairs} mirror pairs "
+                        f"across {self.n_bins:,} bins in {time.perf_counter() - t0:.3f}s ({cache_p.name})",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"[BonesFailureCurriculum] curriculum cache load failed ({exc}), rebuilding...", flush=True)
+
+        if not loaded_cache:
+            if hasattr(bones_lib, "wait_ref_ready"):
+                bones_lib.wait_ref_ready()
+            self.cluster_offset, self.cluster_size, self.cluster_order = compute_bones_reference_clusters(
+                bones_lib, clusters=1024, iters=12, seed=seed
+            )
+            self.n_clusters = int(self.cluster_size.shape[0])
+            self.cluster_size_f = self.cluster_size.float()
+            self.mirror_bin, self.mirror_has, self.n_mirror_pairs = build_mirror_bin_map(bones_lib)
+            print(
+                f"[BonesFailureCurriculum] built {self.n_clusters} reference clusters & {self.n_mirror_pairs} mirror pairs "
+                f"across {self.n_bins:,} bins in {time.perf_counter() - t0:.2f}s",
+                flush=True,
+            )
 
         # 3. Decayed per-bin evidence tensors (~55 MB VRAM)
         nb = self.n_bins
@@ -4065,6 +4150,273 @@ class _ExamFastActor:
         return raw
 
 
+class _ExamSymFastActor:
+    """KDA-v4 Exact 2x Half-Width Sym-Hadamard (+ optional Rowwise Sym-FP8 @ M>=8192) Exam Actor.
+
+    Uses `FastActor`'s exact `SymEigenBasis` & `Sym-Hadamard` weight layout to cut Exam neural
+    FLOPs 2.0x in BF16 (exact math identity) and up to 2.9x with hybrid Rowwise Sym-FP8 on large
+    buckets (`M >= 8192`, `emb/pyr0/pyr1` in FP8 + `pyr2` in BF16). Fixed-address buffers keep
+    all bucketed Exam CUDA graphs valid across rounds.
+    """
+
+    @staticmethod
+    def can_accelerate(fast_actor: Any | None) -> bool:
+        return bool(
+            _HAS_TRITON
+            and fast_actor is not None
+            and getattr(fast_actor, "use_sym_fast_gemm", False)
+            and getattr(fast_actor, "is_pyramid", False)
+            and getattr(fast_actor, "has_goal_enc", False)
+            and getattr(fast_actor, "_trunk_basis", None) is not None
+            and getattr(fast_actor, "_goal_basis", None) is not None
+            and len(getattr(fast_actor, "_ge_idx", ())) > 0
+        )
+
+    @staticmethod
+    def arch_signature(fast_actor: Any, W: int, use_fp8: bool) -> tuple[Any, ...]:
+        return (
+            "sym_exam_v4",
+            int(W),
+            bool(use_fp8),
+            int(fast_actor.in_dim),
+            int(fast_actor.trunk_in_dim),
+            int(fast_actor.goal_dim),
+            int(fast_actor.goal_enc_dim),
+            tuple(int(d) for d in fast_actor.goal_enc_hidden),
+            tuple(int(d) for d in (fast_actor.hidden_dims or ())),
+            int(fast_actor.a_dim),
+        )
+
+    def __init__(self, fast_actor: Any, W: int, use_fp8: bool, device: torch.device):
+        from .sym_fast_ops import (
+            fused_goal_tanh_emb_rms_sym_fwd,
+            fused_obs_norm_split_ge_rms_sym_fwd,
+            quant_rows_to_fp8,
+            unit_ln_fwd_sym,
+            unit_ln_fwd_sym_fp8,
+            unit_rms_fwd_sym_to_primal,
+        )
+
+        self._fn_split_ge = fused_obs_norm_split_ge_rms_sym_fwd
+        self._fn_gt_emb = fused_goal_tanh_emb_rms_sym_fwd
+        self._fn_uln = unit_ln_fwd_sym
+        self._fn_uln_fp8 = unit_ln_fwd_sym_fp8
+        self._fn_post_rms = unit_rms_fwd_sym_to_primal
+        self._fn_qrows = quant_rows_to_fp8
+
+        self.W = int(W)
+        self.device = device
+        _cc_ok = (
+            device.type == "cuda"
+            and hasattr(torch, "float8_e4m3fn")
+            and hasattr(torch, "_scaled_mm")
+            and torch.cuda.get_device_capability(device) >= (8, 9)
+        )
+        self.use_fp8 = bool(use_fp8 and _cc_ok)
+        self.sig = self.arch_signature(fast_actor, W, self.use_fp8)
+        self.tb = fast_actor._trunk_basis
+        self.gb = fast_actor._goal_basis
+        self.prop_dim = int(fast_actor.prop_dim)
+        self.direct_dim = int(fast_actor.direct_dim)
+        self.goal_dim = int(fast_actor.goal_dim)
+        self.goal_enc_dim = int(fast_actor.goal_enc_dim)
+        self.trunk_in_dim = int(fast_actor.trunk_in_dim)
+        self.hidden_dims = tuple(int(d) for d in fast_actor.hidden_dims)
+        self.goal_enc_hidden = tuple(int(d) for d in fast_actor.goal_enc_hidden)
+        self.a_dim = int(fast_actor.a_dim)
+        self.has_obs_norm = True  # fused directly inside _fn_split_ge!
+
+        # Fixed-address inference buffers (1D-backed slices -> 100% contiguous [2, M, d//2] for EVERY bucket M <= W!)
+        self.x_in = torch.empty((W, self.trunk_in_dim), dtype=torch.bfloat16, device=device)
+        self.g_x_in = torch.empty((W, self.goal_dim), dtype=torch.bfloat16, device=device)
+        self.g_in_p = torch.empty((W, self.gb.d_plus_pad), dtype=torch.bfloat16, device=device)
+        self.g_in_m = torch.empty((W, self.gb.d_minus_pad), dtype=torch.bfloat16, device=device)
+        self.g_in_r = torch.empty((W,), dtype=torch.float32, device=device)
+        self._g_z_flat = [torch.empty((2 * W * (d // 2),), dtype=torch.bfloat16, device=device) for d in self.goal_enc_hidden]
+        self._g_a_flat = [torch.empty((2 * W * (d // 2),), dtype=torch.bfloat16, device=device) for d in self.goal_enc_hidden]
+        self._z_raw_flat = torch.empty((2 * W * (self.goal_enc_dim // 2),), dtype=torch.bfloat16, device=device)
+        self.z_fp32 = torch.empty((W, self.goal_enc_dim), dtype=torch.float32, device=device)
+
+        self.x_p = torch.empty((W, self.tb.d_plus_pad), dtype=torch.bfloat16, device=device)
+        self.x_m = torch.empty((W, self.tb.d_minus_pad), dtype=torch.bfloat16, device=device)
+        self.emb_r = torch.empty((W,), dtype=torch.float32, device=device)
+        self._p_z_flat = [torch.empty((2 * W * (d // 2),), dtype=torch.bfloat16, device=device) for d in self.hidden_dims]
+        self._p_a_flat = [torch.empty((2 * W * (d // 2),), dtype=torch.bfloat16, device=device) for d in self.hidden_dims]
+        self.h_post = torch.empty((W, self.hidden_dims[-1]), dtype=torch.bfloat16, device=device)
+        self.raw_out_buf = torch.empty((W, self.a_dim), dtype=torch.bfloat16, device=device)
+        self.mean_w = torch.empty((self.hidden_dims[-1], self.a_dim), dtype=torch.bfloat16, device=device)
+        self.mean_bias = torch.empty((self.a_dim,), dtype=torch.float32, device=device)
+        self.mean_scale = float(fast_actor.mean_scale)
+        self.action_head_beta = float(fast_actor.action_head_beta)
+
+        # Fixed-address FP8 buffers (used only on large buckets M >= 8192 for emb, pyr0, pyr1!)
+        if self.use_fp8:
+            self.xp_fp8 = torch.empty((W, self.tb.d_plus_pad), dtype=torch.float8_e4m3fn, device=device)
+            self.xm_fp8 = torch.empty((W, self.tb.d_minus_pad), dtype=torch.float8_e4m3fn, device=device)
+            self.s_xp = torch.empty((W, 1), dtype=torch.float32, device=device)
+            self.s_xm = torch.empty((W, 1), dtype=torch.float32, device=device)
+            self._pa_fp8_flat = [
+                torch.empty((2 * W * (d // 2),), dtype=torch.float8_e4m3fn, device=device)
+                for d in self.hidden_dims[:-1]
+            ]
+            self._s_pa_flat = [torch.empty((2 * W,), dtype=torch.float32, device=device) for _ in self.hidden_dims[:-1]]
+            self.emb_wp_fp8 = torch.empty_like(fast_actor._emb_wp, dtype=torch.float8_e4m3fn)
+            self.emb_wm_fp8 = torch.empty_like(fast_actor._emb_wm, dtype=torch.float8_e4m3fn)
+            self.emb_sp = torch.ones((1, fast_actor._emb_wp.shape[0]), dtype=torch.float32, device=device)
+            self.emb_sm = torch.ones((1, fast_actor._emb_wm.shape[0]), dtype=torch.float32, device=device)
+            self.pyr_w_fp8 = [torch.empty_like(t, dtype=torch.float8_e4m3fn) for t in fast_actor._pyr_w_pm]
+            self.pyr_ws = [
+                torch.ones((2, 1, t.shape[1]), dtype=torch.float32, device=device) for t in fast_actor._pyr_w_pm
+            ]
+
+        self._fa = fast_actor
+        self._obs_norm: Any | None = None
+        self.sync_weights(fast_actor, obs_norm=fast_actor.obs_norm)
+
+    @torch.no_grad()
+    def sync_weights(self, fast_actor: Any, obs_norm: Any | None = None) -> None:
+        self._fa = fast_actor
+        self._obs_norm = obs_norm if obs_norm is not None else fast_actor.obs_norm
+        w32 = fast_actor.pack.param_views_fp32
+        w16 = fast_actor.pack.param_views_bf16
+        self.mean_w.copy_(w16[fast_actor._i_mean_w].t())
+        self.mean_bias.copy_(w32[fast_actor._i_mean_b])
+        self.mean_scale = float(fast_actor.mean_scale)
+        self.action_head_beta = float(fast_actor.action_head_beta)
+        if self.use_fp8:
+            self._fn_qrows(fast_actor._emb_wp, self.emb_wp_fp8, self.emb_sp)
+            self._fn_qrows(fast_actor._emb_wm, self.emb_wm_fp8, self.emb_sm)
+            for k in range(len(fast_actor._pyr_w_pm)):
+                self._fn_qrows(fast_actor._pyr_w_pm[k], self.pyr_w_fp8[k], self.pyr_ws[k])
+
+    @torch.no_grad()
+    def forward_raw_mean(self, x_in: torch.Tensor) -> torch.Tensor:
+        M = int(x_in.shape[0])
+        fa = self._fa
+        w32 = fa.pack.param_views_fp32
+        self._fn_split_ge(
+            x_in,
+            self._obs_norm,
+            w32[fa._i_ge_in_w],
+            self.gb,
+            self.x_in[:M],
+            self.g_x_in[:M],
+            self.g_in_p[:M],
+            self.g_in_m[:M],
+            self.g_in_r[:M],
+            prop_dim=self.prop_dim,
+            direct_dim=self.direct_dim,
+            goal_dim=self.goal_dim,
+            trunk_in_dim=self.trunk_in_dim,
+        )
+        g_z0 = self._g_z_flat[0][: 2 * M * (self.goal_enc_hidden[0] // 2)].view(2, M, self.goal_enc_hidden[0] // 2)
+        g_a_prev = self._g_a_flat[0][: 2 * M * (self.goal_enc_hidden[0] // 2)].view(2, M, self.goal_enc_hidden[0] // 2)
+        torch.mm(self.g_in_p[:M], fa._ge0_wp.t(), out=g_z0[0])
+        torch.mm(self.g_in_m[:M], fa._ge0_wm.t(), out=g_z0[1])
+        ge0 = fa._ge_idx[0]
+        self._fn_uln(g_z0, w32[ge0["ln_w"]], w32[ge0["ln_b"]], g_a_prev, None, None, act_silu=True)
+        for i in range(1, len(fa._ge_idx)):
+            ge = fa._ge_idx[i]
+            hd = self.goal_enc_hidden[i] // 2
+            g_zi = self._g_z_flat[i][: 2 * M * hd].view(2, M, hd)
+            g_ai = self._g_a_flat[i][: 2 * M * hd].view(2, M, hd)
+            torch.bmm(g_a_prev, fa._ge_w_pm[i - 1].transpose(1, 2), out=g_zi)
+            self._fn_uln(g_zi, w32[ge["ln_w"]], w32[ge["ln_b"]], g_ai, None, None, act_silu=True)
+            g_a_prev = g_ai
+        z_raw_pm = self._z_raw_flat[: 2 * M * (self.goal_enc_dim // 2)].view(2, M, self.goal_enc_dim // 2)
+        torch.bmm(g_a_prev, fa._ge_out_w_pm.transpose(1, 2), out=z_raw_pm)
+        self._fn_gt_emb(
+            z_raw_pm,
+            w32[fa._i_ge_out_b],
+            w32[fa._i_emb_ln_w],
+            self.tb,
+            self.z_fp32[:M],
+            self.x_in[:M],
+            self.x_p[:M],
+            self.x_m[:M],
+            self.emb_r[:M],
+            prop_dim=self.direct_dim,
+            z_dim=self.goal_enc_dim,
+            trunk_in_dim=self.trunk_in_dim,
+        )
+
+        # Hybrid FP8 strictly when M >= 8192 (where sm_120 FP8 TC beats BF16; pyr2 256x128 stays BF16!)
+        n_pyr = len(fa._pyr_idx)
+        hd0 = self.hidden_dims[0] // 2
+        pz0 = self._p_z_flat[0][: 2 * M * hd0].view(2, M, hd0)
+        if self.use_fp8 and M >= 8192:
+            self._fn_qrows(self.x_p[:M], self.xp_fp8[:M], self.s_xp[:M])
+            self._fn_qrows(self.x_m[:M], self.xm_fp8[:M], self.s_xm[:M])
+            torch._scaled_mm(
+                self.xp_fp8[:M], self.emb_wp_fp8.t(), scale_a=self.s_xp[:M], scale_b=self.emb_sp,
+                out_dtype=torch.bfloat16, use_fast_accum=True, out=pz0[0],
+            )
+            torch._scaled_mm(
+                self.xm_fp8[:M], self.emb_wm_fp8.t(), scale_a=self.s_xm[:M], scale_b=self.emb_sm,
+                out_dtype=torch.bfloat16, use_fast_accum=True, out=pz0[1],
+            )
+            cur_is_fp8 = True
+            pa_fp8_cur = self._pa_fp8_flat[0][: 2 * M * hd0].view(2, M, hd0)
+            spa_cur = self._s_pa_flat[0][: 2 * M].view(2, M, 1)
+            pa_bf16_cur = self._p_a_flat[0][: 2 * M * hd0].view(2, M, hd0)
+            self._fn_uln_fp8(
+                pz0.unsqueeze(0),
+                w32[fa._i_emb_act_ln_w].unsqueeze(0),
+                w32[fa._i_emb_act_ln_b].unsqueeze(0),
+                pa_fp8_cur.unsqueeze(0),
+                spa_cur.unsqueeze(0),
+                act_silu=True,
+            )
+            for k, pi in enumerate(fa._pyr_idx):
+                hd_next = self.hidden_dims[k + 1] // 2
+                pz_next = self._p_z_flat[k + 1][: 2 * M * hd_next].view(2, M, hd_next)
+                if cur_is_fp8:
+                    for pm in (0, 1):
+                        torch._scaled_mm(
+                            pa_fp8_cur[pm], self.pyr_w_fp8[k][pm].t(),
+                            scale_a=spa_cur[pm], scale_b=self.pyr_ws[k][pm],
+                            out_dtype=torch.bfloat16, use_fast_accum=True, out=pz_next[pm],
+                        )
+                else:
+                    torch.bmm(pa_bf16_cur, fa._pyr_w_pm[k].transpose(1, 2), out=pz_next)
+                next_use_fp8 = (k + 1 < n_pyr) and (self.hidden_dims[k + 1] >= 1024)
+                if next_use_fp8:
+                    pa_fp8_cur = self._pa_fp8_flat[k + 1][: 2 * M * hd_next].view(2, M, hd_next)
+                    spa_cur = self._s_pa_flat[k + 1][: 2 * M].view(2, M, 1)
+                    self._fn_uln_fp8(
+                        pz_next.unsqueeze(0),
+                        w32[pi["ln_w"]].unsqueeze(0),
+                        w32[pi["ln_b"]].unsqueeze(0),
+                        pa_fp8_cur.unsqueeze(0),
+                        spa_cur.unsqueeze(0),
+                        act_silu=True,
+                    )
+                    cur_is_fp8 = True
+                else:
+                    pa_bf16_cur = self._p_a_flat[k + 1][: 2 * M * hd_next].view(2, M, hd_next)
+                    self._fn_uln(pz_next, w32[pi["ln_w"]], w32[pi["ln_b"]], pa_bf16_cur, None, None, act_silu=True)
+                    cur_is_fp8 = False
+            pa_last = pa_bf16_cur
+        else:
+            torch.mm(self.x_p[:M], fa._emb_wp.t(), out=pz0[0])
+            torch.mm(self.x_m[:M], fa._emb_wm.t(), out=pz0[1])
+            pa_cur = self._p_a_flat[0][: 2 * M * hd0].view(2, M, hd0)
+            self._fn_uln(pz0, w32[fa._i_emb_act_ln_w], w32[fa._i_emb_act_ln_b], pa_cur, None, None, act_silu=True)
+            for k, pi in enumerate(fa._pyr_idx):
+                hd_next = self.hidden_dims[k + 1] // 2
+                pz_next = self._p_z_flat[k + 1][: 2 * M * hd_next].view(2, M, hd_next)
+                pa_next = self._p_a_flat[k + 1][: 2 * M * hd_next].view(2, M, hd_next)
+                torch.bmm(pa_cur, fa._pyr_w_pm[k].transpose(1, 2), out=pz_next)
+                self._fn_uln(pz_next, w32[pi["ln_w"]], w32[pi["ln_b"]], pa_next, None, None, act_silu=True)
+                pa_cur = pa_next
+            pa_last = pa_cur
+
+        self._fn_post_rms(pa_last, w32[fa._i_post_w], self.h_post[:M], self.emb_r[:M])
+        raw = self.raw_out_buf[:M]
+        torch.mm(self.h_post[:M], self.mean_w, out=raw)
+        return raw
+
+
 class G1CudaFullLibraryExam:
     """Real-physics full-129,487-clip exam using G1CUDA (4x5ms, zero noise, nominal friction, frame 0)."""
 
@@ -4093,6 +4445,7 @@ class G1CudaFullLibraryExam:
         incremental: bool = False,
         near_thresh: float = 0.35,
         rot_period: int = 8,
+        first_frac: float = 1.0,
         anchor_pelvis: bool | None = None,
         obs_ori_hist: bool | None = None,
         goal_rel_pos_full6d: bool | None = None,
@@ -4129,6 +4482,8 @@ class G1CudaFullLibraryExam:
         self.incremental = bool(incremental)
         self.near_thresh = float(near_thresh)
         self.rot_period = max(int(rot_period), 1)
+        self.first_frac = float(min(max(first_frac, 0.05), 1.0))
+        self.first_k_slices = 1 if self.first_frac >= 0.999 else max(2, int(round(1.0 / self.first_frac)))
         self.exam_round: int = 0
         self._engine_supports_anchor_pelvis = (
             "anchor_pelvis" in inspect.signature(G1TaskEngine.__init__).parameters
@@ -4181,6 +4536,7 @@ class G1CudaFullLibraryExam:
         # Lazily allocated fixed-address exam workspace & cached refill_every-step CUDA graph
         self._ws_cache: dict[str, Any] | None = None
         self._fast_actor_cache: _ExamFastActor | None = None
+        self._sym_fast_actor_cache: _ExamSymFastActor | None = None
         self._exam_graph: torch.cuda.CUDAGraph | None = None
         self._exam_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self._exam_buckets: list[int] = []
@@ -4324,7 +4680,19 @@ class G1CudaFullLibraryExam:
         r = self.exam_round if round_idx is None else int(round_idx)
         use_inc = self.incremental if incremental is None else bool(incremental)
         all_clips = torch.arange(n_clips, dtype=torch.int64, device=dev)
-        if (not use_inc) or force_full or (r == 0) or (not bool(self.clip_seen.all().item())):
+        if (not use_inc) or force_full:
+            return all_clips, False
+        if self.first_k_slices > 1 and (r == 0 or (not bool(self.clip_seen.all().item()))):
+            # Pair-aligned stratified slice so mirror twins (2i, 2i+1) stay together & 100% of clips are covered in first_k_slices rounds!
+            k_sl = self.first_k_slices
+            slice_mask = ((all_clips // 2) % k_sl) == (r % k_sl)
+            if r == 0:
+                todo = all_clips[slice_mask]
+                return (todo, False) if todo.numel() > 0 else (all_clips, False)
+            todo_mask = slice_mask | (self.clip_danger_ratio >= self.near_thresh)
+            todo = all_clips[todo_mask]
+            return (todo, True) if todo.numel() > 0 else (all_clips, True)
+        if (r == 0) or (not bool(self.clip_seen.all().item())):
             return all_clips, False
         todo_mask = (self.clip_danger_ratio >= self.near_thresh) | ((all_clips % self.rot_period) == (r % self.rot_period))
         todo = all_clips[todo_mask]
@@ -4377,6 +4745,8 @@ class G1CudaFullLibraryExam:
         use_bf16_actor: bool = True,
         incremental: bool | None = None,
         force_full: bool = False,
+        fast_actor: Any | None = None,
+        use_fp8_actor: bool = False,
     ) -> dict[str, Any]:
         """Run full or incremental margin-filtered real-physics exam in G1CUDA.
 
@@ -4535,9 +4905,20 @@ class G1CudaFullLibraryExam:
             ex_carry_cnt.zero_()
             step_idx_t.zero_()
 
-            # Prepare fixed-address fused Triton+cuBLAS Exam Actor (4.1x faster than eager autocast!)
-            fast_actor: _ExamFastActor | None = None
-            if _ExamFastActor.can_accelerate(actor_mod):
+            # Prepare fixed-address fused Exam Actor:
+            # Prefer KDA-v4 Exact Sym-Hadamard (+ optional Rowwise Sym-FP8 @ M>=8192) when fast_actor is passed!
+            exam_actor: Any | None = None
+            if use_bf16_actor and _ExamSymFastActor.can_accelerate(fast_actor):
+                sym_sig = _ExamSymFastActor.arch_signature(fast_actor, W, bool(use_fp8_actor))
+                if self._sym_fast_actor_cache is None or self._sym_fast_actor_cache.sig != sym_sig:
+                    self._sym_fast_actor_cache = _ExamSymFastActor(fast_actor, W, bool(use_fp8_actor), dev)
+                    self._exam_graph = None
+                    self._exam_graphs = {}
+                    self._exam_buckets = []
+                    self._exam_graph_key = None
+                self._sym_fast_actor_cache.sync_weights(fast_actor, obs_norm=obs_norm)
+                exam_actor = self._sym_fast_actor_cache
+            elif _ExamFastActor.can_accelerate(actor_mod):
                 fa_sig = _ExamFastActor.arch_signature(actor_mod, W, bool(use_bf16_actor))
                 if self._fast_actor_cache is None or self._fast_actor_cache.sig != fa_sig:
                     self._fast_actor_cache = _ExamFastActor(actor_mod, W, bool(use_bf16_actor), dev)
@@ -4546,7 +4927,8 @@ class G1CudaFullLibraryExam:
                     self._exam_buckets = []
                     self._exam_graph_key = None
                 self._fast_actor_cache.sync_weights(actor_mod, obs_norm=obs_norm)
-                fast_actor = self._fast_actor_cache
+                exam_actor = self._fast_actor_cache
+            fast_actor = exam_actor
 
             def _materialize_ref_fast(f_s: torch.Tensor, *, direct_goal_into_aobs: bool = False) -> None:
                 n_w_loc = int(f_s.shape[0])

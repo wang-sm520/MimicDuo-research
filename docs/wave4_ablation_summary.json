@@ -1,0 +1,5087 @@
+{
+  "schema_version": "v3.1-wave4-ablation-summary",
+  "generated_utc": "2026-12-28T11:00:58Z",
+  "total_short_arms": 32,
+  "total_35k_ceiling_arms": 7,
+  "total_evaluated_checkpoints": 49,
+  "reference_gates_5090_solo": {
+    "xmimic_v6_bones1_n3": {
+      "e2e_wall_s": 86.724,
+      "norm_return": 0.965635,
+      "n_failed": 1.667,
+      "E_mpjpe_mm": 17.817,
+      "E_g_mpjpe_mm": 71.269,
+      "self_contact_rate_pct": 0.3494,
+      "ret_p1": 0.823155
+    },
+    "mimicduo_v30_champ_n3": {
+      "sweep_4700_wall_s": 122.907,
+      "sweep_4700_ratio_x": 1.4172,
+      "sweep_4700_scON": {
+        "norm_return": 0.967386,
+        "n_failed": 1.333333,
+        "E_mpjpe_mm": 17.553,
+        "E_g_mpjpe_mm": 65.807,
+        "self_contact_rate_pct": 0.325633,
+        "ret_p1": 0.818178
+      },
+      "final_35k_wall_s": 951.893,
+      "final_35k_scON": {
+        "norm_return": 0.973161,
+        "n_failed": 2.666667,
+        "E_mpjpe_mm": 15.849,
+        "E_g_mpjpe_mm": 48.814667,
+        "self_contact_rate_pct": 0.307433,
+        "ret_p1": 0.85164
+      },
+      "final_35k_lafan1": 0.836917,
+      "final_35k_strong_push_fails": 0.333333
+    }
+  },
+  "causal_findings": {
+    "finding_1_horizon_polish_cliff": {
+      "summary": "H=16/18 without H=24 polish suffers 27-33 live scON fails (mean 30.7f, SC 0.39%), whereas just 600 H=24 polish iters collapses fails 31->2 (-94%) and SC 0.39%->0.30%.",
+      "h16_h18_n_arms": 6,
+      "h16_h18_fails_mean": 30.83,
+      "h16_h18_fails_min": 27,
+      "h16_h18_fails_max": 33,
+      "h16_h18_sc_pct_mean": 0.391,
+      "hybrid_400_h24_iters": {
+        "wall_8w_s": 81.791,
+        "fails": 16,
+        "ret": 0.965716,
+        "mpjpe_mm": 18.537,
+        "sc_pct": 0.3412
+      },
+      "hybrid_600_h24_iters": {
+        "wall_8w_s": 86.991,
+        "fails": 2,
+        "ret": 0.966355,
+        "mpjpe_mm": 18.179,
+        "sc_pct": 0.304
+      },
+      "pure_eng_anchor_it3800": {
+        "wall_8w_s": 85.245,
+        "fails": 1,
+        "ret": 0.964004,
+        "mpjpe_mm": 18.521,
+        "sc_pct": 0.3271
+      }
+    },
+    "finding_2_two_exam_vs_one_exam_causal_proof": {
+      "summary": "Identical 2.2k ultraSharp s0 with Exam #2@3.5k (2ex, 1.8s cost -> rf_only=1, rev_bins 17.9k->9.4k) beats delayed-Exam #2 (1ex) by -0.57 mm MPJPE, +0.00060 Return, -2.3 mm gMPJPE, unlocking the first <1.00x 5/5 clean sweep.",
+      "two_exam_arm": "W4C_4_H12_2p2k_24_ultraSharp @ it=4000",
+      "one_exam_arm": "W4D_0_2p2k_uSharp_1ex_s0 @ it=4050",
+      "two_exam": {
+        "wall_8w_s": 86.653,
+        "norm_return": 0.966459,
+        "n_failed": 0,
+        "E_mpjpe_mm": 17.768,
+        "E_g_mpjpe_mm": 67.955,
+        "self_contact_rate_pct": 0.3305,
+        "all_5_pass": true
+      },
+      "one_exam": {
+        "wall_8w_s": 86.231,
+        "norm_return": 0.96586,
+        "n_failed": 0,
+        "E_mpjpe_mm": 18.339,
+        "E_g_mpjpe_mm": 70.306,
+        "self_contact_rate_pct": 0.3156,
+        "all_5_pass": false
+      },
+      "delta_2ex_minus_1ex": {
+        "delta_ret": 0.000599,
+        "delta_mpjpe_mm": -0.571,
+        "delta_gmpjpe_mm": -2.351,
+        "delta_wall_8w_s": 0.422
+      },
+      "w4d_2p3k_s0_s1_1ex_mean": {
+        "wall_8w_s": 86.685,
+        "norm_return": 0.96626,
+        "n_failed": 0.0,
+        "E_mpjpe_mm": 18.152
+      }
+    },
+    "finding_3_lr_sharpness_and_35k_ceiling_pareto": {
+      "summary": "ultraSharp unlocks 17.77 mm & 5/5 sweep @ 86.65s (8w / ~84.5s solo) AND achieves the highest zero-shot OOD LAFAN1 (0.84901, 2f) at 35k while staying within -0.00039 Return of ceilSafe (0.97307).",
+      "ladder": [
+        {
+          "tier": "ceilSafe",
+          "arm": "W4C_5_H12_2p2k_24_ceilSafe",
+          "sprint_it4000_wall_8w_s": 88.085,
+          "sprint_scON_ret": 0.965875,
+          "sprint_scON_fails": 0,
+          "sprint_mpjpe_mm": 18.352,
+          "sprint_gmpjpe_mm": 68.631,
+          "sprint_sc_pct": 0.3121,
+          "sprint_5of5_pass": false,
+          "final_35k_wall_8w_s": 927.598,
+          "final_35k_scON_ret": 0.973074,
+          "final_35k_scON_fails": 2,
+          "final_35k_mpjpe_mm": 15.747,
+          "final_35k_gmpjpe_mm": 49.31,
+          "final_35k_sc_pct": 0.2857,
+          "final_35k_ood_lafan1_ret": 0.820004,
+          "final_35k_ood_lafan1_fails": 4,
+          "final_35k_strong_push_fails": 0
+        },
+        {
+          "tier": "sharp",
+          "arm": "W4C_1_H12_2p2k_24_sharp",
+          "sprint_it4000_wall_8w_s": 87.309,
+          "sprint_scON_ret": 0.966402,
+          "sprint_scON_fails": 0,
+          "sprint_mpjpe_mm": 18.07,
+          "sprint_gmpjpe_mm": 68.718,
+          "sprint_sc_pct": 0.3197,
+          "sprint_5of5_pass": false,
+          "final_35k_wall_8w_s": 921.356,
+          "final_35k_scON_ret": 0.972879,
+          "final_35k_scON_fails": 0,
+          "final_35k_mpjpe_mm": 16.013,
+          "final_35k_gmpjpe_mm": 49.606,
+          "final_35k_sc_pct": 0.3016,
+          "final_35k_ood_lafan1_ret": 0.838922,
+          "final_35k_ood_lafan1_fails": 2,
+          "final_35k_strong_push_fails": 0
+        },
+        {
+          "tier": "ultraSharp",
+          "arm": "W4C_4_H12_2p2k_24_ultraSharp",
+          "sprint_it4000_wall_8w_s": 86.653,
+          "sprint_scON_ret": 0.966459,
+          "sprint_scON_fails": 0,
+          "sprint_mpjpe_mm": 17.768,
+          "sprint_gmpjpe_mm": 67.955,
+          "sprint_sc_pct": 0.3305,
+          "sprint_5of5_pass": true,
+          "final_35k_wall_8w_s": 912.346,
+          "final_35k_scON_ret": 0.972682,
+          "final_35k_scON_fails": 1,
+          "final_35k_mpjpe_mm": 15.966,
+          "final_35k_gmpjpe_mm": 50.293,
+          "final_35k_sc_pct": 0.2911,
+          "final_35k_ood_lafan1_ret": 0.849015,
+          "final_35k_ood_lafan1_fails": 2,
+          "final_35k_strong_push_fails": 1
+        }
+      ]
+    },
+    "finding_4_early_vu2_vs_vu3": {
+      "summary": "In H=12, early vU=2 beats strict vU=3 on wall-clock (-1.51s by it=4000), fails (2 vs 5), and Return (+0.00006).",
+      "vu2_arm": "W4B_3_H12_2p8k_24_fastLREMA @ it=4000",
+      "vu3_arm": "W4B_7_H12_2p8k_24_vU3_strict @ it=4000",
+      "vu2": {
+        "wall_8w_s": 82.355,
+        "ret": 0.965706,
+        "fails": 2,
+        "mpjpe_mm": 18.583
+      },
+      "vu3": {
+        "wall_8w_s": 83.862,
+        "ret": 0.965648,
+        "fails": 5,
+        "mpjpe_mm": 18.52
+      },
+      "delta_vu2_minus_vu3": {
+        "delta_wall_s": -1.507,
+        "delta_fails": -3,
+        "delta_ret": 5.8e-05
+      }
+    }
+  },
+  "waves": {
+    "wave4a": {
+      "title": "Wave-4A: Engineering Anchor & H=16/18 vs H=24 Polish Cliff Discovery",
+      "purpose": "Test pure KDA-v4 engineering anchor vs 3-stage H=12->16/18->24 ladders under ~85s budget.",
+      "n_arms": 8,
+      "host": "59 (8x RTX 5090, g0..g7)",
+      "total_wave_wall_s": 121.75,
+      "arms": [
+        {
+          "arm": "W4_0_v31_anchor",
+          "gpu": 0,
+          "rc": 0,
+          "setup_and_capture_s": 5.496,
+          "capture_s": 1.023,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 85.245,
+            "4000": 92.255,
+            "4200": 97.605,
+            "4400": 102.967,
+            "4600": 108.3,
+            "4800": 113.626,
+            "5000": 120.826
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2000,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2000 wall=31.7s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.37s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  31.7s (2.0s)] swept=32380/129514 front=30 fail_risk=3401 real_falls=30 cand_bins=5748 rev_bins=18232 grad=13535 rf_only=0 oracle_push=+124H/+3564C",
+            "[G1CUDA-EXAM # 2 @ wall=  58.9s (1.8s)] swept=33773/129514 front=2 fail_risk=5751 real_falls=2 cand_bins=4 rev_bins=10004 grad=12040 rf_only=1 oracle_push=+9H/+3743C",
+            "[G1CUDA-EXAM # 3 @ wall=  86.1s (1.8s)] swept=34271/129514 front=0 fail_risk=8064 real_falls=0 cand_bins=2977 rev_bins=9741 grad=4572 rf_only=1 oracle_push=+0H/+3662C",
+            "[G1CUDA-EXAM # 4 @ wall= 114.1s (1.9s)] swept=34930/129514 front=1 fail_risk=10239 real_falls=1 cand_bins=2 rev_bins=4916 grad=5898 rf_only=1 oracle_push=+5H/+3789C"
+          ],
+          "evals": {
+            "3800": {
+              "iter": 3800,
+              "wall_8w_s": 85.245,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.964004,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.521,
+                  "E_g_mpjpe_mm": 76.161,
+                  "self_contact_rate_pct": 0.3271,
+                  "clips_with_self_contact_pct": 18.0621,
+                  "self_contact_pairs_per_step": 0.00412,
+                  "ret_p1": 0.800388,
+                  "ret_p5": 0.888069,
+                  "ret_p10": 0.917523,
+                  "ret_median": 0.978313,
+                  "ret_p90": 0.993726
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": false,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": true
+                }
+              }
+            },
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 92.255,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.96459,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.526,
+                  "E_g_mpjpe_mm": 73.898,
+                  "self_contact_rate_pct": 0.3581,
+                  "clips_with_self_contact_pct": 18.3115,
+                  "self_contact_pairs_per_step": 0.00448,
+                  "ret_p1": 0.802869,
+                  "ret_p5": 0.889858,
+                  "ret_p10": 0.919,
+                  "ret_median": 0.978586,
+                  "ret_p90": 0.993874
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 1,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": false,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_1_H12_16_24_vU23",
+          "gpu": 1,
+          "rc": 0,
+          "setup_and_capture_s": 5.465,
+          "capture_s": 1.042,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 70.975,
+            "4000": 76.52,
+            "4200": 80.235,
+            "4400": 83.947,
+            "4600": 87.99,
+            "4800": 93.211,
+            "5000": 100.303
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 4600,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=25.6s -> H=16 vU=2 (recap=0.27s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4600 wall=81.1s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  31.2s (2.0s)] swept=32380/129514 front=23 fail_risk=3333 real_falls=23 cand_bins=5608 rev_bins=19236 grad=13704 rf_only=0 oracle_push=+95H/+3564C",
+            "[G1CUDA-EXAM # 2 @ wall=  50.8s (1.8s)] swept=33805/129514 front=13 fail_risk=6040 real_falls=13 cand_bins=16 rev_bins=12033 grad=10810 rf_only=1 oracle_push=+54H/+3747C",
+            "[G1CUDA-EXAM # 3 @ wall=  70.4s (1.9s)] swept=34591/129514 front=23 fail_risk=8509 real_falls=23 cand_bins=30 rev_bins=8867 grad=4568 rf_only=1 oracle_push=+93H/+3698C",
+            "[G1CUDA-EXAM # 4 @ wall=  93.1s (1.9s)] swept=35405/129514 front=6 fail_risk=10760 real_falls=6 cand_bins=8 rev_bins=6666 grad=2993 rf_only=1 oracle_push=+26H/+3817C"
+          ],
+          "evals": {
+            "4400": {
+              "iter": 4400,
+              "wall_8w_s": 83.947,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965899,
+                  "n_failed": 27.0,
+                  "success_rate_pct": 99.9792,
+                  "E_mpjpe_mm": 18.629,
+                  "E_g_mpjpe_mm": 71.598,
+                  "self_contact_rate_pct": 0.4094,
+                  "clips_with_self_contact_pct": 19.2064,
+                  "self_contact_pairs_per_step": 0.005,
+                  "ret_p1": 0.811317,
+                  "ret_p5": 0.894793,
+                  "ret_p10": 0.922614,
+                  "ret_median": 0.979366,
+                  "ret_p90": 0.993775
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 1,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_2_H12_16_24_vU3",
+          "gpu": 2,
+          "rc": 0,
+          "setup_and_capture_s": 6.315,
+          "capture_s": 1.462,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 74.182,
+            "4000": 79.885,
+            "4200": 83.686,
+            "4400": 87.469,
+            "4600": 91.647,
+            "4800": 96.878,
+            "5000": 104.025
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 4600,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=26.7s -> H=16 vU=3 (recap=0.31s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4600 wall=84.0s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.36s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  32.5s (2.0s)] swept=32380/129514 front=28 fail_risk=3253 real_falls=28 cand_bins=5452 rev_bins=18492 grad=13286 rf_only=0 oracle_push=+118H/+3566C",
+            "[G1CUDA-EXAM # 2 @ wall=  52.7s (1.8s)] swept=33742/129514 front=15 fail_risk=6105 real_falls=15 cand_bins=18 rev_bins=11529 grad=10448 rf_only=1 oracle_push=+66H/+3738C",
+            "[G1CUDA-EXAM # 3 @ wall=  73.0s (1.9s)] swept=34546/129514 front=19 fail_risk=8693 real_falls=19 cand_bins=22 rev_bins=8358 grad=4576 rf_only=1 oracle_push=+82H/+3701C",
+            "[G1CUDA-EXAM # 4 @ wall=  96.1s (1.9s)] swept=35536/129514 front=2 fail_risk=10325 real_falls=2 cand_bins=2 rev_bins=6323 grad=2740 rf_only=1 oracle_push=+8H/+3834C"
+          ],
+          "evals": {
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 83.686,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965527,
+                  "n_failed": 33.0,
+                  "success_rate_pct": 99.9745,
+                  "E_mpjpe_mm": 19.292,
+                  "E_g_mpjpe_mm": 75.525,
+                  "self_contact_rate_pct": 0.3594,
+                  "clips_with_self_contact_pct": 18.9601,
+                  "self_contact_pairs_per_step": 0.0045,
+                  "ret_p1": 0.8066,
+                  "ret_p5": 0.893835,
+                  "ret_p10": 0.922151,
+                  "ret_median": 0.979153,
+                  "ret_p90": 0.993356
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 0,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": false,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_3_H12_18_24_vU23",
+          "gpu": 3,
+          "rc": 0,
+          "setup_and_capture_s": 5.335,
+          "capture_s": 0.989,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 74.329,
+            "4000": 80.224,
+            "4200": 84.263,
+            "4400": 88.312,
+            "4600": 92.711,
+            "4800": 97.911,
+            "5000": 104.94
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->18->24",
+            "h24_switch_iter": 4600,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=25.5s -> H=18 vU=2 (recap=0.29s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4600 wall=86.0s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  31.5s (2.0s)] swept=32380/129514 front=19 fail_risk=3194 real_falls=19 cand_bins=5384 rev_bins=17774 grad=13359 rf_only=0 oracle_push=+82H/+3560C",
+            "[G1CUDA-EXAM # 2 @ wall=  52.9s (1.8s)] swept=33848/129514 front=13 fail_risk=5895 real_falls=13 cand_bins=16 rev_bins=10339 grad=10937 rf_only=1 oracle_push=+56H/+3730C",
+            "[G1CUDA-EXAM # 3 @ wall=  74.3s (1.9s)] swept=34810/129514 front=19 fail_risk=8317 real_falls=19 cand_bins=22 rev_bins=7323 grad=4323 rf_only=1 oracle_push=+80H/+3721C",
+            "[G1CUDA-EXAM # 4 @ wall=  98.0s (1.9s)] swept=35468/129514 front=2 fail_risk=10584 real_falls=2 cand_bins=2 rev_bins=5570 grad=2424 rf_only=1 oracle_push=+8H/+3819C"
+          ],
+          "evals": {
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 84.263,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966851,
+                  "n_failed": 31.0,
+                  "success_rate_pct": 99.9761,
+                  "E_mpjpe_mm": 18.233,
+                  "E_g_mpjpe_mm": 69.851,
+                  "self_contact_rate_pct": 0.3632,
+                  "clips_with_self_contact_pct": 18.6142,
+                  "self_contact_pairs_per_step": 0.00449,
+                  "ret_p1": 0.815931,
+                  "ret_p5": 0.898244,
+                  "ret_p10": 0.924969,
+                  "ret_median": 0.97995,
+                  "ret_p90": 0.993848
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_4_H12_16_fastLREMA",
+          "gpu": 4,
+          "rc": 0,
+          "setup_and_capture_s": 6.143,
+          "capture_s": 1.099,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 71.014,
+            "4000": 76.571,
+            "4200": 80.224,
+            "4400": 83.87,
+            "4600": 87.877,
+            "4800": 93.024,
+            "5000": 100.003
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 4600,
+            "sharpness_tier": "fastLREMA",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=25.4s -> H=16 vU=2 (recap=0.27s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4600 wall=80.4s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.36s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  31.0s (2.0s)] swept=32380/129514 front=13 fail_risk=3243 real_falls=13 cand_bins=5440 rev_bins=17469 grad=13183 rf_only=0 oracle_push=+53H/+3560C",
+            "[G1CUDA-EXAM # 2 @ wall=  50.4s (1.8s)] swept=33701/129514 front=13 fail_risk=5671 real_falls=13 cand_bins=16 rev_bins=10776 grad=9855 rf_only=1 oracle_push=+56H/+3726C",
+            "[G1CUDA-EXAM # 3 @ wall=  69.8s (1.9s)] swept=34329/129514 front=23 fail_risk=8101 real_falls=23 cand_bins=28 rev_bins=7944 grad=4072 rf_only=1 oracle_push=+100H/+3667C",
+            "[G1CUDA-EXAM # 4 @ wall=  92.2s (1.9s)] swept=35258/129514 front=1 fail_risk=10232 real_falls=1 cand_bins=2 rev_bins=6112 grad=2542 rf_only=1 oracle_push=+4H/+3807C"
+          ],
+          "evals": {
+            "4400": {
+              "iter": 4400,
+              "wall_8w_s": 83.87,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966404,
+                  "n_failed": 31.0,
+                  "success_rate_pct": 99.9761,
+                  "E_mpjpe_mm": 18.515,
+                  "E_g_mpjpe_mm": 69.231,
+                  "self_contact_rate_pct": 0.387,
+                  "clips_with_self_contact_pct": 18.9532,
+                  "self_contact_pairs_per_step": 0.00471,
+                  "ret_p1": 0.813243,
+                  "ret_p5": 0.896439,
+                  "ret_p10": 0.923955,
+                  "ret_median": 0.979755,
+                  "ret_p90": 0.993699
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_5_hybrid_H24polish",
+          "gpu": 5,
+          "rc": 0,
+          "setup_and_capture_s": 5.303,
+          "capture_s": 1.072,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 69.416,
+            "4000": 76.525,
+            "4200": 81.791,
+            "4400": 86.991,
+            "4600": 92.244,
+            "4800": 97.453,
+            "5000": 104.571
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 3800,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=2400 wall=36.4s -> H=16 vU=2 (recap=0.27s)",
+            "[MimicDuo] Stage-2 physics switch @ it=3800 wall=63.3s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  30.7s (2.0s)] swept=32380/129514 front=24 fail_risk=3479 real_falls=24 cand_bins=5824 rev_bins=18238 grad=12916 rf_only=0 oracle_push=+97H/+3565C",
+            "[G1CUDA-EXAM # 2 @ wall=  49.0s (1.8s)] swept=33901/129514 front=14 fail_risk=5896 real_falls=14 cand_bins=18 rev_bins=11621 grad=9799 rf_only=1 oracle_push=+59H/+3765C",
+            "[G1CUDA-EXAM # 3 @ wall=  70.3s (1.9s)] swept=34384/129514 front=20 fail_risk=8459 real_falls=20 cand_bins=24 rev_bins=8038 grad=4878 rf_only=1 oracle_push=+81H/+3684C",
+            "[G1CUDA-EXAM # 4 @ wall=  97.8s (1.9s)] swept=35380/129514 front=3 fail_risk=10387 real_falls=3 cand_bins=4 rev_bins=5939 grad=2799 rf_only=1 oracle_push=+12H/+3823C"
+          ],
+          "evals": {
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 81.791,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965716,
+                  "n_failed": 16.0,
+                  "success_rate_pct": 99.9876,
+                  "E_mpjpe_mm": 18.537,
+                  "E_g_mpjpe_mm": 70.936,
+                  "self_contact_rate_pct": 0.3412,
+                  "clips_with_self_contact_pct": 17.8382,
+                  "self_contact_pairs_per_step": 0.00432,
+                  "ret_p1": 0.808632,
+                  "ret_p5": 0.894287,
+                  "ret_p10": 0.921771,
+                  "ret_median": 0.979337,
+                  "ret_p90": 0.993691
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4400": {
+              "iter": 4400,
+              "wall_8w_s": 86.991,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966355,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 18.179,
+                  "E_g_mpjpe_mm": 69.251,
+                  "self_contact_rate_pct": 0.304,
+                  "clips_with_self_contact_pct": 17.839,
+                  "self_contact_pairs_per_step": 0.00388,
+                  "ret_p1": 0.80891,
+                  "ret_p5": 0.895502,
+                  "ret_p10": 0.922963,
+                  "ret_median": 0.979851,
+                  "ret_p90": 0.993978
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_6_H12_2k_16_earlyEx1500",
+          "gpu": 6,
+          "rc": 0,
+          "setup_and_capture_s": 5.342,
+          "capture_s": 0.986,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 72.248,
+            "4000": 75.952,
+            "4200": 79.649,
+            "4400": 83.356,
+            "4600": 88.979,
+            "4800": 93.049,
+            "5000": 98.267
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 4800,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=2000 wall=30.6s -> H=16 vU=2 (recap=0.29s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4800 wall=86.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  23.5s (2.0s)] swept=32380/129514 front=35 fail_risk=3811 real_falls=35 cand_bins=6410 rev_bins=20371 grad=10903 rf_only=0 oracle_push=+148H/+3567C",
+            "[G1CUDA-EXAM # 2 @ wall=  41.4s (1.8s)] swept=34131/129514 front=14 fail_risk=6434 real_falls=14 cand_bins=18 rev_bins=12654 grad=10791 rf_only=1 oracle_push=+62H/+3742C",
+            "[G1CUDA-EXAM # 3 @ wall=  61.1s (1.9s)] swept=34686/129514 front=21 fail_risk=8910 real_falls=21 cand_bins=26 rev_bins=9061 grad=5123 rf_only=1 oracle_push=+90H/+3682C",
+            "[G1CUDA-EXAM # 4 @ wall=  80.8s (1.9s)] swept=35454/129514 front=26 fail_risk=11144 real_falls=26 cand_bins=26 rev_bins=6889 grad=2896 rf_only=1 oracle_push=+108H/+3836C"
+          ],
+          "evals": {
+            "4400": {
+              "iter": 4400,
+              "wall_8w_s": 83.356,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966508,
+                  "n_failed": 30.0,
+                  "success_rate_pct": 99.9768,
+                  "E_mpjpe_mm": 18.197,
+                  "E_g_mpjpe_mm": 70.277,
+                  "self_contact_rate_pct": 0.4338,
+                  "clips_with_self_contact_pct": 19.0543,
+                  "self_contact_pairs_per_step": 0.00522,
+                  "ret_p1": 0.812625,
+                  "ret_p5": 0.896612,
+                  "ret_p10": 0.923676,
+                  "ret_median": 0.979979,
+                  "ret_p90": 0.99387
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4_7_H12_2p6k_16_maxSteps",
+          "gpu": 7,
+          "rc": 0,
+          "setup_and_capture_s": 5.043,
+          "capture_s": 0.944,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3800": 69.731,
+            "4000": 73.434,
+            "4200": 77.123,
+            "4400": 80.843,
+            "4600": 86.445,
+            "4800": 90.49,
+            "5000": 95.736
+          },
+          "attributes": {
+            "wave": "wave4a",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 4800,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=2600 wall=41.0s -> H=16 vU=2 (recap=0.27s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4800 wall=84.1s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            "[G1CUDA-EXAM # 1 @ wall=  24.9s (2.0s)] swept=32380/129514 front=39 fail_risk=3775 real_falls=39 cand_bins=6276 rev_bins=20147 grad=11607 rf_only=0 oracle_push=+162H/+3569C",
+            "[G1CUDA-EXAM # 2 @ wall=  41.0s (1.9s)] swept=33982/129514 front=25 fail_risk=6239 real_falls=25 cand_bins=30 rev_bins=13545 grad=9702 rf_only=1 oracle_push=+103H/+3752C",
+            "[G1CUDA-EXAM # 3 @ wall=  60.7s (1.9s)] swept=34421/129514 front=19 fail_risk=8707 real_falls=19 cand_bins=22 rev_bins=9608 grad=5655 rf_only=1 oracle_push=+88H/+3663C",
+            "[G1CUDA-EXAM # 4 @ wall=  80.5s (1.9s)] swept=35272/129514 front=29 fail_risk=11133 real_falls=29 cand_bins=30 rev_bins=7192 grad=3243 rf_only=1 oracle_push=+120H/+3810C"
+          ],
+          "evals": {
+            "4600": {
+              "iter": 4600,
+              "wall_8w_s": 86.445,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966449,
+                  "n_failed": 33.0,
+                  "success_rate_pct": 99.9745,
+                  "E_mpjpe_mm": 18.506,
+                  "E_g_mpjpe_mm": 70.27,
+                  "self_contact_rate_pct": 0.3943,
+                  "clips_with_self_contact_pct": 19.1099,
+                  "self_contact_pairs_per_step": 0.00485,
+                  "ret_p1": 0.813187,
+                  "ret_p5": 0.896326,
+                  "ret_p10": 0.923713,
+                  "ret_median": 0.979769,
+                  "ret_p90": 0.993694
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": false
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "wave4b": {
+      "title": "Wave-4B: H=12->24 Switch Timing, Fast LR/EMA & Early vU=2 vs vU=3",
+      "purpose": "Pinpoint H=12->H=24 switch (2.0k..3.2k), validate vU=2 in H=12, and reject hiLR=1.35e-3.",
+      "n_arms": 8,
+      "host": "59 (8x RTX 5090, g0..g7)",
+      "total_wave_wall_s": 114.43,
+      "arms": [
+        {
+          "arm": "W4B_0_H12_2k_24_fastLREMA",
+          "gpu": 0,
+          "rc": 0,
+          "setup_and_capture_s": 5.042,
+          "capture_s": 1.054,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 78.867,
+            "3800": 84.755,
+            "4000": 91.915,
+            "4200": 97.28,
+            "4400": 102.611,
+            "4600": 107.965
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2000,
+            "sharpness_tier": "fastLREMA",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2000 wall=30.5s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 23,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=23 fail_risk=3144 real_falls=23 cand_bins=5280 rev_bins=17266 grad=13278 rf_only=0 oracle_push=+98H/+3565C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 57.7,
+              "exam_s": 1.8,
+              "swept": 33723,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  57.7s (1.8s)] swept=33723/129514 front=0 fail_risk=5394 real_falls=0 cand_bins=3123 rev_bins=10567 grad=11709 rf_only=1 oracle_push=+0H/+3724C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 85.5,
+              "exam_s": 1.8,
+              "swept": 34193,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  85.5s (1.8s)] swept=34193/129514 front=0 fail_risk=7486 real_falls=0 cand_bins=3000 rev_bins=7331 grad=6555 rf_only=1 oracle_push=+0H/+3642C"
+            }
+          ],
+          "evals": {
+            "3800": {
+              "iter": 3800,
+              "wall_8w_s": 84.755,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966346,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.036,
+                  "E_g_mpjpe_mm": 67.734,
+                  "self_contact_rate_pct": 0.3002,
+                  "clips_with_self_contact_pct": 17.6506,
+                  "self_contact_pairs_per_step": 0.00377,
+                  "ret_p1": 0.816685,
+                  "ret_p5": 0.895859,
+                  "ret_p10": 0.923248,
+                  "ret_median": 0.979392,
+                  "ret_p90": 0.994091
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_1_H12_2k_24_hiLR135",
+          "gpu": 1,
+          "rc": 0,
+          "setup_and_capture_s": 5.184,
+          "capture_s": 0.989,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 78.337,
+            "3800": 85.327,
+            "4000": 90.667,
+            "4200": 96.017,
+            "4400": 101.362,
+            "4600": 106.664
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2000,
+            "sharpness_tier": "hiLR135",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2000 wall=30.5s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 1800,
+              "wall_s": 27.7,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 20,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  27.7s (2.0s)] swept=32380/129514 front=20 fail_risk=3297 real_falls=20 cand_bins=5532 rev_bins=17797 grad=11857 rf_only=0 oracle_push=+84H/+3562C"
+            },
+            {
+              "iter_at_or_before_log": 2800,
+              "wall_s": 52.6,
+              "exam_s": 1.8,
+              "swept": 33658,
+              "real_falls": 1,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  52.6s (1.8s)] swept=33658/129514 front=1 fail_risk=5691 real_falls=1 cand_bins=2 rev_bins=9888 grad=11177 rf_only=1 oracle_push=+4H/+3731C"
+            },
+            {
+              "iter_at_or_before_log": 3800,
+              "wall_s": 79.5,
+              "exam_s": 1.8,
+              "swept": 34220,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  79.5s (1.8s)] swept=34220/129514 front=0 fail_risk=7910 real_falls=0 cand_bins=2980 rev_bins=9628 grad=4298 rf_only=1 oracle_push=+0H/+3635C"
+            }
+          ],
+          "evals": {
+            "3600": {
+              "iter": 3600,
+              "wall_8w_s": 78.337,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.964722,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.393,
+                  "E_g_mpjpe_mm": 73.37,
+                  "self_contact_rate_pct": 0.3256,
+                  "clips_with_self_contact_pct": 18.0405,
+                  "self_contact_pairs_per_step": 0.00405,
+                  "ret_p1": 0.805322,
+                  "ret_p5": 0.889941,
+                  "ret_p10": 0.919355,
+                  "ret_median": 0.978543,
+                  "ret_p90": 0.993873
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": false,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": true
+                }
+              }
+            },
+            "3800": {
+              "iter": 3800,
+              "wall_8w_s": 85.327,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965088,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 18.398,
+                  "E_g_mpjpe_mm": 73.375,
+                  "self_contact_rate_pct": 0.3368,
+                  "clips_with_self_contact_pct": 18.0544,
+                  "self_contact_pairs_per_step": 0.00416,
+                  "ret_p1": 0.805869,
+                  "ret_p5": 0.891443,
+                  "ret_p10": 0.9201,
+                  "ret_median": 0.978823,
+                  "ret_p90": 0.993913
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 1,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": false,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_2_H12_2p4k_24_fastLREMA",
+          "gpu": 2,
+          "rc": 0,
+          "setup_and_capture_s": 5.167,
+          "capture_s": 1.004,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 74.291,
+            "3800": 79.53,
+            "4000": 86.597,
+            "4200": 92.002,
+            "4400": 97.359,
+            "4600": 102.739
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2400,
+            "sharpness_tier": "fastLREMA",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2400 wall=36.3s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 30.6,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 23,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.6s (2.0s)] swept=32380/129514 front=23 fail_risk=3338 real_falls=23 cand_bins=5594 rev_bins=17682 grad=13141 rf_only=0 oracle_push=+97H/+3565C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 53.3,
+              "exam_s": 1.8,
+              "swept": 33710,
+              "real_falls": 12,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  53.3s (1.8s)] swept=33710/129514 front=12 fail_risk=5536 real_falls=12 cand_bins=18 rev_bins=10639 grad=10373 rf_only=1 oracle_push=+48H/+3725C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 80.7,
+              "exam_s": 1.8,
+              "swept": 34112,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  80.7s (1.8s)] swept=34112/129514 front=0 fail_risk=7783 real_falls=0 cand_bins=3025 rev_bins=9932 grad=4774 rf_only=1 oracle_push=+0H/+3627C"
+            }
+          ],
+          "evals": {
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 86.597,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.9658,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.27,
+                  "E_g_mpjpe_mm": 70.521,
+                  "self_contact_rate_pct": 0.325,
+                  "clips_with_self_contact_pct": 17.8351,
+                  "self_contact_pairs_per_step": 0.00404,
+                  "ret_p1": 0.812525,
+                  "ret_p5": 0.894337,
+                  "ret_p10": 0.921331,
+                  "ret_median": 0.97929,
+                  "ret_p90": 0.993882
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_3_H12_2p8k_24_fastLREMA",
+          "gpu": 3,
+          "rc": 0,
+          "setup_and_capture_s": 5.741,
+          "capture_s": 0.963,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 70.075,
+            "3800": 75.287,
+            "4000": 82.355,
+            "4200": 87.733,
+            "4400": 93.125,
+            "4600": 98.486
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2800,
+            "sharpness_tier": "fastLREMA",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2800 wall=41.7s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 24,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=24 fail_risk=3159 real_falls=24 cand_bins=5344 rev_bins=17455 grad=13107 rf_only=0 oracle_push=+105H/+3563C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 48.6,
+              "exam_s": 1.8,
+              "swept": 33680,
+              "real_falls": 13,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  48.6s (1.8s)] swept=33680/129514 front=13 fail_risk=5837 real_falls=13 cand_bins=16 rev_bins=11370 grad=9177 rf_only=1 oracle_push=+55H/+3731C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 75.8,
+              "exam_s": 1.8,
+              "swept": 34514,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  75.8s (1.8s)] swept=34514/129514 front=0 fail_risk=8196 real_falls=0 cand_bins=3040 rev_bins=10262 grad=5317 rf_only=1 oracle_push=+0H/+3687C"
+            }
+          ],
+          "evals": {
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 82.355,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965706,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 18.583,
+                  "E_g_mpjpe_mm": 72.202,
+                  "self_contact_rate_pct": 0.3378,
+                  "clips_with_self_contact_pct": 18.3563,
+                  "self_contact_pairs_per_step": 0.00421,
+                  "ret_p1": 0.809767,
+                  "ret_p5": 0.893282,
+                  "ret_p10": 0.92135,
+                  "ret_median": 0.979257,
+                  "ret_p90": 0.993859
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": true
+                }
+              }
+            },
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 87.733,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966456,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 18.143,
+                  "E_g_mpjpe_mm": 69.63,
+                  "self_contact_rate_pct": 0.3502,
+                  "clips_with_self_contact_pct": 18.4505,
+                  "self_contact_pairs_per_step": 0.00432,
+                  "ret_p1": 0.812286,
+                  "ret_p5": 0.895325,
+                  "ret_p10": 0.92295,
+                  "ret_median": 0.97983,
+                  "ret_p90": 0.99407
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 2,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_4_H12_3p2k_24_fastLREMA",
+          "gpu": 4,
+          "rc": 0,
+          "setup_and_capture_s": 5.132,
+          "capture_s": 0.962,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 64.593,
+            "3800": 69.74,
+            "4000": 76.747,
+            "4200": 81.869,
+            "4400": 86.993,
+            "4600": 92.118
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 3200,
+            "sharpness_tier": "fastLREMA",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=3200 wall=48.9s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 30.3,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 20,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.3s (2.0s)] swept=32380/129514 front=20 fail_risk=3329 real_falls=20 cand_bins=5630 rev_bins=17949 grad=13265 rf_only=0 oracle_push=+82H/+3563C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 46.1,
+              "exam_s": 1.8,
+              "swept": 33892,
+              "real_falls": 18,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  46.1s (1.8s)] swept=33892/129514 front=18 fail_risk=6089 real_falls=18 cand_bins=24 rev_bins=12206 grad=8729 rf_only=1 oracle_push=+80H/+3728C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 70.8,
+              "exam_s": 1.9,
+              "swept": 34532,
+              "real_falls": 1,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  70.8s (1.9s)] swept=34532/129514 front=1 fail_risk=8362 real_falls=1 cand_bins=2 rev_bins=8294 grad=5409 rf_only=1 oracle_push=+5H/+3695C"
+            }
+          ],
+          "evals": {
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 81.869,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.96595,
+                  "n_failed": 5.0,
+                  "success_rate_pct": 99.9961,
+                  "E_mpjpe_mm": 18.198,
+                  "E_g_mpjpe_mm": 70.44,
+                  "self_contact_rate_pct": 0.3198,
+                  "clips_with_self_contact_pct": 17.9672,
+                  "self_contact_pairs_per_step": 0.00402,
+                  "ret_p1": 0.807513,
+                  "ret_p5": 0.89368,
+                  "ret_p10": 0.921858,
+                  "ret_median": 0.979556,
+                  "ret_p90": 0.99408
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4400": {
+              "iter": 4400,
+              "wall_8w_s": 86.993,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966458,
+                  "n_failed": 5.0,
+                  "success_rate_pct": 99.9961,
+                  "E_mpjpe_mm": 17.853,
+                  "E_g_mpjpe_mm": 68.672,
+                  "self_contact_rate_pct": 0.3217,
+                  "clips_with_self_contact_pct": 18.0552,
+                  "self_contact_pairs_per_step": 0.00402,
+                  "ret_p1": 0.81271,
+                  "ret_p5": 0.894854,
+                  "ret_p10": 0.922574,
+                  "ret_median": 0.97995,
+                  "ret_p90": 0.994133
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_5_H12_1p8k_16_3p0k_24",
+          "gpu": 5,
+          "rc": 0,
+          "setup_and_capture_s": 5.007,
+          "capture_s": 0.944,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 72.296,
+            "3800": 77.539,
+            "4000": 84.654,
+            "4200": 89.889,
+            "4400": 95.093,
+            "4600": 100.3
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 3000,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=25.8s -> H=16 vU=2 (recap=0.27s)",
+            "[MimicDuo] Stage-2 physics switch @ it=3000 wall=51.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 31.4,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 13,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  31.4s (2.0s)] swept=32380/129514 front=13 fail_risk=3180 real_falls=13 cand_bins=5336 rev_bins=18121 grad=13070 rf_only=0 oracle_push=+54H/+3560C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 51.2,
+              "exam_s": 1.8,
+              "swept": 33650,
+              "real_falls": 12,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  51.2s (1.8s)] swept=33650/129514 front=12 fail_risk=5854 real_falls=12 cand_bins=16 rev_bins=11061 grad=10570 rf_only=1 oracle_push=+49H/+3733C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 78.6,
+              "exam_s": 1.9,
+              "swept": 34526,
+              "real_falls": 1,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  78.6s (1.9s)] swept=34526/129514 front=1 fail_risk=8197 real_falls=1 cand_bins=2 rev_bins=7716 grad=5028 rf_only=1 oracle_push=+4H/+3708C"
+            }
+          ],
+          "evals": {
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 84.654,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966119,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.556,
+                  "E_g_mpjpe_mm": 71.886,
+                  "self_contact_rate_pct": 0.3456,
+                  "clips_with_self_contact_pct": 18.0923,
+                  "self_contact_pairs_per_step": 0.00429,
+                  "ret_p1": 0.812832,
+                  "ret_p5": 0.894327,
+                  "ret_p10": 0.922913,
+                  "ret_median": 0.979536,
+                  "ret_p90": 0.993855
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": false,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_6_H12_2p2k_16_3p2k_24",
+          "gpu": 6,
+          "rc": 0,
+          "setup_and_capture_s": 5.101,
+          "capture_s": 0.986,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 69.348,
+            "3800": 74.594,
+            "4000": 81.688,
+            "4200": 86.935,
+            "4400": 92.165,
+            "4600": 97.385
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "3-stage H12->16->24",
+            "h24_switch_iter": 3200,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=2200 wall=33.5s -> H=16 vU=2 (recap=0.29s)",
+            "[MimicDuo] Stage-2 physics switch @ it=3200 wall=53.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 30.6,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 29,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.6s (2.0s)] swept=32380/129514 front=29 fail_risk=3308 real_falls=29 cand_bins=5548 rev_bins=18093 grad=13126 rf_only=0 oracle_push=+123H/+3567C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 49.6,
+              "exam_s": 1.8,
+              "swept": 33811,
+              "real_falls": 13,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  49.6s (1.8s)] swept=33811/129514 front=13 fail_risk=5841 real_falls=13 cand_bins=16 rev_bins=11320 grad=9993 rf_only=1 oracle_push=+58H/+3766C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 75.5,
+              "exam_s": 1.9,
+              "swept": 34421,
+              "real_falls": 1,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  75.5s (1.9s)] swept=34421/129514 front=1 fail_risk=8113 real_falls=1 cand_bins=2 rev_bins=7863 grad=5075 rf_only=1 oracle_push=+4H/+3675C"
+            }
+          ],
+          "evals": {
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 86.935,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965765,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.061,
+                  "E_g_mpjpe_mm": 71.169,
+                  "self_contact_rate_pct": 0.3017,
+                  "clips_with_self_contact_pct": 17.8143,
+                  "self_contact_pairs_per_step": 0.00383,
+                  "ret_p1": 0.808563,
+                  "ret_p5": 0.893182,
+                  "ret_p10": 0.921353,
+                  "ret_median": 0.979335,
+                  "ret_p90": 0.994132
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4B_7_H12_2p8k_24_vU3_strict",
+          "gpu": 7,
+          "rc": 0,
+          "setup_and_capture_s": 4.95,
+          "capture_s": 0.976,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3600": 71.511,
+            "3800": 76.764,
+            "4000": 83.862,
+            "4200": 89.074,
+            "4400": 94.298,
+            "4600": 99.497
+          },
+          "attributes": {
+            "wave": "wave4b",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2800,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2800 wall=43.7s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter_at_or_before_log": 2000,
+              "wall_s": 31.9,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 21,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  31.9s (2.0s)] swept=32380/129514 front=21 fail_risk=3446 real_falls=21 cand_bins=5812 rev_bins=17405 grad=13060 rf_only=0 oracle_push=+87H/+3562C"
+            },
+            {
+              "iter_at_or_before_log": 3000,
+              "wall_s": 50.7,
+              "exam_s": 1.8,
+              "swept": 33896,
+              "real_falls": 13,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  50.7s (1.8s)] swept=33896/129514 front=13 fail_risk=5636 real_falls=13 cand_bins=16 rev_bins=11190 grad=9102 rf_only=1 oracle_push=+55H/+3754C"
+            },
+            {
+              "iter_at_or_before_log": 4000,
+              "wall_s": 78.1,
+              "exam_s": 1.9,
+              "swept": 34226,
+              "real_falls": 2,
+              "line": "[G1CUDA-EXAM # 3 @ wall=  78.1s (1.9s)] swept=34226/129514 front=2 fail_risk=7900 real_falls=2 cand_bins=2 rev_bins=7855 grad=5154 rf_only=1 oracle_push=+8H/+3633C"
+            }
+          ],
+          "evals": {
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 83.862,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965648,
+                  "n_failed": 5.0,
+                  "success_rate_pct": 99.9961,
+                  "E_mpjpe_mm": 18.52,
+                  "E_g_mpjpe_mm": 71.102,
+                  "self_contact_rate_pct": 0.3466,
+                  "clips_with_self_contact_pct": 18.0722,
+                  "self_contact_pairs_per_step": 0.00428,
+                  "ret_p1": 0.80769,
+                  "ret_p5": 0.89317,
+                  "ret_p10": 0.921595,
+                  "ret_median": 0.979257,
+                  "ret_p90": 0.993864
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "wave4c": {
+      "title": "Wave-4C: 2-Exam Precision Sharpening & First <1.00x 5/5 Sweep (ceilSafe / sharp / ultraSharp)",
+      "purpose": "Co-optimize switch (2.0k..2.6k) + LR sharpness ladder (ceilSafe/sharp/ultraSharp) with Exam #1@2k + Exam #2@3.5k.",
+      "n_arms": 8,
+      "host": "59 (8x RTX 5090, g0..g7)",
+      "total_wave_wall_s": 110.17,
+      "arms": [
+        {
+          "arm": "W4C_0_W4B0_2ex_sharp",
+          "gpu": 0,
+          "rc": 0,
+          "setup_and_capture_s": 5.033,
+          "capture_s": 0.981,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 81.043,
+            "3800": 83.785,
+            "3900": 86.544,
+            "4000": 89.286,
+            "4100": 92.726,
+            "4200": 95.45,
+            "4300": 98.193,
+            "4400": 100.911
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2000,
+            "sharpness_tier": "sharp",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2000 wall=30.5s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 33,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=33 fail_risk=3163 real_falls=33 cand_bins=5320 rev_bins=17787 grad=12975 rf_only=0 oracle_push=+138H/+3564C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 70.3,
+              "exam_s": 1.8,
+              "swept": 33577,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  70.3s (1.8s)] swept=33577/129514 front=0 fail_risk=5357 real_falls=0 cand_bins=3164 rev_bins=9099 grad=14102 rf_only=1 oracle_push=+0H/+3741C"
+            }
+          ],
+          "evals": {
+            "3900": {
+              "iter": 3900,
+              "wall_8w_s": 86.544,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966204,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 18.27,
+                  "E_g_mpjpe_mm": 68.469,
+                  "self_contact_rate_pct": 0.3019,
+                  "clips_with_self_contact_pct": 17.7046,
+                  "self_contact_pairs_per_step": 0.00382,
+                  "ret_p1": 0.815313,
+                  "ret_p5": 0.895743,
+                  "ret_p10": 0.92297,
+                  "ret_median": 0.979359,
+                  "ret_p90": 0.993933
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_1_H12_2p2k_24_sharp",
+          "gpu": 1,
+          "rc": 0,
+          "setup_and_capture_s": 5.183,
+          "capture_s": 1.046,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 78.974,
+            "3800": 81.732,
+            "3900": 84.535,
+            "4000": 87.309,
+            "4100": 90.071,
+            "4200": 92.831,
+            "4300": 95.6,
+            "4400": 98.362
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "sharp",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.33s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.4,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 34,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.4s (2.0s)] swept=32380/129514 front=34 fail_risk=3315 real_falls=34 cand_bins=5600 rev_bins=17645 grad=13363 rf_only=0 oracle_push=+142H/+3565C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 68.0,
+              "exam_s": 1.8,
+              "swept": 33737,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  68.0s (1.8s)] swept=33737/129514 front=0 fail_risk=5455 real_falls=0 cand_bins=3171 rev_bins=9295 grad=13262 rf_only=1 oracle_push=+0H/+3732C"
+            }
+          ],
+          "evals": {
+            "3900": {
+              "iter": 3900,
+              "wall_8w_s": 84.535,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966185,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.131,
+                  "E_g_mpjpe_mm": 69.486,
+                  "self_contact_rate_pct": 0.3275,
+                  "clips_with_self_contact_pct": 17.7433,
+                  "self_contact_pairs_per_step": 0.00412,
+                  "ret_p1": 0.8148,
+                  "ret_p5": 0.895388,
+                  "ret_p10": 0.922687,
+                  "ret_median": 0.979503,
+                  "ret_p90": 0.993947
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 87.309,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966402,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.07,
+                  "E_g_mpjpe_mm": 68.718,
+                  "self_contact_rate_pct": 0.3197,
+                  "clips_with_self_contact_pct": 17.7795,
+                  "self_contact_pairs_per_step": 0.00402,
+                  "ret_p1": 0.817755,
+                  "ret_p5": 0.896289,
+                  "ret_p10": 0.923091,
+                  "ret_median": 0.979572,
+                  "ret_p90": 0.993988
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_2_H12_2p4k_24_sharp",
+          "gpu": 2,
+          "rc": 0,
+          "setup_and_capture_s": 5.055,
+          "capture_s": 0.983,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 76.886,
+            "3800": 79.646,
+            "3900": 82.39,
+            "4000": 85.166,
+            "4100": 87.919,
+            "4200": 90.706,
+            "4300": 93.441,
+            "4400": 96.182
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2400,
+            "sharpness_tier": "sharp",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2400 wall=36.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 22,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=22 fail_risk=3264 real_falls=22 cand_bins=5456 rev_bins=17542 grad=13233 rf_only=0 oracle_push=+94H/+3561C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 66.1,
+              "exam_s": 1.8,
+              "swept": 33885,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  66.1s (1.8s)] swept=33885/129514 front=0 fail_risk=5500 real_falls=0 cand_bins=3139 rev_bins=9676 grad=12943 rf_only=1 oracle_push=+0H/+3734C"
+            }
+          ],
+          "evals": {
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 85.166,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966298,
+                  "n_failed": 3.0,
+                  "success_rate_pct": 99.9977,
+                  "E_mpjpe_mm": 18.043,
+                  "E_g_mpjpe_mm": 68.484,
+                  "self_contact_rate_pct": 0.3197,
+                  "clips_with_self_contact_pct": 17.9347,
+                  "self_contact_pairs_per_step": 0.00401,
+                  "ret_p1": 0.815168,
+                  "ret_p5": 0.89658,
+                  "ret_p10": 0.923198,
+                  "ret_median": 0.979418,
+                  "ret_p90": 0.993892
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 87.919,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.96649,
+                  "n_failed": 3.0,
+                  "success_rate_pct": 99.9977,
+                  "E_mpjpe_mm": 18.06,
+                  "E_g_mpjpe_mm": 67.795,
+                  "self_contact_rate_pct": 0.3179,
+                  "clips_with_self_contact_pct": 17.9347,
+                  "self_contact_pairs_per_step": 0.00398,
+                  "ret_p1": 0.816302,
+                  "ret_p5": 0.897444,
+                  "ret_p10": 0.923653,
+                  "ret_median": 0.9795,
+                  "ret_p90": 0.993943
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_3_H12_2p6k_24_sharp",
+          "gpu": 3,
+          "rc": 0,
+          "setup_and_capture_s": 4.963,
+          "capture_s": 0.976,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 74.085,
+            "3800": 76.805,
+            "3900": 79.549,
+            "4000": 82.287,
+            "4100": 85.006,
+            "4200": 87.728,
+            "4300": 90.48,
+            "4400": 93.204
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2600,
+            "sharpness_tier": "sharp",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2600 wall=38.9s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.4,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 25,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.4s (2.0s)] swept=32380/129514 front=25 fail_risk=3397 real_falls=25 cand_bins=5742 rev_bins=17653 grad=12919 rf_only=0 oracle_push=+102H/+3566C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 63.4,
+              "exam_s": 1.8,
+              "swept": 33825,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  63.4s (1.8s)] swept=33825/129514 front=0 fail_risk=5459 real_falls=0 cand_bins=3128 rev_bins=9787 grad=12580 rf_only=1 oracle_push=+0H/+3752C"
+            }
+          ],
+          "evals": {
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 85.006,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966584,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 17.94,
+                  "E_g_mpjpe_mm": 68.406,
+                  "self_contact_rate_pct": 0.317,
+                  "clips_with_self_contact_pct": 17.9525,
+                  "self_contact_pairs_per_step": 0.00396,
+                  "ret_p1": 0.817447,
+                  "ret_p5": 0.896608,
+                  "ret_p10": 0.923584,
+                  "ret_median": 0.979627,
+                  "ret_p90": 0.993979
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4200": {
+              "iter": 4200,
+              "wall_8w_s": 87.728,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.96688,
+                  "n_failed": 3.0,
+                  "success_rate_pct": 99.9977,
+                  "E_mpjpe_mm": 17.846,
+                  "E_g_mpjpe_mm": 66.866,
+                  "self_contact_rate_pct": 0.3199,
+                  "clips_with_self_contact_pct": 17.9494,
+                  "self_contact_pairs_per_step": 0.00399,
+                  "ret_p1": 0.818206,
+                  "ret_p5": 0.897766,
+                  "ret_p10": 0.924056,
+                  "ret_median": 0.979799,
+                  "ret_p90": 0.994073
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_4_H12_2p2k_24_ultraSharp",
+          "gpu": 4,
+          "rc": 0,
+          "setup_and_capture_s": 5.004,
+          "capture_s": 0.99,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 78.405,
+            "3800": 81.144,
+            "3900": 83.893,
+            "4000": 86.653,
+            "4100": 89.371,
+            "4200": 92.086,
+            "4300": 94.782,
+            "4400": 97.488
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.1s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.3,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 26,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.3s (2.0s)] swept=32380/129514 front=26 fail_risk=3239 real_falls=26 cand_bins=5458 rev_bins=17863 grad=13175 rf_only=0 oracle_push=+107H/+3565C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 67.7,
+              "exam_s": 1.8,
+              "swept": 33761,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  67.7s (1.8s)] swept=33761/129514 front=0 fail_risk=5570 real_falls=0 cand_bins=3157 rev_bins=9358 grad=13572 rf_only=1 oracle_push=+0H/+3717C"
+            }
+          ],
+          "evals": {
+            "3900": {
+              "iter": 3900,
+              "wall_8w_s": 83.893,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966216,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 17.852,
+                  "E_g_mpjpe_mm": 68.946,
+                  "self_contact_rate_pct": 0.3309,
+                  "clips_with_self_contact_pct": 18.1031,
+                  "self_contact_pairs_per_step": 0.00413,
+                  "ret_p1": 0.81402,
+                  "ret_p5": 0.895095,
+                  "ret_p10": 0.922444,
+                  "ret_median": 0.97953,
+                  "ret_p90": 0.994098
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 86.653,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966459,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 17.768,
+                  "E_g_mpjpe_mm": 67.955,
+                  "self_contact_rate_pct": 0.3305,
+                  "clips_with_self_contact_pct": 18.1787,
+                  "self_contact_pairs_per_step": 0.00413,
+                  "ret_p1": 0.816187,
+                  "ret_p5": 0.896224,
+                  "ret_p10": 0.922868,
+                  "ret_median": 0.979662,
+                  "ret_p90": 0.994139
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 5,
+                "all_5_pass": true,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_5_H12_2p2k_24_ceilSafe",
+          "gpu": 5,
+          "rc": 0,
+          "setup_and_capture_s": 5.048,
+          "capture_s": 0.982,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 79.346,
+            "3800": 82.725,
+            "3900": 85.401,
+            "4000": 88.085,
+            "4100": 90.738,
+            "4200": 93.407,
+            "4300": 96.059,
+            "4400": 98.732
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "ceilSafe",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.7s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.33s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.8,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 17,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.8s (2.0s)] swept=32380/129514 front=17 fail_risk=3456 real_falls=17 cand_bins=5798 rev_bins=18083 grad=12953 rf_only=0 oracle_push=+71H/+3564C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 68.7,
+              "exam_s": 1.8,
+              "swept": 33845,
+              "real_falls": 2,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  68.7s (1.8s)] swept=33845/129514 front=2 fail_risk=5765 real_falls=2 cand_bins=2 rev_bins=7964 grad=13809 rf_only=1 oracle_push=+8H/+3741C"
+            }
+          ],
+          "evals": {
+            "3900": {
+              "iter": 3900,
+              "wall_8w_s": 85.401,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965638,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 18.527,
+                  "E_g_mpjpe_mm": 69.185,
+                  "self_contact_rate_pct": 0.3287,
+                  "clips_with_self_contact_pct": 17.9139,
+                  "self_contact_pairs_per_step": 0.00412,
+                  "ret_p1": 0.811656,
+                  "ret_p5": 0.893576,
+                  "ret_p10": 0.920985,
+                  "ret_median": 0.979144,
+                  "ret_p90": 0.993746
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 88.085,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965875,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.352,
+                  "E_g_mpjpe_mm": 68.631,
+                  "self_contact_rate_pct": 0.3121,
+                  "clips_with_self_contact_pct": 17.8869,
+                  "self_contact_pairs_per_step": 0.00395,
+                  "ret_p1": 0.811361,
+                  "ret_p5": 0.893954,
+                  "ret_p10": 0.92163,
+                  "ret_median": 0.979376,
+                  "ret_p90": 0.993811
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_6_H12_1p8k_18_2p8k_24",
+          "gpu": 6,
+          "rc": 0,
+          "setup_and_capture_s": 5.061,
+          "capture_s": 0.96,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 78.099,
+            "3800": 80.861,
+            "3900": 83.632,
+            "4000": 86.404,
+            "4100": 89.112,
+            "4200": 91.848,
+            "4300": 94.583,
+            "4400": 97.318
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "3-stage H12->18->24",
+            "h24_switch_iter": 2800,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=25.6s -> H=18 vU=2 (recap=0.28s)",
+            "[MimicDuo] Stage-2 physics switch @ it=2800 wall=47.3s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 31.6,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 20,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  31.6s (2.0s)] swept=32380/129514 front=20 fail_risk=3071 real_falls=20 cand_bins=5148 rev_bins=17598 grad=13088 rf_only=0 oracle_push=+84H/+3561C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 67.0,
+              "exam_s": 1.8,
+              "swept": 33624,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  67.0s (1.8s)] swept=33624/129514 front=0 fail_risk=5332 real_falls=0 cand_bins=3115 rev_bins=9169 grad=13379 rf_only=1 oracle_push=+0H/+3719C"
+            }
+          ],
+          "evals": {
+            "4000": {
+              "iter": 4000,
+              "wall_8w_s": 86.404,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966577,
+                  "n_failed": 3.0,
+                  "success_rate_pct": 99.9977,
+                  "E_mpjpe_mm": 18.162,
+                  "E_g_mpjpe_mm": 67.863,
+                  "self_contact_rate_pct": 0.3104,
+                  "clips_with_self_contact_pct": 18.1255,
+                  "self_contact_pairs_per_step": 0.0039,
+                  "ret_p1": 0.81925,
+                  "ret_p5": 0.896948,
+                  "ret_p10": 0.923625,
+                  "ret_median": 0.979685,
+                  "ret_p90": 0.993968
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_7_H12_2p4k_24_vU2to4p2k",
+          "gpu": 7,
+          "rc": 0,
+          "setup_and_capture_s": 5.117,
+          "capture_s": 0.963,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3700": 76.318,
+            "3800": 78.951,
+            "3900": 81.61,
+            "4000": 84.267,
+            "4100": 86.899,
+            "4200": 89.872,
+            "4300": 92.566,
+            "4400": 95.232
+          },
+          "attributes": {
+            "wave": "wave4c",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 4200,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [
+              2000,
+              3500
+            ],
+            "exams_before_4000": 2,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=2400 wall=36.3s -> H=24 vU=2 (recap=0.33s)",
+            "[MimicDuo] Stage-2 physics switch @ it=4200 wall=83.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.32s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.6,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 25,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.6s (2.0s)] swept=32380/129514 front=25 fail_risk=3279 real_falls=25 cand_bins=5508 rev_bins=17496 grad=13070 rf_only=0 oracle_push=+103H/+3566C"
+            },
+            {
+              "iter": 3500,
+              "wall_s": 65.7,
+              "exam_s": 1.8,
+              "swept": 33774,
+              "real_falls": 1,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  65.7s (1.8s)] swept=33774/129514 front=1 fail_risk=5317 real_falls=1 cand_bins=2 rev_bins=8224 grad=12883 rf_only=1 oracle_push=+4H/+3739C"
+            }
+          ],
+          "evals": {}
+        }
+      ]
+    },
+    "wave4c_35k": {
+      "title": "Wave-4C 35k Full-Horizon Ceiling Check (15.2-15.5 min, incl. OOD LAFAN1 & Strong Push)",
+      "purpose": "Verify full 35k ceiling parity with v3.0 across ceilSafe / sharp / ultraSharp + 2.0k..2.6k switches.",
+      "n_arms": 7,
+      "host": "59 (7x RTX 5090, g0..g6; g7 idle)",
+      "total_wave_wall_s": 938.88,
+      "arms": [
+        {
+          "arm": "W4C_0_W4B0_2ex_sharp",
+          "gpu": 0,
+          "rc": 0,
+          "setup_and_capture_s": 4.731,
+          "capture_s": 1.114,
+          "total_wall_s": 911.339,
+          "ckpt_wall_s": {
+            "15000": 381.099,
+            "25000": 646.374,
+            "35000": 910.322
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2000,
+            "sharpness_tier": "sharp",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2000 wall=30.4s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.36s)"
+          ],
+          "exams": [],
+          "evals": {
+            "35000": {
+              "iter": 35000,
+              "wall_8w_s": 910.322,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.972978,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 15.918,
+                  "E_g_mpjpe_mm": 48.778,
+                  "self_contact_rate_pct": 0.2842,
+                  "clips_with_self_contact_pct": 17.5,
+                  "self_contact_pairs_per_step": 0.00361,
+                  "ret_p1": 0.850304,
+                  "ret_p5": 0.917659,
+                  "ret_p10": 0.937989,
+                  "ret_median": 0.983844,
+                  "ret_p90": 0.995121
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 5,
+                "all_5_pass": true,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_1_H12_2p2k_24_sharp",
+          "gpu": 1,
+          "rc": 0,
+          "setup_and_capture_s": 4.933,
+          "capture_s": 0.967,
+          "total_wall_s": 922.371,
+          "ckpt_wall_s": {
+            "15000": 383.731,
+            "25000": 653.422,
+            "35000": 921.356
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "sharp",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.4s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.36s)"
+          ],
+          "exams": [],
+          "evals": {
+            "35000": {
+              "iter": 35000,
+              "wall_8w_s": 921.356,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.972879,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 16.013,
+                  "E_g_mpjpe_mm": 49.606,
+                  "self_contact_rate_pct": 0.3016,
+                  "clips_with_self_contact_pct": 17.7765,
+                  "self_contact_pairs_per_step": 0.00382,
+                  "ret_p1": 0.851039,
+                  "ret_p5": 0.917879,
+                  "ret_p10": 0.938187,
+                  "ret_median": 0.983665,
+                  "ret_p90": 0.995063
+                },
+                "ood_lafan1": {
+                  "norm_return": 0.838922,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 95.0,
+                  "E_mpjpe_mm": 26.371,
+                  "E_g_mpjpe_mm": 768.154,
+                  "self_contact_rate_pct": 1.3081,
+                  "clips_with_self_contact_pct": 87.5,
+                  "self_contact_pairs_per_step": 0.01885,
+                  "ret_p1": 0.431502,
+                  "ret_p5": 0.729745,
+                  "ret_p10": 0.780031,
+                  "ret_median": 0.840955,
+                  "ret_p90": 0.934919
+                },
+                "push_robustness": {
+                  "num_clips": 2048,
+                  "profiles": {
+                    "clean": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.974093
+                    },
+                    "light_push": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.952554
+                    },
+                    "strong_push": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.911359
+                    }
+                  }
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 5,
+                "all_5_pass": true,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_2_H12_2p4k_24_sharp",
+          "gpu": 2,
+          "rc": 0,
+          "setup_and_capture_s": 4.947,
+          "capture_s": 1.061,
+          "total_wall_s": 922.781,
+          "ckpt_wall_s": {
+            "15000": 388.371,
+            "25000": 655.84,
+            "35000": 921.965
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2400,
+            "sharpness_tier": "sharp",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2400 wall=36.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [],
+          "evals": {
+            "35000": {
+              "iter": 35000,
+              "wall_8w_s": 921.965,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.972889,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 15.791,
+                  "E_g_mpjpe_mm": 50.102,
+                  "self_contact_rate_pct": 0.304,
+                  "clips_with_self_contact_pct": 17.9008,
+                  "self_contact_pairs_per_step": 0.0039,
+                  "ret_p1": 0.851519,
+                  "ret_p5": 0.917176,
+                  "ret_p10": 0.937762,
+                  "ret_median": 0.983778,
+                  "ret_p90": 0.995156
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 5,
+                "all_5_pass": true,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_3_H12_2p6k_24_sharp",
+          "gpu": 3,
+          "rc": 0,
+          "setup_and_capture_s": 4.89,
+          "capture_s": 1.095,
+          "total_wall_s": 915.363,
+          "ckpt_wall_s": {
+            "15000": 377.315,
+            "25000": 646.406,
+            "35000": 914.346
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2600,
+            "sharpness_tier": "sharp",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2600 wall=38.9s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [],
+          "evals": {
+            "35000": {
+              "iter": 35000,
+              "wall_8w_s": 914.346,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.973037,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 15.847,
+                  "E_g_mpjpe_mm": 48.379,
+                  "self_contact_rate_pct": 0.2955,
+                  "clips_with_self_contact_pct": 17.6745,
+                  "self_contact_pairs_per_step": 0.00379,
+                  "ret_p1": 0.851381,
+                  "ret_p5": 0.917805,
+                  "ret_p10": 0.938096,
+                  "ret_median": 0.983883,
+                  "ret_p90": 0.995198
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 5,
+                "all_5_pass": true,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_4_H12_2p2k_24_ultraSharp",
+          "gpu": 4,
+          "rc": 0,
+          "setup_and_capture_s": 5.017,
+          "capture_s": 0.991,
+          "total_wall_s": 913.363,
+          "ckpt_wall_s": {
+            "15000": 380.344,
+            "25000": 647.214,
+            "35000": 912.346
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.1s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [],
+          "evals": {
+            "35000": {
+              "iter": 35000,
+              "wall_8w_s": 912.346,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.972682,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 15.966,
+                  "E_g_mpjpe_mm": 50.293,
+                  "self_contact_rate_pct": 0.2911,
+                  "clips_with_self_contact_pct": 17.673,
+                  "self_contact_pairs_per_step": 0.00368,
+                  "ret_p1": 0.84963,
+                  "ret_p5": 0.917302,
+                  "ret_p10": 0.937598,
+                  "ret_median": 0.983519,
+                  "ret_p90": 0.995103
+                },
+                "ood_lafan1": {
+                  "norm_return": 0.849015,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 95.0,
+                  "E_mpjpe_mm": 26.933,
+                  "E_g_mpjpe_mm": 930.308,
+                  "self_contact_rate_pct": 1.1481,
+                  "clips_with_self_contact_pct": 85.0,
+                  "self_contact_pairs_per_step": 0.01692,
+                  "ret_p1": 0.723623,
+                  "ret_p5": 0.746196,
+                  "ret_p10": 0.75877,
+                  "ret_median": 0.842978,
+                  "ret_p90": 0.936028
+                },
+                "push_robustness": {
+                  "num_clips": 2048,
+                  "profiles": {
+                    "clean": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.973877
+                    },
+                    "light_push": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.952147
+                    },
+                    "strong_push": {
+                      "n_failed": 1,
+                      "sr": 0.999512,
+                      "mean_norm_return": 0.910455
+                    }
+                  }
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 5,
+                "all_5_pass": true,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_5_H12_2p2k_24_ceilSafe",
+          "gpu": 5,
+          "rc": 0,
+          "setup_and_capture_s": 4.914,
+          "capture_s": 0.964,
+          "total_wall_s": 928.414,
+          "ckpt_wall_s": {
+            "15000": 385.59,
+            "25000": 657.07,
+            "35000": 927.598
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "ceilSafe",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.5s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [],
+          "evals": {
+            "35000": {
+              "iter": 35000,
+              "wall_8w_s": 927.598,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.973074,
+                  "n_failed": 2.0,
+                  "success_rate_pct": 99.9985,
+                  "E_mpjpe_mm": 15.747,
+                  "E_g_mpjpe_mm": 49.31,
+                  "self_contact_rate_pct": 0.2857,
+                  "clips_with_self_contact_pct": 17.6892,
+                  "self_contact_pairs_per_step": 0.00365,
+                  "ret_p1": 0.851779,
+                  "ret_p5": 0.918203,
+                  "ret_p10": 0.938442,
+                  "ret_median": 0.98389,
+                  "ret_p90": 0.995145
+                },
+                "ood_lafan1": {
+                  "norm_return": 0.820004,
+                  "n_failed": 4.0,
+                  "success_rate_pct": 90.0,
+                  "E_mpjpe_mm": 25.955,
+                  "E_g_mpjpe_mm": 834.051,
+                  "self_contact_rate_pct": 1.3282,
+                  "clips_with_self_contact_pct": 92.5,
+                  "self_contact_pairs_per_step": 0.01982,
+                  "ret_p1": 0.176555,
+                  "ret_p5": 0.699847,
+                  "ret_p10": 0.768503,
+                  "ret_median": 0.846568,
+                  "ret_p90": 0.922017
+                },
+                "push_robustness": {
+                  "num_clips": 2048,
+                  "profiles": {
+                    "clean": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.974315
+                    },
+                    "light_push": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.952743
+                    },
+                    "strong_push": {
+                      "n_failed": 0,
+                      "sr": 1.0,
+                      "mean_norm_return": 0.911472
+                    }
+                  }
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": true,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4C_6_H12_1p8k_18_2p8k_24",
+          "gpu": 6,
+          "rc": 0,
+          "setup_and_capture_s": 4.753,
+          "capture_s": 0.89,
+          "total_wall_s": 925.813,
+          "ckpt_wall_s": {
+            "15000": 383.584,
+            "25000": 654.663,
+            "35000": 924.797
+          },
+          "attributes": {
+            "wave": "wave4c_35k",
+            "horizon_mode": "3-stage H12->18->24",
+            "h24_switch_iter": 2800,
+            "sharpness_tier": "v3.0_base",
+            "exam_iters": [],
+            "exams_before_4000": 0,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Mid-Stage horizon/vU switch @ it=1800 wall=25.7s -> H=18 vU=2 (recap=0.27s)",
+            "[MimicDuo] Stage-2 physics switch @ it=2800 wall=47.4s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [],
+          "evals": {}
+        }
+      ]
+    },
+    "wave4d": {
+      "title": "Wave-4D: Multi-Seed Lock-In & 1-Exam vs 2-Exam (-0.57 mm MPJPE) Causal Proof",
+      "purpose": "Test delaying Exam #2 from 3.5k to 4.2k (1ex before 85s) across s0/s1 and prove Exam #2@3.5k rf_only=1 flip is causally required.",
+      "n_arms": 8,
+      "host": "59 (8x RTX 5090, g0..g7)",
+      "total_wave_wall_s": 106.95,
+      "arms": [
+        {
+          "arm": "W4D_0_2p2k_uSharp_1ex_s0",
+          "gpu": 0,
+          "rc": 0,
+          "setup_and_capture_s": 5.235,
+          "capture_s": 1.01,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 82.173,
+            "4000": 84.818,
+            "4050": 86.231,
+            "4100": 87.626,
+            "4150": 89.008,
+            "4200": 92.236
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.3s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.35s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 18,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=18 fail_risk=3351 real_falls=18 cand_bins=5612 rev_bins=18003 grad=12850 rf_only=0 oracle_push=+73H/+3560C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 85.8,
+              "exam_s": 1.8,
+              "swept": 33842,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  85.8s (1.8s)] swept=33842/129514 front=0 fail_risk=5419 real_falls=0 cand_bins=3157 rev_bins=7398 grad=15695 rf_only=1 oracle_push=+0H/+3759C"
+            }
+          ],
+          "evals": {
+            "4050": {
+              "iter": 4050,
+              "wall_8w_s": 86.231,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.96586,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.339,
+                  "E_g_mpjpe_mm": 70.306,
+                  "self_contact_rate_pct": 0.3156,
+                  "clips_with_self_contact_pct": 17.8768,
+                  "self_contact_pairs_per_step": 0.00397,
+                  "ret_p1": 0.811303,
+                  "ret_p5": 0.894724,
+                  "ret_p10": 0.922415,
+                  "ret_median": 0.979126,
+                  "ret_p90": 0.99379
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_1_2p2k_uSharp_1ex_s1",
+          "gpu": 1,
+          "rc": 0,
+          "setup_and_capture_s": 5.338,
+          "capture_s": 0.977,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 82.034,
+            "4000": 84.717,
+            "4050": 86.144,
+            "4100": 87.589,
+            "4150": 89.012,
+            "4200": 92.265
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 1
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.2s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.4,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 35,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.4s (2.0s)] swept=32380/129514 front=35 fail_risk=3522 real_falls=35 cand_bins=5928 rev_bins=17579 grad=12898 rf_only=0 oracle_push=+154H/+3564C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 85.6,
+              "exam_s": 1.8,
+              "swept": 33932,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  85.6s (1.8s)] swept=33932/129514 front=0 fail_risk=5468 real_falls=0 cand_bins=3141 rev_bins=7184 grad=15277 rf_only=1 oracle_push=+0H/+3758C"
+            }
+          ],
+          "evals": {
+            "4050": {
+              "iter": 4050,
+              "wall_8w_s": 86.144,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966467,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 17.933,
+                  "E_g_mpjpe_mm": 68.241,
+                  "self_contact_rate_pct": 0.3141,
+                  "clips_with_self_contact_pct": 17.8791,
+                  "self_contact_pairs_per_step": 0.00394,
+                  "ret_p1": 0.814809,
+                  "ret_p5": 0.896011,
+                  "ret_p10": 0.923501,
+                  "ret_median": 0.979675,
+                  "ret_p90": 0.994047
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_2_2p3k_uSharp_1ex_s0",
+          "gpu": 2,
+          "rc": 0,
+          "setup_and_capture_s": 5.398,
+          "capture_s": 0.979,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 81.385,
+            "4000": 84.07,
+            "4050": 85.476,
+            "4100": 86.88,
+            "4150": 88.295,
+            "4200": 91.541
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2300,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2300 wall=34.7s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 35,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=35 fail_risk=3466 real_falls=35 cand_bins=5852 rev_bins=17546 grad=13074 rf_only=0 oracle_push=+144H/+3566C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 85.0,
+              "exam_s": 1.8,
+              "swept": 33920,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  85.0s (1.8s)] swept=33920/129514 front=0 fail_risk=5321 real_falls=0 cand_bins=3102 rev_bins=7332 grad=14963 rf_only=1 oracle_push=+0H/+3755C"
+            }
+          ],
+          "evals": {
+            "4050": {
+              "iter": 4050,
+              "wall_8w_s": 85.476,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965925,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.378,
+                  "E_g_mpjpe_mm": 69.244,
+                  "self_contact_rate_pct": 0.3105,
+                  "clips_with_self_contact_pct": 17.8236,
+                  "self_contact_pairs_per_step": 0.00394,
+                  "ret_p1": 0.811609,
+                  "ret_p5": 0.89539,
+                  "ret_p10": 0.922727,
+                  "ret_median": 0.979174,
+                  "ret_p90": 0.993776
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 86.88,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966031,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.396,
+                  "E_g_mpjpe_mm": 68.864,
+                  "self_contact_rate_pct": 0.3074,
+                  "clips_with_self_contact_pct": 17.7958,
+                  "self_contact_pairs_per_step": 0.00391,
+                  "ret_p1": 0.812205,
+                  "ret_p5": 0.895831,
+                  "ret_p10": 0.923091,
+                  "ret_median": 0.979219,
+                  "ret_p90": 0.993777
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_3_2p3k_uSharp_1ex_s1",
+          "gpu": 3,
+          "rc": 0,
+          "setup_and_capture_s": 5.436,
+          "capture_s": 1.015,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 80.995,
+            "4000": 83.698,
+            "4050": 85.093,
+            "4100": 86.49,
+            "4150": 87.9,
+            "4200": 91.126
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2300,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 1
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2300 wall=34.5s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.3,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 27,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.3s (2.0s)] swept=32380/129514 front=27 fail_risk=3438 real_falls=27 cand_bins=5782 rev_bins=17409 grad=12747 rf_only=0 oracle_push=+111H/+3564C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 84.5,
+              "exam_s": 1.8,
+              "swept": 33853,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  84.5s (1.8s)] swept=33853/129514 front=0 fail_risk=5431 real_falls=0 cand_bins=3149 rev_bins=7051 grad=15042 rf_only=1 oracle_push=+0H/+3746C"
+            }
+          ],
+          "evals": {
+            "4050": {
+              "iter": 4050,
+              "wall_8w_s": 85.093,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966452,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.062,
+                  "E_g_mpjpe_mm": 67.767,
+                  "self_contact_rate_pct": 0.3213,
+                  "clips_with_self_contact_pct": 18.0861,
+                  "self_contact_pairs_per_step": 0.00403,
+                  "ret_p1": 0.812652,
+                  "ret_p5": 0.896061,
+                  "ret_p10": 0.923741,
+                  "ret_median": 0.979547,
+                  "ret_p90": 0.994049
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            },
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 86.49,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966488,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 17.909,
+                  "E_g_mpjpe_mm": 67.724,
+                  "self_contact_rate_pct": 0.3266,
+                  "clips_with_self_contact_pct": 18.1803,
+                  "self_contact_pairs_per_step": 0.00408,
+                  "ret_p1": 0.812196,
+                  "ret_p5": 0.896465,
+                  "ret_p10": 0.923809,
+                  "ret_median": 0.979586,
+                  "ret_p90": 0.994122
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_4_2p4k_uSharp_1ex_s0",
+          "gpu": 4,
+          "rc": 0,
+          "setup_and_capture_s": 5.281,
+          "capture_s": 1.004,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 79.253,
+            "4000": 81.941,
+            "4050": 83.35,
+            "4100": 84.761,
+            "4150": 86.169,
+            "4200": 89.39
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2400,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2400 wall=35.8s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.2,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 31,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.2s (2.0s)] swept=32380/129514 front=31 fail_risk=3445 real_falls=31 cand_bins=5746 rev_bins=18040 grad=13148 rf_only=0 oracle_push=+131H/+3567C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 82.8,
+              "exam_s": 1.8,
+              "swept": 33915,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  82.8s (1.8s)] swept=33915/129514 front=0 fail_risk=5188 real_falls=0 cand_bins=3134 rev_bins=7783 grad=15277 rf_only=1 oracle_push=+0H/+3762C"
+            }
+          ],
+          "evals": {
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 84.761,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965718,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.337,
+                  "E_g_mpjpe_mm": 71.098,
+                  "self_contact_rate_pct": 0.3272,
+                  "clips_with_self_contact_pct": 18.0135,
+                  "self_contact_pairs_per_step": 0.0041,
+                  "ret_p1": 0.81059,
+                  "ret_p5": 0.893963,
+                  "ret_p10": 0.921669,
+                  "ret_median": 0.979089,
+                  "ret_p90": 0.993854
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_5_2p4k_uSharp_1ex_s1",
+          "gpu": 5,
+          "rc": 0,
+          "setup_and_capture_s": 5.2,
+          "capture_s": 0.987,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 80.403,
+            "4000": 83.105,
+            "4050": 84.497,
+            "4100": 85.912,
+            "4150": 87.325,
+            "4200": 90.578
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2400,
+            "sharpness_tier": "ultraSharp",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 1
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2400 wall=36.3s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.6,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 22,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.6s (2.0s)] swept=32380/129514 front=22 fail_risk=3426 real_falls=22 cand_bins=5772 rev_bins=18100 grad=13006 rf_only=0 oracle_push=+92H/+3565C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 84.2,
+              "exam_s": 1.8,
+              "swept": 33844,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  84.2s (1.8s)] swept=33844/129514 front=0 fail_risk=5393 real_falls=0 cand_bins=3155 rev_bins=7831 grad=15303 rf_only=1 oracle_push=+0H/+3738C"
+            }
+          ],
+          "evals": {
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 85.912,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.966236,
+                  "n_failed": 1.0,
+                  "success_rate_pct": 99.9992,
+                  "E_mpjpe_mm": 18.144,
+                  "E_g_mpjpe_mm": 68.484,
+                  "self_contact_rate_pct": 0.3138,
+                  "clips_with_self_contact_pct": 17.7656,
+                  "self_contact_pairs_per_step": 0.00397,
+                  "ret_p1": 0.81255,
+                  "ret_p5": 0.895017,
+                  "ret_p10": 0.92291,
+                  "ret_median": 0.979536,
+                  "ret_p90": 0.993944
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_6_2p3k_2p3e4_1ex_s0",
+          "gpu": 6,
+          "rc": 0,
+          "setup_and_capture_s": 5.037,
+          "capture_s": 0.952,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 81.018,
+            "4000": 83.706,
+            "4050": 85.117,
+            "4100": 86.552,
+            "4150": 87.97,
+            "4200": 91.214
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2300,
+            "sharpness_tier": "lrMid_2.3e-4",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2300 wall=34.7s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.5,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 22,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.5s (2.0s)] swept=32380/129514 front=22 fail_risk=3451 real_falls=22 cand_bins=5780 rev_bins=17615 grad=13062 rf_only=0 oracle_push=+91H/+3565C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 84.9,
+              "exam_s": 1.8,
+              "swept": 33810,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  84.9s (1.8s)] swept=33810/129514 front=0 fail_risk=5424 real_falls=0 cand_bins=3128 rev_bins=7296 grad=15227 rf_only=1 oracle_push=+0H/+3744C"
+            }
+          ],
+          "evals": {
+            "4100": {
+              "iter": 4100,
+              "wall_8w_s": 86.552,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965941,
+                  "n_failed": 3.0,
+                  "success_rate_pct": 99.9977,
+                  "E_mpjpe_mm": 18.498,
+                  "E_g_mpjpe_mm": 69.908,
+                  "self_contact_rate_pct": 0.3044,
+                  "clips_with_self_contact_pct": 17.7162,
+                  "self_contact_pairs_per_step": 0.00388,
+                  "ret_p1": 0.811014,
+                  "ret_p5": 0.895183,
+                  "ret_p10": 0.922209,
+                  "ret_median": 0.979315,
+                  "ret_p90": 0.993861
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 3,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": false,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "arm": "W4D_7_2p2k_1p8e4_1ex_s0",
+          "gpu": 7,
+          "rc": 0,
+          "setup_and_capture_s": 4.69,
+          "capture_s": 0.893,
+          "total_wall_s": null,
+          "ckpt_wall_s": {
+            "3900": 81.893,
+            "4000": 84.573,
+            "4050": 85.983,
+            "4100": 87.405,
+            "4150": 88.823,
+            "4200": 92.085
+          },
+          "attributes": {
+            "wave": "wave4d",
+            "horizon_mode": "H12->H24",
+            "h24_switch_iter": 2200,
+            "sharpness_tier": "lrMid_1.8e-4",
+            "exam_iters": [
+              2000,
+              4200
+            ],
+            "exams_before_4000": 1,
+            "seed": 0
+          },
+          "switch_lines": [
+            "[MimicDuo] Stage-2 physics switch @ it=2200 wall=33.4s -> dt=0.005x4(it12) H=24 vU=3 (recap=0.34s)"
+          ],
+          "exams": [
+            {
+              "iter": 2000,
+              "wall_s": 30.6,
+              "exam_s": 2.0,
+              "swept": 32380,
+              "real_falls": 30,
+              "line": "[G1CUDA-EXAM # 1 @ wall=  30.6s (2.0s)] swept=32380/129514 front=30 fail_risk=3320 real_falls=30 cand_bins=5582 rev_bins=17765 grad=13163 rf_only=0 oracle_push=+126H/+3565C"
+            },
+            {
+              "iter": 4200,
+              "wall_s": 86.2,
+              "exam_s": 1.8,
+              "swept": 33866,
+              "real_falls": 0,
+              "line": "[G1CUDA-EXAM # 2 @ wall=  86.2s (1.8s)] swept=33866/129514 front=0 fail_risk=5413 real_falls=0 cand_bins=3133 rev_bins=7482 grad=15337 rf_only=1 oracle_push=+0H/+3780C"
+            }
+          ],
+          "evals": {
+            "4050": {
+              "iter": 4050,
+              "wall_8w_s": 85.983,
+              "suites": {
+                "mjwarp_scON": {
+                  "norm_return": 0.965726,
+                  "n_failed": 0.0,
+                  "success_rate_pct": 100.0,
+                  "E_mpjpe_mm": 18.368,
+                  "E_g_mpjpe_mm": 70.66,
+                  "self_contact_rate_pct": 0.3253,
+                  "clips_with_self_contact_pct": 17.8266,
+                  "self_contact_pairs_per_step": 0.00411,
+                  "ret_p1": 0.811228,
+                  "ret_p5": 0.894502,
+                  "ret_p10": 0.922013,
+                  "ret_median": 0.979052,
+                  "ret_p90": 0.993867
+                }
+              },
+              "sweep_vs_xmv6": {
+                "n_passed": 4,
+                "all_5_pass": false,
+                "checks": {
+                  "ret": true,
+                  "fails": true,
+                  "mpjpe": false,
+                  "gmpjpe": true,
+                  "sc": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "flat_eval_table": [
+    {
+      "wave": "wave4a",
+      "arm": "W4_0_v31_anchor",
+      "iter": 3800,
+      "wall_8w_s": 85.245,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.964004,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.521,
+      "E_g_mpjpe_mm": 76.161,
+      "self_contact_rate_pct": 0.3271,
+      "clips_with_self_contact_pct": 18.0621,
+      "self_contact_pairs_per_step": 0.00412,
+      "ret_p1": 0.800388,
+      "ret_p5": 0.888069,
+      "ret_p10": 0.917523,
+      "ret_median": 0.978313,
+      "ret_p90": 0.993726,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_0_v31_anchor",
+      "iter": 4000,
+      "wall_8w_s": 92.255,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.96459,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.526,
+      "E_g_mpjpe_mm": 73.898,
+      "self_contact_rate_pct": 0.3581,
+      "clips_with_self_contact_pct": 18.3115,
+      "self_contact_pairs_per_step": 0.00448,
+      "ret_p1": 0.802869,
+      "ret_p5": 0.889858,
+      "ret_p10": 0.919,
+      "ret_median": 0.978586,
+      "ret_p90": 0.993874,
+      "sweep_n_passed": 1,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_1_H12_16_24_vU23",
+      "iter": 4400,
+      "wall_8w_s": 83.947,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 4600,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965899,
+      "n_failed": 27.0,
+      "success_rate_pct": 99.9792,
+      "E_mpjpe_mm": 18.629,
+      "E_g_mpjpe_mm": 71.598,
+      "self_contact_rate_pct": 0.4094,
+      "clips_with_self_contact_pct": 19.2064,
+      "self_contact_pairs_per_step": 0.005,
+      "ret_p1": 0.811317,
+      "ret_p5": 0.894793,
+      "ret_p10": 0.922614,
+      "ret_median": 0.979366,
+      "ret_p90": 0.993775,
+      "sweep_n_passed": 1,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_2_H12_16_24_vU3",
+      "iter": 4200,
+      "wall_8w_s": 83.686,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 4600,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965527,
+      "n_failed": 33.0,
+      "success_rate_pct": 99.9745,
+      "E_mpjpe_mm": 19.292,
+      "E_g_mpjpe_mm": 75.525,
+      "self_contact_rate_pct": 0.3594,
+      "clips_with_self_contact_pct": 18.9601,
+      "self_contact_pairs_per_step": 0.0045,
+      "ret_p1": 0.8066,
+      "ret_p5": 0.893835,
+      "ret_p10": 0.922151,
+      "ret_median": 0.979153,
+      "ret_p90": 0.993356,
+      "sweep_n_passed": 0,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_3_H12_18_24_vU23",
+      "iter": 4200,
+      "wall_8w_s": 84.263,
+      "horizon_mode": "3-stage H12->18->24",
+      "h24_switch_iter": 4600,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966851,
+      "n_failed": 31.0,
+      "success_rate_pct": 99.9761,
+      "E_mpjpe_mm": 18.233,
+      "E_g_mpjpe_mm": 69.851,
+      "self_contact_rate_pct": 0.3632,
+      "clips_with_self_contact_pct": 18.6142,
+      "self_contact_pairs_per_step": 0.00449,
+      "ret_p1": 0.815931,
+      "ret_p5": 0.898244,
+      "ret_p10": 0.924969,
+      "ret_median": 0.97995,
+      "ret_p90": 0.993848,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_4_H12_16_fastLREMA",
+      "iter": 4400,
+      "wall_8w_s": 83.87,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 4600,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966404,
+      "n_failed": 31.0,
+      "success_rate_pct": 99.9761,
+      "E_mpjpe_mm": 18.515,
+      "E_g_mpjpe_mm": 69.231,
+      "self_contact_rate_pct": 0.387,
+      "clips_with_self_contact_pct": 18.9532,
+      "self_contact_pairs_per_step": 0.00471,
+      "ret_p1": 0.813243,
+      "ret_p5": 0.896439,
+      "ret_p10": 0.923955,
+      "ret_median": 0.979755,
+      "ret_p90": 0.993699,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_5_hybrid_H24polish",
+      "iter": 4200,
+      "wall_8w_s": 81.791,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 3800,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965716,
+      "n_failed": 16.0,
+      "success_rate_pct": 99.9876,
+      "E_mpjpe_mm": 18.537,
+      "E_g_mpjpe_mm": 70.936,
+      "self_contact_rate_pct": 0.3412,
+      "clips_with_self_contact_pct": 17.8382,
+      "self_contact_pairs_per_step": 0.00432,
+      "ret_p1": 0.808632,
+      "ret_p5": 0.894287,
+      "ret_p10": 0.921771,
+      "ret_median": 0.979337,
+      "ret_p90": 0.993691,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_5_hybrid_H24polish",
+      "iter": 4400,
+      "wall_8w_s": 86.991,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 3800,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966355,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 18.179,
+      "E_g_mpjpe_mm": 69.251,
+      "self_contact_rate_pct": 0.304,
+      "clips_with_self_contact_pct": 17.839,
+      "self_contact_pairs_per_step": 0.00388,
+      "ret_p1": 0.80891,
+      "ret_p5": 0.895502,
+      "ret_p10": 0.922963,
+      "ret_median": 0.979851,
+      "ret_p90": 0.993978,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_6_H12_2k_16_earlyEx1500",
+      "iter": 4400,
+      "wall_8w_s": 83.356,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 4800,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966508,
+      "n_failed": 30.0,
+      "success_rate_pct": 99.9768,
+      "E_mpjpe_mm": 18.197,
+      "E_g_mpjpe_mm": 70.277,
+      "self_contact_rate_pct": 0.4338,
+      "clips_with_self_contact_pct": 19.0543,
+      "self_contact_pairs_per_step": 0.00522,
+      "ret_p1": 0.812625,
+      "ret_p5": 0.896612,
+      "ret_p10": 0.923676,
+      "ret_median": 0.979979,
+      "ret_p90": 0.99387,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4a",
+      "arm": "W4_7_H12_2p6k_16_maxSteps",
+      "iter": 4600,
+      "wall_8w_s": 86.445,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 4800,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966449,
+      "n_failed": 33.0,
+      "success_rate_pct": 99.9745,
+      "E_mpjpe_mm": 18.506,
+      "E_g_mpjpe_mm": 70.27,
+      "self_contact_rate_pct": 0.3943,
+      "clips_with_self_contact_pct": 19.1099,
+      "self_contact_pairs_per_step": 0.00485,
+      "ret_p1": 0.813187,
+      "ret_p5": 0.896326,
+      "ret_p10": 0.923713,
+      "ret_median": 0.979769,
+      "ret_p90": 0.993694,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_0_H12_2k_24_fastLREMA",
+      "iter": 3800,
+      "wall_8w_s": 84.755,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966346,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.036,
+      "E_g_mpjpe_mm": 67.734,
+      "self_contact_rate_pct": 0.3002,
+      "clips_with_self_contact_pct": 17.6506,
+      "self_contact_pairs_per_step": 0.00377,
+      "ret_p1": 0.816685,
+      "ret_p5": 0.895859,
+      "ret_p10": 0.923248,
+      "ret_median": 0.979392,
+      "ret_p90": 0.994091,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_1_H12_2k_24_hiLR135",
+      "iter": 3600,
+      "wall_8w_s": 78.337,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "hiLR135",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.964722,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.393,
+      "E_g_mpjpe_mm": 73.37,
+      "self_contact_rate_pct": 0.3256,
+      "clips_with_self_contact_pct": 18.0405,
+      "self_contact_pairs_per_step": 0.00405,
+      "ret_p1": 0.805322,
+      "ret_p5": 0.889941,
+      "ret_p10": 0.919355,
+      "ret_median": 0.978543,
+      "ret_p90": 0.993873,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_1_H12_2k_24_hiLR135",
+      "iter": 3800,
+      "wall_8w_s": 85.327,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "hiLR135",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965088,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 18.398,
+      "E_g_mpjpe_mm": 73.375,
+      "self_contact_rate_pct": 0.3368,
+      "clips_with_self_contact_pct": 18.0544,
+      "self_contact_pairs_per_step": 0.00416,
+      "ret_p1": 0.805869,
+      "ret_p5": 0.891443,
+      "ret_p10": 0.9201,
+      "ret_median": 0.978823,
+      "ret_p90": 0.993913,
+      "sweep_n_passed": 1,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_2_H12_2p4k_24_fastLREMA",
+      "iter": 4000,
+      "wall_8w_s": 86.597,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2400,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.9658,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.27,
+      "E_g_mpjpe_mm": 70.521,
+      "self_contact_rate_pct": 0.325,
+      "clips_with_self_contact_pct": 17.8351,
+      "self_contact_pairs_per_step": 0.00404,
+      "ret_p1": 0.812525,
+      "ret_p5": 0.894337,
+      "ret_p10": 0.921331,
+      "ret_median": 0.97929,
+      "ret_p90": 0.993882,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_3_H12_2p8k_24_fastLREMA",
+      "iter": 4000,
+      "wall_8w_s": 82.355,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2800,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965706,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 18.583,
+      "E_g_mpjpe_mm": 72.202,
+      "self_contact_rate_pct": 0.3378,
+      "clips_with_self_contact_pct": 18.3563,
+      "self_contact_pairs_per_step": 0.00421,
+      "ret_p1": 0.809767,
+      "ret_p5": 0.893282,
+      "ret_p10": 0.92135,
+      "ret_median": 0.979257,
+      "ret_p90": 0.993859,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_3_H12_2p8k_24_fastLREMA",
+      "iter": 4200,
+      "wall_8w_s": 87.733,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2800,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966456,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 18.143,
+      "E_g_mpjpe_mm": 69.63,
+      "self_contact_rate_pct": 0.3502,
+      "clips_with_self_contact_pct": 18.4505,
+      "self_contact_pairs_per_step": 0.00432,
+      "ret_p1": 0.812286,
+      "ret_p5": 0.895325,
+      "ret_p10": 0.92295,
+      "ret_median": 0.97983,
+      "ret_p90": 0.99407,
+      "sweep_n_passed": 2,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_4_H12_3p2k_24_fastLREMA",
+      "iter": 4200,
+      "wall_8w_s": 81.869,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 3200,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.96595,
+      "n_failed": 5.0,
+      "success_rate_pct": 99.9961,
+      "E_mpjpe_mm": 18.198,
+      "E_g_mpjpe_mm": 70.44,
+      "self_contact_rate_pct": 0.3198,
+      "clips_with_self_contact_pct": 17.9672,
+      "self_contact_pairs_per_step": 0.00402,
+      "ret_p1": 0.807513,
+      "ret_p5": 0.89368,
+      "ret_p10": 0.921858,
+      "ret_median": 0.979556,
+      "ret_p90": 0.99408,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_4_H12_3p2k_24_fastLREMA",
+      "iter": 4400,
+      "wall_8w_s": 86.993,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 3200,
+      "sharpness_tier": "fastLREMA",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966458,
+      "n_failed": 5.0,
+      "success_rate_pct": 99.9961,
+      "E_mpjpe_mm": 17.853,
+      "E_g_mpjpe_mm": 68.672,
+      "self_contact_rate_pct": 0.3217,
+      "clips_with_self_contact_pct": 18.0552,
+      "self_contact_pairs_per_step": 0.00402,
+      "ret_p1": 0.81271,
+      "ret_p5": 0.894854,
+      "ret_p10": 0.922574,
+      "ret_median": 0.97995,
+      "ret_p90": 0.994133,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_5_H12_1p8k_16_3p0k_24",
+      "iter": 4000,
+      "wall_8w_s": 84.654,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 3000,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.966119,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.556,
+      "E_g_mpjpe_mm": 71.886,
+      "self_contact_rate_pct": 0.3456,
+      "clips_with_self_contact_pct": 18.0923,
+      "self_contact_pairs_per_step": 0.00429,
+      "ret_p1": 0.812832,
+      "ret_p5": 0.894327,
+      "ret_p10": 0.922913,
+      "ret_median": 0.979536,
+      "ret_p90": 0.993855,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_6_H12_2p2k_16_3p2k_24",
+      "iter": 4200,
+      "wall_8w_s": 86.935,
+      "horizon_mode": "3-stage H12->16->24",
+      "h24_switch_iter": 3200,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965765,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.061,
+      "E_g_mpjpe_mm": 71.169,
+      "self_contact_rate_pct": 0.3017,
+      "clips_with_self_contact_pct": 17.8143,
+      "self_contact_pairs_per_step": 0.00383,
+      "ret_p1": 0.808563,
+      "ret_p5": 0.893182,
+      "ret_p10": 0.921353,
+      "ret_median": 0.979335,
+      "ret_p90": 0.994132,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4b",
+      "arm": "W4B_7_H12_2p8k_24_vU3_strict",
+      "iter": 4000,
+      "wall_8w_s": 83.862,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2800,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.965648,
+      "n_failed": 5.0,
+      "success_rate_pct": 99.9961,
+      "E_mpjpe_mm": 18.52,
+      "E_g_mpjpe_mm": 71.102,
+      "self_contact_rate_pct": 0.3466,
+      "clips_with_self_contact_pct": 18.0722,
+      "self_contact_pairs_per_step": 0.00428,
+      "ret_p1": 0.80769,
+      "ret_p5": 0.89317,
+      "ret_p10": 0.921595,
+      "ret_median": 0.979257,
+      "ret_p90": 0.993864,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_0_W4B0_2ex_sharp",
+      "iter": 3900,
+      "wall_8w_s": 86.544,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966204,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 18.27,
+      "E_g_mpjpe_mm": 68.469,
+      "self_contact_rate_pct": 0.3019,
+      "clips_with_self_contact_pct": 17.7046,
+      "self_contact_pairs_per_step": 0.00382,
+      "ret_p1": 0.815313,
+      "ret_p5": 0.895743,
+      "ret_p10": 0.92297,
+      "ret_median": 0.979359,
+      "ret_p90": 0.993933,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_1_H12_2p2k_24_sharp",
+      "iter": 3900,
+      "wall_8w_s": 84.535,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966185,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.131,
+      "E_g_mpjpe_mm": 69.486,
+      "self_contact_rate_pct": 0.3275,
+      "clips_with_self_contact_pct": 17.7433,
+      "self_contact_pairs_per_step": 0.00412,
+      "ret_p1": 0.8148,
+      "ret_p5": 0.895388,
+      "ret_p10": 0.922687,
+      "ret_median": 0.979503,
+      "ret_p90": 0.993947,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_1_H12_2p2k_24_sharp",
+      "iter": 4000,
+      "wall_8w_s": 87.309,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966402,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.07,
+      "E_g_mpjpe_mm": 68.718,
+      "self_contact_rate_pct": 0.3197,
+      "clips_with_self_contact_pct": 17.7795,
+      "self_contact_pairs_per_step": 0.00402,
+      "ret_p1": 0.817755,
+      "ret_p5": 0.896289,
+      "ret_p10": 0.923091,
+      "ret_median": 0.979572,
+      "ret_p90": 0.993988,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_2_H12_2p4k_24_sharp",
+      "iter": 4000,
+      "wall_8w_s": 85.166,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2400,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966298,
+      "n_failed": 3.0,
+      "success_rate_pct": 99.9977,
+      "E_mpjpe_mm": 18.043,
+      "E_g_mpjpe_mm": 68.484,
+      "self_contact_rate_pct": 0.3197,
+      "clips_with_self_contact_pct": 17.9347,
+      "self_contact_pairs_per_step": 0.00401,
+      "ret_p1": 0.815168,
+      "ret_p5": 0.89658,
+      "ret_p10": 0.923198,
+      "ret_median": 0.979418,
+      "ret_p90": 0.993892,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_2_H12_2p4k_24_sharp",
+      "iter": 4100,
+      "wall_8w_s": 87.919,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2400,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.96649,
+      "n_failed": 3.0,
+      "success_rate_pct": 99.9977,
+      "E_mpjpe_mm": 18.06,
+      "E_g_mpjpe_mm": 67.795,
+      "self_contact_rate_pct": 0.3179,
+      "clips_with_self_contact_pct": 17.9347,
+      "self_contact_pairs_per_step": 0.00398,
+      "ret_p1": 0.816302,
+      "ret_p5": 0.897444,
+      "ret_p10": 0.923653,
+      "ret_median": 0.9795,
+      "ret_p90": 0.993943,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_3_H12_2p6k_24_sharp",
+      "iter": 4100,
+      "wall_8w_s": 85.006,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2600,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966584,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 17.94,
+      "E_g_mpjpe_mm": 68.406,
+      "self_contact_rate_pct": 0.317,
+      "clips_with_self_contact_pct": 17.9525,
+      "self_contact_pairs_per_step": 0.00396,
+      "ret_p1": 0.817447,
+      "ret_p5": 0.896608,
+      "ret_p10": 0.923584,
+      "ret_median": 0.979627,
+      "ret_p90": 0.993979,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_3_H12_2p6k_24_sharp",
+      "iter": 4200,
+      "wall_8w_s": 87.728,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2600,
+      "sharpness_tier": "sharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.96688,
+      "n_failed": 3.0,
+      "success_rate_pct": 99.9977,
+      "E_mpjpe_mm": 17.846,
+      "E_g_mpjpe_mm": 66.866,
+      "self_contact_rate_pct": 0.3199,
+      "clips_with_self_contact_pct": 17.9494,
+      "self_contact_pairs_per_step": 0.00399,
+      "ret_p1": 0.818206,
+      "ret_p5": 0.897766,
+      "ret_p10": 0.924056,
+      "ret_median": 0.979799,
+      "ret_p90": 0.994073,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_4_H12_2p2k_24_ultraSharp",
+      "iter": 3900,
+      "wall_8w_s": 83.893,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966216,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 17.852,
+      "E_g_mpjpe_mm": 68.946,
+      "self_contact_rate_pct": 0.3309,
+      "clips_with_self_contact_pct": 18.1031,
+      "self_contact_pairs_per_step": 0.00413,
+      "ret_p1": 0.81402,
+      "ret_p5": 0.895095,
+      "ret_p10": 0.922444,
+      "ret_median": 0.97953,
+      "ret_p90": 0.994098,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_4_H12_2p2k_24_ultraSharp",
+      "iter": 4000,
+      "wall_8w_s": 86.653,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966459,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 17.768,
+      "E_g_mpjpe_mm": 67.955,
+      "self_contact_rate_pct": 0.3305,
+      "clips_with_self_contact_pct": 18.1787,
+      "self_contact_pairs_per_step": 0.00413,
+      "ret_p1": 0.816187,
+      "ret_p5": 0.896224,
+      "ret_p10": 0.922868,
+      "ret_median": 0.979662,
+      "ret_p90": 0.994139,
+      "sweep_n_passed": 5,
+      "sweep_all_5": true
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_5_H12_2p2k_24_ceilSafe",
+      "iter": 3900,
+      "wall_8w_s": 85.401,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ceilSafe",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.965638,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 18.527,
+      "E_g_mpjpe_mm": 69.185,
+      "self_contact_rate_pct": 0.3287,
+      "clips_with_self_contact_pct": 17.9139,
+      "self_contact_pairs_per_step": 0.00412,
+      "ret_p1": 0.811656,
+      "ret_p5": 0.893576,
+      "ret_p10": 0.920985,
+      "ret_median": 0.979144,
+      "ret_p90": 0.993746,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_5_H12_2p2k_24_ceilSafe",
+      "iter": 4000,
+      "wall_8w_s": 88.085,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ceilSafe",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.965875,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.352,
+      "E_g_mpjpe_mm": 68.631,
+      "self_contact_rate_pct": 0.3121,
+      "clips_with_self_contact_pct": 17.8869,
+      "self_contact_pairs_per_step": 0.00395,
+      "ret_p1": 0.811361,
+      "ret_p5": 0.893954,
+      "ret_p10": 0.92163,
+      "ret_median": 0.979376,
+      "ret_p90": 0.993811,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c",
+      "arm": "W4C_6_H12_1p8k_18_2p8k_24",
+      "iter": 4000,
+      "wall_8w_s": 86.404,
+      "horizon_mode": "3-stage H12->18->24",
+      "h24_switch_iter": 2800,
+      "sharpness_tier": "v3.0_base",
+      "exam_iters": [
+        2000,
+        3500
+      ],
+      "exams_before_4000": 2,
+      "seed": 0,
+      "norm_return": 0.966577,
+      "n_failed": 3.0,
+      "success_rate_pct": 99.9977,
+      "E_mpjpe_mm": 18.162,
+      "E_g_mpjpe_mm": 67.863,
+      "self_contact_rate_pct": 0.3104,
+      "clips_with_self_contact_pct": 18.1255,
+      "self_contact_pairs_per_step": 0.0039,
+      "ret_p1": 0.81925,
+      "ret_p5": 0.896948,
+      "ret_p10": 0.923625,
+      "ret_median": 0.979685,
+      "ret_p90": 0.993968,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4c_35k",
+      "arm": "W4C_0_W4B0_2ex_sharp",
+      "iter": 35000,
+      "wall_8w_s": 910.322,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2000,
+      "sharpness_tier": "sharp",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.972978,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 15.918,
+      "E_g_mpjpe_mm": 48.778,
+      "self_contact_rate_pct": 0.2842,
+      "clips_with_self_contact_pct": 17.5,
+      "self_contact_pairs_per_step": 0.00361,
+      "ret_p1": 0.850304,
+      "ret_p5": 0.917659,
+      "ret_p10": 0.937989,
+      "ret_median": 0.983844,
+      "ret_p90": 0.995121,
+      "sweep_n_passed": 5,
+      "sweep_all_5": true
+    },
+    {
+      "wave": "wave4c_35k",
+      "arm": "W4C_1_H12_2p2k_24_sharp",
+      "iter": 35000,
+      "wall_8w_s": 921.356,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "sharp",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.972879,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 16.013,
+      "E_g_mpjpe_mm": 49.606,
+      "self_contact_rate_pct": 0.3016,
+      "clips_with_self_contact_pct": 17.7765,
+      "self_contact_pairs_per_step": 0.00382,
+      "ret_p1": 0.851039,
+      "ret_p5": 0.917879,
+      "ret_p10": 0.938187,
+      "ret_median": 0.983665,
+      "ret_p90": 0.995063,
+      "sweep_n_passed": 5,
+      "sweep_all_5": true
+    },
+    {
+      "wave": "wave4c_35k",
+      "arm": "W4C_2_H12_2p4k_24_sharp",
+      "iter": 35000,
+      "wall_8w_s": 921.965,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2400,
+      "sharpness_tier": "sharp",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.972889,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 15.791,
+      "E_g_mpjpe_mm": 50.102,
+      "self_contact_rate_pct": 0.304,
+      "clips_with_self_contact_pct": 17.9008,
+      "self_contact_pairs_per_step": 0.0039,
+      "ret_p1": 0.851519,
+      "ret_p5": 0.917176,
+      "ret_p10": 0.937762,
+      "ret_median": 0.983778,
+      "ret_p90": 0.995156,
+      "sweep_n_passed": 5,
+      "sweep_all_5": true
+    },
+    {
+      "wave": "wave4c_35k",
+      "arm": "W4C_3_H12_2p6k_24_sharp",
+      "iter": 35000,
+      "wall_8w_s": 914.346,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2600,
+      "sharpness_tier": "sharp",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.973037,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 15.847,
+      "E_g_mpjpe_mm": 48.379,
+      "self_contact_rate_pct": 0.2955,
+      "clips_with_self_contact_pct": 17.6745,
+      "self_contact_pairs_per_step": 0.00379,
+      "ret_p1": 0.851381,
+      "ret_p5": 0.917805,
+      "ret_p10": 0.938096,
+      "ret_median": 0.983883,
+      "ret_p90": 0.995198,
+      "sweep_n_passed": 5,
+      "sweep_all_5": true
+    },
+    {
+      "wave": "wave4c_35k",
+      "arm": "W4C_4_H12_2p2k_24_ultraSharp",
+      "iter": 35000,
+      "wall_8w_s": 912.346,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.972682,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 15.966,
+      "E_g_mpjpe_mm": 50.293,
+      "self_contact_rate_pct": 0.2911,
+      "clips_with_self_contact_pct": 17.673,
+      "self_contact_pairs_per_step": 0.00368,
+      "ret_p1": 0.84963,
+      "ret_p5": 0.917302,
+      "ret_p10": 0.937598,
+      "ret_median": 0.983519,
+      "ret_p90": 0.995103,
+      "sweep_n_passed": 5,
+      "sweep_all_5": true
+    },
+    {
+      "wave": "wave4c_35k",
+      "arm": "W4C_5_H12_2p2k_24_ceilSafe",
+      "iter": 35000,
+      "wall_8w_s": 927.598,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ceilSafe",
+      "exam_iters": [],
+      "exams_before_4000": 0,
+      "seed": 0,
+      "norm_return": 0.973074,
+      "n_failed": 2.0,
+      "success_rate_pct": 99.9985,
+      "E_mpjpe_mm": 15.747,
+      "E_g_mpjpe_mm": 49.31,
+      "self_contact_rate_pct": 0.2857,
+      "clips_with_self_contact_pct": 17.6892,
+      "self_contact_pairs_per_step": 0.00365,
+      "ret_p1": 0.851779,
+      "ret_p5": 0.918203,
+      "ret_p10": 0.938442,
+      "ret_median": 0.98389,
+      "ret_p90": 0.995145,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_0_2p2k_uSharp_1ex_s0",
+      "iter": 4050,
+      "wall_8w_s": 86.231,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 0,
+      "norm_return": 0.96586,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.339,
+      "E_g_mpjpe_mm": 70.306,
+      "self_contact_rate_pct": 0.3156,
+      "clips_with_self_contact_pct": 17.8768,
+      "self_contact_pairs_per_step": 0.00397,
+      "ret_p1": 0.811303,
+      "ret_p5": 0.894724,
+      "ret_p10": 0.922415,
+      "ret_median": 0.979126,
+      "ret_p90": 0.99379,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_1_2p2k_uSharp_1ex_s1",
+      "iter": 4050,
+      "wall_8w_s": 86.144,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 1,
+      "norm_return": 0.966467,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 17.933,
+      "E_g_mpjpe_mm": 68.241,
+      "self_contact_rate_pct": 0.3141,
+      "clips_with_self_contact_pct": 17.8791,
+      "self_contact_pairs_per_step": 0.00394,
+      "ret_p1": 0.814809,
+      "ret_p5": 0.896011,
+      "ret_p10": 0.923501,
+      "ret_median": 0.979675,
+      "ret_p90": 0.994047,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_2_2p3k_uSharp_1ex_s0",
+      "iter": 4050,
+      "wall_8w_s": 85.476,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2300,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 0,
+      "norm_return": 0.965925,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.378,
+      "E_g_mpjpe_mm": 69.244,
+      "self_contact_rate_pct": 0.3105,
+      "clips_with_self_contact_pct": 17.8236,
+      "self_contact_pairs_per_step": 0.00394,
+      "ret_p1": 0.811609,
+      "ret_p5": 0.89539,
+      "ret_p10": 0.922727,
+      "ret_median": 0.979174,
+      "ret_p90": 0.993776,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_2_2p3k_uSharp_1ex_s0",
+      "iter": 4100,
+      "wall_8w_s": 86.88,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2300,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 0,
+      "norm_return": 0.966031,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.396,
+      "E_g_mpjpe_mm": 68.864,
+      "self_contact_rate_pct": 0.3074,
+      "clips_with_self_contact_pct": 17.7958,
+      "self_contact_pairs_per_step": 0.00391,
+      "ret_p1": 0.812205,
+      "ret_p5": 0.895831,
+      "ret_p10": 0.923091,
+      "ret_median": 0.979219,
+      "ret_p90": 0.993777,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_3_2p3k_uSharp_1ex_s1",
+      "iter": 4050,
+      "wall_8w_s": 85.093,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2300,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 1,
+      "norm_return": 0.966452,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.062,
+      "E_g_mpjpe_mm": 67.767,
+      "self_contact_rate_pct": 0.3213,
+      "clips_with_self_contact_pct": 18.0861,
+      "self_contact_pairs_per_step": 0.00403,
+      "ret_p1": 0.812652,
+      "ret_p5": 0.896061,
+      "ret_p10": 0.923741,
+      "ret_median": 0.979547,
+      "ret_p90": 0.994049,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_3_2p3k_uSharp_1ex_s1",
+      "iter": 4100,
+      "wall_8w_s": 86.49,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2300,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 1,
+      "norm_return": 0.966488,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 17.909,
+      "E_g_mpjpe_mm": 67.724,
+      "self_contact_rate_pct": 0.3266,
+      "clips_with_self_contact_pct": 18.1803,
+      "self_contact_pairs_per_step": 0.00408,
+      "ret_p1": 0.812196,
+      "ret_p5": 0.896465,
+      "ret_p10": 0.923809,
+      "ret_median": 0.979586,
+      "ret_p90": 0.994122,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_4_2p4k_uSharp_1ex_s0",
+      "iter": 4100,
+      "wall_8w_s": 84.761,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2400,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 0,
+      "norm_return": 0.965718,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.337,
+      "E_g_mpjpe_mm": 71.098,
+      "self_contact_rate_pct": 0.3272,
+      "clips_with_self_contact_pct": 18.0135,
+      "self_contact_pairs_per_step": 0.0041,
+      "ret_p1": 0.81059,
+      "ret_p5": 0.893963,
+      "ret_p10": 0.921669,
+      "ret_median": 0.979089,
+      "ret_p90": 0.993854,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_5_2p4k_uSharp_1ex_s1",
+      "iter": 4100,
+      "wall_8w_s": 85.912,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2400,
+      "sharpness_tier": "ultraSharp",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 1,
+      "norm_return": 0.966236,
+      "n_failed": 1.0,
+      "success_rate_pct": 99.9992,
+      "E_mpjpe_mm": 18.144,
+      "E_g_mpjpe_mm": 68.484,
+      "self_contact_rate_pct": 0.3138,
+      "clips_with_self_contact_pct": 17.7656,
+      "self_contact_pairs_per_step": 0.00397,
+      "ret_p1": 0.81255,
+      "ret_p5": 0.895017,
+      "ret_p10": 0.92291,
+      "ret_median": 0.979536,
+      "ret_p90": 0.993944,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_6_2p3k_2p3e4_1ex_s0",
+      "iter": 4100,
+      "wall_8w_s": 86.552,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2300,
+      "sharpness_tier": "lrMid_2.3e-4",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 0,
+      "norm_return": 0.965941,
+      "n_failed": 3.0,
+      "success_rate_pct": 99.9977,
+      "E_mpjpe_mm": 18.498,
+      "E_g_mpjpe_mm": 69.908,
+      "self_contact_rate_pct": 0.3044,
+      "clips_with_self_contact_pct": 17.7162,
+      "self_contact_pairs_per_step": 0.00388,
+      "ret_p1": 0.811014,
+      "ret_p5": 0.895183,
+      "ret_p10": 0.922209,
+      "ret_median": 0.979315,
+      "ret_p90": 0.993861,
+      "sweep_n_passed": 3,
+      "sweep_all_5": false
+    },
+    {
+      "wave": "wave4d",
+      "arm": "W4D_7_2p2k_1p8e4_1ex_s0",
+      "iter": 4050,
+      "wall_8w_s": 85.983,
+      "horizon_mode": "H12->H24",
+      "h24_switch_iter": 2200,
+      "sharpness_tier": "lrMid_1.8e-4",
+      "exam_iters": [
+        2000,
+        4200
+      ],
+      "exams_before_4000": 1,
+      "seed": 0,
+      "norm_return": 0.965726,
+      "n_failed": 0.0,
+      "success_rate_pct": 100.0,
+      "E_mpjpe_mm": 18.368,
+      "E_g_mpjpe_mm": 70.66,
+      "self_contact_rate_pct": 0.3253,
+      "clips_with_self_contact_pct": 17.8266,
+      "self_contact_pairs_per_step": 0.00411,
+      "ret_p1": 0.811228,
+      "ret_p5": 0.894502,
+      "ret_p10": 0.922013,
+      "ret_median": 0.979052,
+      "ret_p90": 0.993867,
+      "sweep_n_passed": 4,
+      "sweep_all_5": false
+    }
+  ]
+}

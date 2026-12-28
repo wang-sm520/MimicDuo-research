@@ -2251,13 +2251,16 @@ def _unit_ln_fwd_sym_fp8_kernel(
     RESPM_ptr,     # [E, 2, B, M] BF16 (optional)
     YPM_FP8_ptr,   # [E, 2, B, M] FP8 out
     SPM_ptr,       # [E, 2, B, 1] FP32 out
-    YPM_BF16_ptr,  # [E, 2, B, M] BF16 optional out (for residual carry!)
+    YPM_BF16_ptr,  # [E, 2, B, M] BF16 optional out (for residual carry / BPTT bwd!)
+    MEAN_ptr,      # [E, B] FP32 optional out
+    RSTD_ptr,      # [E, B] FP32 optional out
     B_rows,
     M,
     eps,
     ACT_SILU: tl.constexpr,
     ADD_RES: tl.constexpr,
     WRITE_BF16: tl.constexpr,
+    SAVE_STATS: tl.constexpr,
     BLOCK_M: tl.constexpr,
 ):
     """Fused Sym-Butterfly UnitLN + SiLU (+res) -> Rowwise FP8 (cuts output HBM writes 2x!)."""
@@ -2280,6 +2283,9 @@ def _unit_ln_fwd_sym_fp8_kernel(
     xc1 = tl.where(mask, x1 - mean, 0.0)
     var = (tl.sum(xc0 * xc0, axis=0) + tl.sum(xc1 * xc1, axis=0)) * inv_d
     rstd = tl.rsqrt(var + eps)
+    if SAVE_STATS:
+        tl.store(MEAN_ptr + e * B_rows + r, mean)
+        tl.store(RSTD_ptr + e * B_rows + r, rstd)
 
     w_off = e * (2 * M) + offs
     w = tl.load(W_ptr + w_off, mask=mask, other=0.0).to(tl.float32)
@@ -2321,20 +2327,26 @@ def unit_ln_fwd_sym_fp8(
     *,
     y_pm_bf16_out: torch.Tensor | None = None,
     res_pm: torch.Tensor | None = None,
+    mean_out: torch.Tensor | None = None,
+    rstd_out: torch.Tensor | None = None,
     eps: float = 1e-5,
     act_silu: bool = True,
 ) -> None:
     e_num, _, b_rows, m = z_pm.shape
     bm = _next_pow2(m)
+    save_stats = (mean_out is not None) and (rstd_out is not None)
     _unit_ln_fwd_sym_fp8_kernel[(e_num * b_rows,)](
         z_pm, w, b,
         res_pm if res_pm is not None else z_pm,
         y_pm_fp8_out, s_pm_out,
         y_pm_bf16_out if y_pm_bf16_out is not None else z_pm,
+        mean_out if save_stats else s_pm_out,
+        rstd_out if save_stats else s_pm_out,
         b_rows, m, float(eps),
         ACT_SILU=act_silu,
         ADD_RES=(res_pm is not None),
         WRITE_BF16=(y_pm_bf16_out is not None),
+        SAVE_STATS=save_stats,
         BLOCK_M=bm,
         num_warps=_warps_sym(bm),
     )

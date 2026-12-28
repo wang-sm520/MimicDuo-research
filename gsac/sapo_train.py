@@ -542,6 +542,7 @@ class SAPOTrainer:
         self.use_pi_body = bool(getattr(args, "actor_pi_body", False))
         self.pi_body_dim = PI_BODY_DIM if self.use_pi_body else 0
 
+        bones_src = getattr(args, "bones_mmap_dir", None) or args.bones_pt
         self.task = G1TrackingTask(
             device=dev,
             clips=args.clips,
@@ -551,7 +552,7 @@ class SAPOTrainer:
             residual_action=args.residual_action,
             term_penalty=self.term_pen,
             nablamimic_dir=args.nablamimic_dir,
-            bones_pt=args.bones_pt,
+            bones_pt=bones_src,
             max_episode_steps=args.max_episode_steps,
             actor_obs_mode=args.actor_obs_mode,
             obs_hist=args.obs_hist,
@@ -560,6 +561,7 @@ class SAPOTrainer:
             baked_path=args.g1_model,
             anchor_pelvis=self.anchor_pelvis,
             use_pi_body=self.use_pi_body,
+            async_ref_h2d=bool(bones_src is not None and dev.type == "cuda"),
         )
         self.is_bones = bool(self.task.is_bones)
         self.bones_lib = self.task.bones_lib
@@ -594,7 +596,11 @@ class SAPOTrainer:
         self._task_kw_base = dict(task_kw)
         self.w = int(args.num_envs)
         self.h = int(args.horizon)
-        self.h_max = max(self.h, int(getattr(args, "stage2_horizon", 0) or self.h))
+        self.h_max = max(
+            self.h,
+            int(getattr(args, "mid_horizon", 0) or self.h),
+            int(getattr(args, "stage2_horizon", 0) or self.h),
+        )
         self.sim = G1TaskEngine(self.w, max_horizon=self.h_max, **task_kw)
         self.sim.warmup()
         if self.is_bones and self.bones_lib is not None:
@@ -675,7 +681,11 @@ class SAPOTrainer:
         self.critic_dist = str(getattr(args, "critic_dist", "scalar_huber"))
         self.scalar_huber_delta = float(getattr(args, "scalar_huber_delta", 1.0))
         self.critic_every = max(int(getattr(args, "critic_every", 1)), 1)
-        self.v_updates = max(int(args.v_updates), 1)
+        self.v_updates_target = max(int(args.v_updates), 1)
+        _early_vu = int(getattr(args, "early_v_updates", 0) or 0)
+        _mid_vu = int(getattr(args, "mid_v_updates", 0) or 0)
+        self.v_updates = max(_early_vu, 1) if _early_vu > 0 else self.v_updates_target
+        self.v_updates_max = max(self.v_updates_target, self.v_updates, _mid_vu, 1)
         self.save_critic_in_wall_ckpt = getattr(args, "save_critic_in_wall_ckpt", None)
         self.lr_boost_mult = float(getattr(args, "lr_boost_mult", 1.0))
         self.lr_boost_hold = int(getattr(args, "lr_boost_hold", 0))
@@ -711,6 +721,7 @@ class SAPOTrainer:
             pi_white_in_only=bool(getattr(args, "pi_white_in_only", False)),
             actor_wd=float(getattr(args, "actor_wd", 0.0)),
             actor_wd_head=bool(getattr(args, "actor_wd_head", True)),
+            rollout_fp8=bool(getattr(args, "actor_rollout_fp8", False)),
         )
         self.fast_actor.pack.boost_mult = self.lr_boost_mult
         self.fast_actor.pack.boost_hold = self.lr_boost_hold
@@ -741,7 +752,7 @@ class SAPOTrainer:
         for p in self.target_v_mod.parameters():
             p.requires_grad_(False)
 
-        crit_step_mult = self.v_updates
+        crit_step_mult = self.v_updates_target
         self.fast_v = FastDoubleCritic(
             self.v_mod,
             self.target_v_mod,
@@ -795,6 +806,11 @@ class SAPOTrainer:
         if self.is_bones:
             assert self.bones_lib is not None
             if args.reset_sampling == "failure_curriculum":
+                t1_pt_arg = getattr(args, "tier1_tables", "") or None
+                if t1_pt_arg and getattr(self.bones_lib, "source_dir", None) is not None:
+                    local_t1 = Path(self.bones_lib.source_dir) / "tier1_tables.pt"
+                    if local_t1.is_file():
+                        t1_pt_arg = str(local_t1)
                 self.failure_curr = BonesFailureCurriculum(
                     self.bones_lib,
                     self.w,
@@ -824,7 +840,7 @@ class SAPOTrainer:
                     frontier_share_end=getattr(args, "frontier_share_end", None),
                     frontier_win_frames=int(getattr(args, "frontier_win_frames", 50)),
                     hard_floor_q=float(getattr(args, "hard_floor_q", 0.0)),
-                    tier1_tables_pt=(getattr(args, "tier1_tables", "") or None),
+                    tier1_tables_pt=t1_pt_arg,
                     tier1_moments_share=float(getattr(args, "tier1_moments_share", 0.0)),
                     tier1_moments_late_share=float(getattr(args, "tier1_moments_late_share", -1.0)),
                     tier1_postures_share=float(getattr(args, "tier1_postures_share", 0.0)),
@@ -833,6 +849,7 @@ class SAPOTrainer:
                     tier1_stage2_scale=float(getattr(args, "tier1_stage2_scale", 1.0)),
                     stage2_start_iter=int(getattr(args, "stage2_start_iter", -1)),
                     stage2_ramp_iters=int(getattr(args, "stage2_ramp_iters", -1)),
+                    curriculum_cache_pt=(getattr(args, "curriculum_cache", "") or None),
                 )
                 self.sampler = self.failure_curr
             else:
@@ -934,6 +951,7 @@ class SAPOTrainer:
                 incremental=bool(getattr(args, "exam_incremental", False)),
                 near_thresh=float(getattr(args, "exam_near_thresh", 0.35)),
                 rot_period=int(getattr(args, "exam_rot_period", 8)),
+                first_frac=float(getattr(args, "exam_first_frac", 1.0)),
                 anchor_pelvis=self.anchor_pelvis,
             )
             if (self.is_bones and (float(args.exam_every_s) > 0.0 or int(getattr(args, "exam_every_iters", 0)) > 0))
@@ -1247,9 +1265,9 @@ class SAPOTrainer:
         self.v_ws_pre: Any = None
         self._init_vmid_workspaces(h)
         self.v_ws_train = self.fast_v.get_workspace(self.v_batch, slot=0)
-        self.v_cobs_all_mb = torch.empty((self.v_updates, self.v_batch, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
-        self.v_targ_all_mb = torch.empty((self.v_updates, self.v_batch), dtype=torch.float32, device=dev)
-        self.v_valid_all_mb = torch.empty((self.v_updates, self.v_batch), dtype=torch.float32, device=dev)
+        self.v_cobs_all_mb = torch.empty((self.v_updates_max, self.v_batch, self.task.critic_obs_dim), dtype=torch.bfloat16, device=dev)
+        self.v_targ_all_mb = torch.empty((self.v_updates_max, self.v_batch), dtype=torch.float32, device=dev)
+        self.v_valid_all_mb = torch.empty((self.v_updates_max, self.v_batch), dtype=torch.float32, device=dev)
 
         # Value Soft-TD(lambda) targets & multi-iter state-value ring buffer
         self.v_next_all = torch.empty((hmax, w), dtype=torch.float32, device=dev)
@@ -1373,6 +1391,8 @@ class SAPOTrainer:
         self.env_steps = 0
         self.actor_updates = 0
         self.critic_updates = 0
+        if self.is_bones and self.bones_lib is not None and hasattr(self.bones_lib, "wait_ref_ready"):
+            self.bones_lib.wait_ref_ready()
         self.reset_all()
 
     def _init_vmid_workspaces(self, h_cur: int) -> None:
@@ -1899,9 +1919,9 @@ class SAPOTrainer:
             idx_all = torch.floor(u_idx * float(cur_n)).to(torch.int64).clamp_(max=cur_n - 1)
         else:
             idx_all = torch.minimum(torch.floor(u_idx * cur_n.to(torch.float32)).to(torch.int64), cur_n - 1)
-        torch.index_select(src_cobs, 0, idx_all, out=self.v_cobs_all_mb.view(n_tot_mb, -1))
-        torch.index_select(src_targ, 0, idx_all, out=self.v_targ_all_mb.view(n_tot_mb))
-        torch.index_select(src_val, 0, idx_all, out=self.v_valid_all_mb.view(n_tot_mb))
+        torch.index_select(src_cobs, 0, idx_all, out=self.v_cobs_all_mb[: self.v_updates].view(n_tot_mb, -1))
+        torch.index_select(src_targ, 0, idx_all, out=self.v_targ_all_mb[: self.v_updates].view(n_tot_mb))
+        torch.index_select(src_val, 0, idx_all, out=self.v_valid_all_mb[: self.v_updates].view(n_tot_mb))
         for u in range(self.v_updates):
             self.fast_v.pack.zero_grad()
             self.fast_v.target_val_fwd_bwd(
@@ -2995,12 +3015,13 @@ class SAPOTrainer:
                 self.ent_mean_out[0].copy_(-self.logp_all[:h, self.clean_n :].mean())
             else:
                 self.ent_mean_out[0].copy_(-self.logp_all[:h].mean())
+            _temp_decay = int(getattr(self.args, "temp_lr_decay_iters", 0) or 0) or int(self.args.lr_decay_iters)
             _temp_adam_step_kernel[(1,)](
                 self.log_temp_t, self.alpha_t, self.ent_mean_out,
                 self.temp_m_t, self.temp_v_t, self.temp_step_t,
                 self.target_entropy,
                 self.args.lr_actor, self.args.lr_actor, self.args.lr_actor_end,
-                self.args.lr_warmup_iters, max(self.args.lr_decay_iters, 1),
+                self.args.lr_warmup_iters, max(_temp_decay, 1),
                 num_warps=1,
             )
 
@@ -3225,10 +3246,17 @@ class SAPOTrainer:
         torch.cuda.synchronize()
         if self.args.mode == "eager":
             return time.perf_counter() - t0
-        self._capture_all_graphs(use_ov, warmup_iters=3)
+        self._capture_all_graphs(use_ov, warmup_iters=1)
         return time.perf_counter() - t0
 
-    def switch_stage2_physics(self, dt: float, substeps: int, max_iters: int, new_horizon: int = 0) -> float:
+    def switch_stage2_physics(
+        self,
+        dt: float,
+        substeps: int,
+        max_iters: int,
+        new_horizon: int = 0,
+        new_v_updates: int = 0,
+    ) -> float:
         t0 = time.perf_counter()
         torch.cuda.synchronize()
         self._graph = None
@@ -3236,6 +3264,9 @@ class SAPOTrainer:
         self._graph_with_ema = None
         self._graph_no_critic_with_ema = None
         old_h = self.h
+        if new_v_updates > 0 and new_v_updates != self.v_updates:
+            assert new_v_updates <= self.v_updates_max, f"new_v_updates={new_v_updates} > v_updates_max={self.v_updates_max}"
+            self.v_updates = int(new_v_updates)
         if new_horizon > 0 and new_horizon != old_h:
             new_h = int(new_horizon)
             assert new_h <= self.h_max, f"stage2_horizon={new_h} > h_max={self.h_max}"
@@ -3286,7 +3317,7 @@ class SAPOTrainer:
             self.env_steps += self.w * self.h
             torch.cuda.synchronize()
         if self.args.mode != "eager":
-            self._capture_all_graphs(use_ov, warmup_iters=2)
+            self._capture_all_graphs(use_ov, warmup_iters=1)
         torch.cuda.synchronize()
         return time.perf_counter() - t0
 
@@ -3448,6 +3479,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--g1-model", default=str(DEFAULT_BAKED_NABLA))
     ap.add_argument("--nablamimic-dir", default=str(DEFAULT_NABLA_DIR))
     ap.add_argument("--bones-pt", default=None, help="Path to compact fp16 BONES-SEED .pt library")
+    ap.add_argument("--bones-mmap-dir", default=None, help="v3.1 zero-copy raw mmap directory (`ref.bin` + `meta.pt` + optional `curr_cache_seed*.pt`)")
+    ap.add_argument("--curriculum-cache", default="", help="v3.1 optional precomputed cluster+mirror cache .pt path")
     ap.add_argument("--goal-steps", type=int, default=8)
     ap.add_argument("--goal-offsets", type=str, default="0,1,2,3,8,16,28,44", help="Comma-separated sparse future goal offsets")
     ap.add_argument("--action-range", type=float, default=2.0)
@@ -3507,6 +3540,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-exam-incremental", dest="exam_incremental", action="store_false")
     ap.add_argument("--exam-near-thresh", type=float, default=0.35)
     ap.add_argument("--exam-rot-period", type=int, default=8)
+    ap.add_argument("--exam-first-frac", type=float, default=1.0, help="v3.1 stratified first-exam clip fraction (e.g. 0.25 covers 100%% of clips within 3 incremental rounds)")
+    ap.add_argument("--exam-fp8", action="store_true", default=False, help="v3.1 hybrid Rowwise Sym-FP8 Exam Actor inference on large buckets (M >= 8192)")
+    ap.add_argument("--actor-rollout-fp8", action="store_true", default=False, help="v3.1 KDA-v4 opt-in Rowwise Sym-FP8 Actor Rollout+Exam forward (BF16 BPTT backward)")
     ap.add_argument("--frontier-share", type=float, default=0.25)
     ap.add_argument("--frontier-share-end", type=float, default=0.50)
     ap.add_argument("--frontier-win-frames", type=int, default=50)
@@ -3617,6 +3653,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--lr-boost-decay", type=int, default=0)
     ap.add_argument("--lr-decay-start", type=int, default=0)
     ap.add_argument("--temp-init", type=float, default=0.005)
+    ap.add_argument("--temp-lr-decay-iters", type=int, default=0,
+                    help="Optional separate cosine decay horizon for SAC entropy temperature Adam (0=use --lr-decay-iters)")
     ap.add_argument("--target-sigma", type=float, default=0.15)
     ap.add_argument("--actor-ema-tau", type=float, default=0.005)
     ap.add_argument("--ema-tau-start", type=float, default=0.08)
@@ -3670,6 +3708,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stage2-real-falls-thresh", type=int, default=-1, help="Anytime Tier-1 v2: online exam trigger (first exam with real_falls <= thresh triggers Stage-2 & fail barrier)")
 
     ap.add_argument("--stage2-wall-s", type=float, default=0.0)
+    ap.add_argument("--mid-horizon", type=int, default=0, help="v3.1 optional intermediate horizon for 3-stage ladder (0=disabled)")
+    ap.add_argument("--mid-switch-iter", type=int, default=0, help="v3.1 iteration to switch from --horizon to --mid-horizon (0=disabled)")
+    ap.add_argument("--early-v-updates", type=int, default=0, help="v3.1 optional early critic updates/iter before stage2/mid switch (0=use --v-updates)")
+    ap.add_argument("--mid-v-updates", type=int, default=0, help="v3.1 optional critic updates/iter starting at --mid-switch-iter (0=unchanged)")
     ap.add_argument("--stage2-switch-iter", type=int, default=0, help="Iteration-driven Stage-2 physics/horizon switch (works with --max-wall-s 0)")
     ap.add_argument("--stage2-dt", type=float, default=0.005)
     ap.add_argument("--stage2-substeps", type=int, default=4)
@@ -3747,7 +3789,15 @@ def main(argv: list[str] | None = None) -> None:
     if tr.actor_fail_penalty > 0.0:
         tags.append(f"failP={tr.actor_fail_penalty:g}@{args.actor_fail_start_frac}")
     if getattr(args, "exam_incremental", False):
-        tags.append(f"exInc={args.exam_near_thresh}/r{args.exam_rot_period}")
+        _ef = float(getattr(args, "exam_first_frac", 1.0))
+        _ef_s = f"/f{_ef:g}" if _ef < 0.999 else ""
+        tags.append(f"exInc={args.exam_near_thresh}/r{args.exam_rot_period}{_ef_s}")
+    if bool(getattr(args, "exam_fp8", False)) or bool(getattr(args, "actor_rollout_fp8", False)):
+        tags.append("aFP8=" + ("roll+ex" if bool(getattr(args, "actor_rollout_fp8", False)) else "ex"))
+    if int(getattr(args, "mid_horizon", 0)) > 0 and int(getattr(args, "mid_switch_iter", 0)) > 0:
+        tags.append(f"H3={args.horizon}->{args.mid_horizon}@{args.mid_switch_iter}->{args.stage2_horizon or args.mid_horizon}@{args.stage2_switch_iter}")
+    if int(getattr(args, "early_v_updates", 0)) > 0:
+        tags.append(f"vUdyn={tr.v_updates}->{args.v_updates}")
     if tr.goal_offsets is not None:
         tags.append("go=" + ",".join(str(x) for x in tr.goal_offsets))
     if tr.use_pi_body:
@@ -3811,6 +3861,7 @@ def main(argv: list[str] | None = None) -> None:
     ]
     ckpt_sched.sort(key=lambda x: x[0])
     next_ck_idx = 0
+    mid_switched = False
     stage2_switched = False
     ema_stream_activated = False
     actor_fail_activated = False
@@ -3902,6 +3953,12 @@ def main(argv: list[str] | None = None) -> None:
             tr.fast_actor.refresh_whitening(it, horizon=tr.h)
 
         hit_ck_iter = it in ckpt_iter_set
+        hit_mid_iter = (
+            (not mid_switched)
+            and (int(getattr(args, "mid_switch_iter", 0)) > 0)
+            and (int(getattr(args, "mid_horizon", 0)) > 0 or int(getattr(args, "mid_v_updates", 0)) > 0)
+            and (it >= int(args.mid_switch_iter))
+        )
         hit_s2_iter = (not stage2_switched) and (int(args.stage2_switch_iter) > 0) and (it >= int(args.stage2_switch_iter))
         iter_exam_due = False
         if use_iter_exam and int(args.exam_every_iters) > 0:
@@ -3917,7 +3974,7 @@ def main(argv: list[str] | None = None) -> None:
                 or (last_exam_iter is not None and it >= (last_exam_iter + cur_ex_it))
             )
 
-        if (it % 10 != 0) and (it != 1) and (it != args.iters) and (not hit_ck_iter) and (not iter_exam_due) and (not hit_s2_iter):
+        if (it % 10 != 0) and (it != 1) and (it != args.iters) and (not hit_ck_iter) and (not iter_exam_due) and (not hit_mid_iter) and (not hit_s2_iter):
             continue
         torch.cuda.synchronize()
         now = time.perf_counter()
@@ -3973,6 +4030,8 @@ def main(argv: list[str] | None = None) -> None:
                 tr.actor_obs_norm,
                 carry_bank=(tr.failure_curr.carry_bank if tr.failure_curr is not None else None),
                 oracle_pool=(tr.oracle_mgr.pool if tr.oracle_mgr is not None else None),
+                fast_actor=tr.fast_actor,
+                use_fp8_actor=bool(getattr(args, "exam_fp8", False) or getattr(args, "actor_rollout_fp8", False)),
             )
             ex_st = (
                 tr.failure_curr.observe_exam(
@@ -3989,11 +4048,14 @@ def main(argv: list[str] | None = None) -> None:
             )
             if tr.failure_curr is not None:
                 s2_rf_thr = int(getattr(args, "stage2_real_falls_thresh", -1))
+                est_real_falls = int(ex_st.get("n_real_falls", 999999)) if ex_st is not None else 999999
+                if ex_st is not None and ex["exam_round"] == 0 and 0 < int(ex["n_swept_clips"]) < int(tr.task.n_clips):
+                    est_real_falls = int(round(est_real_falls * (float(tr.task.n_clips) / float(ex["n_swept_clips"]))))
                 if (
                     s2_rf_thr >= 0
                     and ex_st is not None
                     and (not tr.failure_curr.in_stage2)
-                    and int(ex_st.get("n_real_falls", 999999)) <= s2_rf_thr
+                    and est_real_falls <= s2_rf_thr
                 ):
                     if tr.failure_curr.trigger_stage2_now(it):
                         tr.failure_curr.update_schedule(wall_s=train_wall_s, current_iter=it, total_iters=args.iters)
@@ -4033,17 +4095,38 @@ def main(argv: list[str] | None = None) -> None:
                 ex_msg += f" oracle_push=+{ex.get('oracle_hard_pushed', 0)}H/+{ex.get('oracle_carry_pushed', 0)}C"
             print(ex_msg, flush=True)
 
+        if (not mid_switched) and (
+            int(getattr(args, "mid_switch_iter", 0)) > 0
+            and (int(getattr(args, "mid_horizon", 0)) > 0 or int(getattr(args, "mid_v_updates", 0)) > 0)
+            and it >= int(args.mid_switch_iter)
+        ):
+            mid_switched = True
+            mid_h = int(getattr(args, "mid_horizon", 0)) or tr.h
+            mid_vu = int(getattr(args, "mid_v_updates", 0))
+            recap_mid_s = tr.switch_stage2_physics(
+                args.g1_dt, args.g1_substeps, args.g1_max_iters,
+                new_horizon=mid_h, new_v_updates=mid_vu,
+            )
+            print(
+                f"[MimicDuo] Mid-Stage horizon/vU switch @ it={it} wall={train_wall_s:.1f}s "
+                f"-> H={tr.h} vU={tr.v_updates} (recap={recap_mid_s:.2f}s)",
+                flush=True,
+            )
+            last_t = time.perf_counter()
+
         if (not stage2_switched) and (
             (float(args.stage2_wall_s) > 0.0 and train_wall_s >= float(args.stage2_wall_s))
             or (int(args.stage2_switch_iter) > 0 and it >= int(args.stage2_switch_iter))
         ):
             stage2_switched = True
+            s2_vu = tr.v_updates_target if tr.v_updates != tr.v_updates_target else 0
             recap_s = tr.switch_stage2_physics(
-                args.stage2_dt, args.stage2_substeps, args.stage2_max_iters, new_horizon=int(args.stage2_horizon)
+                args.stage2_dt, args.stage2_substeps, args.stage2_max_iters,
+                new_horizon=int(args.stage2_horizon), new_v_updates=s2_vu,
             )
             print(
                 f"[MimicDuo] Stage-2 physics switch @ it={it} wall={train_wall_s:.1f}s "
-                f"-> dt={args.stage2_dt}x{args.stage2_substeps}(it{args.stage2_max_iters}) H={tr.h} (recap={recap_s:.2f}s)",
+                f"-> dt={args.stage2_dt}x{args.stage2_substeps}(it{args.stage2_max_iters}) H={tr.h} vU={tr.v_updates} (recap={recap_s:.2f}s)",
                 flush=True,
             )
             last_t = time.perf_counter()

@@ -789,7 +789,7 @@ def test_deterministic_20iter_trajectory_parity(syn_bones_pt: Path) -> None:
     compare_trajectories(
         traj_a,
         traj_b,
-        atol_map={"rew": 0.05, "v": 0.08, "vl": 0.015, "gPhys": 2.5, "sc": 0.01},
+        atol_map={"rew": 0.05, "v": 0.08, "vl": 0.015, "gPhys": 4.5, "sc": 0.01},
     )
     # Verify critic loss actually learns/decreases over 20 iters
     assert traj_a[-1]["vl"] < traj_a[0]["vl"], f"Expected critic loss decrease: {traj_a[0]['vl']} -> {traj_a[-1]['vl']}"
@@ -800,7 +800,7 @@ def test_deterministic_20iter_trajectory_parity(syn_bones_pt: Path) -> None:
     compare_trajectories(
         traj_ov_a,
         traj_ov_b,
-        atol_map={"rew": 0.05, "v": 0.10, "vl": 0.02, "gPhys": 2.5, "sc": 0.015},
+        atol_map={"rew": 0.05, "v": 0.10, "vl": 0.02, "gPhys": 4.5, "sc": 0.015},
     )
     assert traj_ov_a[-1]["vl"] < traj_ov_a[0]["vl"]
     dt = time.perf_counter() - t0

@@ -11,6 +11,9 @@ Designed for 129,487 clips / 47,343,979 frames (bones_seed_compact.pt, 6.26 GiB 
 
 from __future__ import annotations
 
+import hashlib
+import threading
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,49 @@ from .motion import (
 BONES_REF_COLS = 71
 
 
+def compute_names_sha256(names: list[str]) -> str:
+    h = hashlib.sha256()
+    for nm in names:
+        h.update(nm.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def export_bones_mmap_dir(bones_pt: str | Path, out_dir: str | Path) -> Path:
+    """Export a compact BONES .pt archive to a zero-copy raw mmap directory (`ref.bin` + `meta.pt`)."""
+    src = Path(bones_pt).resolve()
+    dst = Path(out_dir).resolve()
+    dst.mkdir(parents=True, exist_ok=True)
+    pack = torch.load(src, map_location="cpu", weights_only=True, mmap=True)
+    ref = pack["ref"].contiguous()
+    if ref.ndim != 2 or ref.shape[1] != BONES_REF_COLS or ref.dtype not in (torch.float16, torch.float32):
+        raise ValueError(f"Unsupported ref shape/dtype: {ref.shape} / {ref.dtype}")
+    names = list(pack["names"])
+    starts_np = np.asarray(pack["starts"], dtype=np.int64)
+    lengths_np = np.asarray(pack["lengths"], dtype=np.int64)
+    ref_bin = dst / "ref.bin"
+    tmp_bin = dst / "ref.bin.tmp"
+    ref_np = ref.numpy()
+    ref_np.tofile(str(tmp_bin))
+    tmp_bin.replace(ref_bin)
+    meta = {
+        "format": "bones_mmap_v1",
+        "names": names,
+        "starts": starts_np,
+        "lengths": lengths_np,
+        "n_frames": int(ref.shape[0]),
+        "n_clips": int(len(names)),
+        "ref_cols": int(BONES_REF_COLS),
+        "ref_dtype": "float16" if ref.dtype == torch.float16 else "float32",
+        "names_sha256": compute_names_sha256(names),
+        "source_pt": str(src),
+    }
+    tmp_meta = dst / "meta.pt.tmp"
+    torch.save(meta, tmp_meta)
+    tmp_meta.replace(dst / "meta.pt")
+    return dst
+
+
 class BonesMotionLibGPU:
     """Compact GPU-resident fp16/fp32 motion library with zero-alloc CUDA FK materializer."""
 
@@ -43,33 +89,62 @@ class BonesMotionLibGPU:
         model_path: str | Path = DEFAULT_BAKED_MODEL,
         engine: G1TaskEngine | None = None,
         fps: float = 50.0,
+        async_ref_h2d: bool = False,
     ):
         self.device = torch.device(device)
         self.fps = float(fps)
         self.model_path = Path(model_path).resolve()
         self.is_bones = True
         self._q0_np = Q0_NP_F64.astype(np.float32) if q0_np is None else np.asarray(q0_np, dtype=np.float32)
+        self._ref_mm: Any = None
+        self._ref_dma_thread: threading.Thread | None = None
+        self._ref_dma_stream: torch.cuda.Stream | None = None
+        self._ref_dma_err: BaseException | None = None
+        self._ref_ready: bool = True
+        self.source_dir: Path | None = None
+        self._names_sha256_cache: str | None = None
 
         if isinstance(source, dict):
             pack = source
             self.source_path: str | None = None
+            ref_cpu = pack["ref"]
+            names = list(pack["names"])
+            starts_np = np.asarray(pack["starts"], dtype=np.int64)
+            lengths_np = np.asarray(pack["lengths"], dtype=np.int64)
         else:
             p = Path(source).resolve()
             self.source_path = str(p)
-            pack = torch.load(p, map_location="cpu", weights_only=True, mmap=True)
+            if p.is_dir() and (p / "meta.pt").is_file() and (p / "ref.bin").is_file():
+                self.source_dir = p
+                meta = torch.load(p / "meta.pt", map_location="cpu", weights_only=False)
+                names = list(meta["names"])
+                starts_np = np.asarray(meta["starts"], dtype=np.int64)
+                lengths_np = np.asarray(meta["lengths"], dtype=np.int64)
+                n_frames_m = int(meta["n_frames"])
+                dt_str = str(meta.get("ref_dtype", "float16"))
+                np_dt = np.float16 if dt_str == "float16" else np.float32
+                self._names_sha256_cache = meta.get("names_sha256")
+                mm = np.memmap(p / "ref.bin", dtype=np_dt, mode="r", shape=(n_frames_m, BONES_REF_COLS))
+                self._ref_mm = mm
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    ref_cpu = torch.frombuffer(
+                        memoryview(mm), dtype=(torch.float16 if dt_str == "float16" else torch.float32)
+                    ).view(n_frames_m, BONES_REF_COLS)
+            else:
+                pack = torch.load(p, map_location="cpu", weights_only=True, mmap=True)
+                if not isinstance(pack, dict) or not {"ref", "names", "starts", "lengths"} <= pack.keys():
+                    raise ValueError("Compact BONES library must contain keys: ref, names, starts, lengths")
+                ref_cpu = pack["ref"]
+                names = list(pack["names"])
+                starts_np = np.asarray(pack["starts"], dtype=np.int64)
+                lengths_np = np.asarray(pack["lengths"], dtype=np.int64)
 
-        if not isinstance(pack, dict) or not {"ref", "names", "starts", "lengths"} <= pack.keys():
-            raise ValueError("Compact BONES library must contain keys: ref, names, starts, lengths")
-
-        ref_cpu = pack["ref"]
         if not isinstance(ref_cpu, torch.Tensor) or ref_cpu.ndim != 2 or ref_cpu.shape[1] != BONES_REF_COLS:
             raise ValueError(f"Expected ref shape (N, 71), got {getattr(ref_cpu, 'shape', None)}")
         if ref_cpu.dtype not in (torch.float16, torch.float32):
             raise ValueError(f"Expected ref dtype fp16 or fp32, got {ref_cpu.dtype}")
 
-        names = list(pack["names"])
-        starts_np = np.asarray(pack["starts"], dtype=np.int64)
-        lengths_np = np.asarray(pack["lengths"], dtype=np.int64)
         if len(names) == 0 or not (len(names) == len(starts_np) == len(lengths_np)):
             raise ValueError("Invalid compact clip metadata (names/starts/lengths mismatch)")
         if int(lengths_np.min()) < 2:
@@ -87,8 +162,48 @@ class BonesMotionLibGPU:
 
         dev = self.device
         # 1. Core compact trajectory table: (N_frames, 71) fp16 (~6.26 GiB for BONES-SEED)
-        self.ref = ref_cpu.to(device=dev).contiguous()
-        self.is_fp16 = bool(self.ref.dtype == torch.float16)
+        #    When async_ref_h2d=True on CUDA for large libraries, overlap double-buffered pinned PCIe DMA
+        #    with model/curriculum initialization so H2D hides completely behind __init__!
+        self.is_fp16 = bool(ref_cpu.dtype == torch.float16)
+        use_async_dma = bool(async_ref_h2d and dev.type == "cuda" and ref_cpu.device.type == "cpu" and self.n_frames >= 500_000)
+        if use_async_dma:
+            self.ref = torch.empty((self.n_frames, BONES_REF_COLS), dtype=ref_cpu.dtype, device=dev)
+            dma_stream = torch.cuda.Stream(device=dev)
+            self._ref_dma_stream = dma_stream
+            self._ref_ready = False
+            ref_src = ref_cpu
+            ref_dst = self.ref
+
+            def _dma_worker() -> None:
+                try:
+                    torch.cuda.set_device(dev)
+                    chunk_rows = 1_000_000  # ~142 MB fp16 staging chunk (~20 GB/s PCIe Gen5 pipeline)
+                    bufs = [
+                        torch.empty((min(chunk_rows, self.n_frames), BONES_REF_COLS), dtype=ref_src.dtype, pin_memory=True)
+                        for _ in range(2)
+                    ]
+                    evs = [torch.cuda.Event() for _ in range(2)]
+                    idx = 0
+                    for s in range(0, self.n_frames, chunk_rows):
+                        e = min(s + chunk_rows, self.n_frames)
+                        bi = idx & 1
+                        if idx >= 2:
+                            evs[bi].synchronize()
+                        bufs[bi][: e - s].copy_(ref_src[s:e])
+                        with torch.cuda.stream(dma_stream):
+                            ref_dst[s:e].copy_(bufs[bi][: e - s], non_blocking=True)
+                            evs[bi].record(dma_stream)
+                        idx += 1
+                    dma_stream.synchronize()
+                except BaseException as exc:  # pragma: no cover
+                    self._ref_dma_err = exc
+
+            t_dma = threading.Thread(target=_dma_worker, name="bones_ref_dma", daemon=True)
+            self._ref_dma_thread = t_dma
+            t_dma.start()
+        else:
+            self.ref = ref_cpu.to(device=dev).contiguous()
+            self._ref_ready = True
 
         # 2. Compact int32 clip & per-frame indices (~0.36 GiB total for 47.34M frames)
         self.starts_i32 = torch.from_numpy(starts_np.astype(np.int32)).to(dev).contiguous()
@@ -121,6 +236,28 @@ class BonesMotionLibGPU:
         self.lengths = self.lengths_i32
         self._engine: G1TaskEngine | None = engine
         self._ws_cache: dict[tuple[int, int, int, bool], dict[str, torch.Tensor]] = {}
+
+    @property
+    def names_sha256(self) -> str:
+        if self._names_sha256_cache is None:
+            self._names_sha256_cache = compute_names_sha256(self.names)
+        return self._names_sha256_cache
+
+    def wait_ref_ready(self) -> None:
+        """Ensure any background async pinned-DMA H2D transfer of `self.ref` has completed."""
+        if self._ref_ready:
+            return
+        if self._ref_dma_thread is not None:
+            self._ref_dma_thread.join()
+            self._ref_dma_thread = None
+        if self._ref_dma_err is not None:
+            err = self._ref_dma_err
+            self._ref_dma_err = None
+            raise RuntimeError("Background BONES ref H2D DMA failed") from err
+        if self._ref_dma_stream is not None and self.device.type == "cuda":
+            torch.cuda.current_stream(self.device).wait_stream(self._ref_dma_stream)
+            self._ref_dma_stream = None
+        self._ref_ready = True
 
     def bind_engine(self, engine: G1TaskEngine) -> None:
         """Bind an existing G1TaskEngine so materialize() reuses its CUDA context & model constants."""
@@ -219,6 +356,8 @@ class BonesMotionLibGPU:
         engine: G1TaskEngine | None = None,
     ) -> dict[str, torch.Tensor] | None:
         """Materialize full reference batch into static [W, ...] buffers (zero-alloc if `out` or `out_*` given)."""
+        if not self._ref_ready:
+            self.wait_ref_ready()
         f_i32 = frames if frames.dtype == torch.int32 else frames.to(torch.int32)
         p_i32 = (
             None
@@ -284,6 +423,8 @@ class BonesMotionLibGPU:
         engine: G1TaskEngine | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Fast zero-FK decode of qpos_xyzw [W, 36], body-frame qvel [W, 35], and optional ref_grav_z [W]."""
+        if not self._ref_ready:
+            self.wait_ref_ready()
         f_i32 = frames if frames.dtype == torch.int32 else frames.to(torch.int32)
         W = int(f_i32.shape[0])
         dev = self.device

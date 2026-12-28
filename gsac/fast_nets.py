@@ -1301,6 +1301,7 @@ class FastActor:
         accumulate_dw_deferred: bool = False,
         use_sym_fast_gemm: bool = False,
         hoist_goal_bwd: bool = False,
+        rollout_fp8: bool = False,
     ):
         assert actor.norm_type == "ln" and actor.act == "silu", (
             f"FastActor requires norm_type='ln' and act='silu', got {actor.norm_type}/{actor.act}"
@@ -1337,6 +1338,14 @@ class FastActor:
             and self.emb_is_rms
             and (self.goal_norm is None)
         )
+        _cc_ok = (
+            self.device.type == "cuda"
+            and hasattr(torch, "float8_e4m3fn")
+            and hasattr(torch, "_scaled_mm")
+            and torch.cuda.get_device_capability(self.device) >= (8, 9)
+        )
+        self.use_rollout_fp8 = bool(rollout_fp8 and self.use_sym_fast_gemm and self.is_pyramid and _cc_ok)
+        self._fp8_act_scratch: dict[int, dict[str, Any]] = {}
         self.hoist_goal_bwd = bool(hoist_goal_bwd and self.use_sym_fast_gemm and self.has_goal_enc)
         self._trunk_basis: SymEigenBasis | None = None
         self._goal_basis: SymEigenBasis | None = None
@@ -1614,6 +1623,21 @@ class FastActor:
                 ]
                 self._snap_pyr_w_pm = [torch.empty_like(t) for t in self._pyr_w_pm]
                 self._dw_pyr_w_pm = [torch.empty_like(t) for t in self._pyr_w_pm]
+                if self.use_rollout_fp8:
+                    self._emb_wp_fp8 = torch.empty_like(self._emb_wp, dtype=torch.float8_e4m3fn)
+                    self._emb_wm_fp8 = torch.empty_like(self._emb_wm, dtype=torch.float8_e4m3fn)
+                    self._emb_sp = torch.ones((1, self._emb_wp.shape[0]), dtype=torch.float32, device=self.device)
+                    self._emb_sm = torch.ones((1, self._emb_wm.shape[0]), dtype=torch.float32, device=self.device)
+                    self._snap_emb_wp_fp8 = torch.empty_like(self._emb_wp_fp8)
+                    self._snap_emb_wm_fp8 = torch.empty_like(self._emb_wm_fp8)
+                    self._snap_emb_sp = torch.ones_like(self._emb_sp)
+                    self._snap_emb_sm = torch.ones_like(self._emb_sm)
+                    self._pyr_w_pm_fp8 = [torch.empty_like(t, dtype=torch.float8_e4m3fn) for t in self._pyr_w_pm]
+                    self._pyr_w_s_pm = [
+                        torch.ones((2, 1, t.shape[1]), dtype=torch.float32, device=self.device) for t in self._pyr_w_pm
+                    ]
+                    self._snap_pyr_w_pm_fp8 = [torch.empty_like(t) for t in self._pyr_w_pm_fp8]
+                    self._snap_pyr_w_s_pm = [torch.ones_like(t) for t in self._pyr_w_s_pm]
             else:
                 self._blk_w1_pm = [
                     torch.empty((2, 2 * self.h_dim, self.h_dim // 2), dtype=torch.bfloat16, device=self.device)
@@ -2020,6 +2044,15 @@ class FastActor:
         if self.is_pyramid:
             for s, d in zip(self._pyr_w_pm, self._snap_pyr_w_pm, strict=True):
                 d.copy_(s)
+            if self.use_rollout_fp8:
+                self._snap_emb_wp_fp8.copy_(self._emb_wp_fp8)
+                self._snap_emb_wm_fp8.copy_(self._emb_wm_fp8)
+                self._snap_emb_sp.copy_(self._emb_sp)
+                self._snap_emb_sm.copy_(self._emb_sm)
+                for s, d in zip(self._pyr_w_pm_fp8, self._snap_pyr_w_pm_fp8, strict=True):
+                    d.copy_(s)
+                for s, d in zip(self._pyr_w_s_pm, self._snap_pyr_w_s_pm, strict=True):
+                    d.copy_(s)
         else:
             for s, d in zip(self._blk_w1_pm, self._snap_blk_w1_pm, strict=True):
                 d.copy_(s)
@@ -2050,6 +2083,11 @@ class FastActor:
             if self.is_pyramid:
                 for k, pi in enumerate(self._pyr_idx):
                     pack_sym_weight_swap(w32[pi["w"]], self._pyr_w_pm[k])
+                if self.use_rollout_fp8:
+                    quant_rows_to_fp8(self._emb_wp, self._emb_wp_fp8, self._emb_sp)
+                    quant_rows_to_fp8(self._emb_wm, self._emb_wm_fp8, self._emb_sm)
+                    for k in range(len(self._pyr_idx)):
+                        quant_rows_to_fp8(self._pyr_w_pm[k], self._pyr_w_pm_fp8[k], self._pyr_w_s_pm[k])
             else:
                 for k, bi in enumerate(self._blk_idx):
                     pack_sym_weight_swap(w32[bi["w1"]], self._blk_w1_pm[k])
@@ -2154,6 +2192,30 @@ class FastActor:
     def _emb_w_pad(self, use_snapshot: bool) -> torch.Tensor:
         return self._snap_emb_w_pad_bf16 if use_snapshot else self._emb_w_pad_bf16
 
+    def _get_rollout_fp8_scratch(self, batch: int) -> dict[str, Any]:
+        b = int(batch)
+        sc = self._fp8_act_scratch.get(b)
+        if sc is None:
+            dev = self.device
+            tb = self._trunk_basis
+            assert tb is not None and self.hidden_dims is not None
+            sc = {
+                "xp_fp8": torch.empty((b, tb.d_plus_pad), dtype=torch.float8_e4m3fn, device=dev),
+                "xm_fp8": torch.empty((b, tb.d_minus_pad), dtype=torch.float8_e4m3fn, device=dev),
+                "sp": torch.empty((b, 1), dtype=torch.float32, device=dev),
+                "sm": torch.empty((b, 1), dtype=torch.float32, device=dev),
+                "pa_fp8": [
+                    torch.empty((2, b, d // 2), dtype=torch.float8_e4m3fn, device=dev)
+                    for d in self.hidden_dims[:-1]
+                ],
+                "spa": [
+                    torch.empty((2, b, 1), dtype=torch.float32, device=dev)
+                    for _ in self.hidden_dims[:-1]
+                ],
+            }
+            self._fp8_act_scratch[b] = sc
+        return sc
+
     @torch.no_grad()
     def _trunk_fwd_sym(
         self,
@@ -2250,23 +2312,85 @@ class FastActor:
         emb_wm = self._tgt_emb_wm if use_t else (self._snap_emb_wm if use_snapshot else self._emb_wm)
         if self.is_pyramid:
             pyr_w_pm = self._tgt_pyr_w_pm if use_t else (self._snap_pyr_w_pm if use_snapshot else self._pyr_w_pm)
-            torch.mm(ws.x_p, emb_wp.t(), out=ws.p_z_pm[0][0])
-            torch.mm(ws.x_m, emb_wm.t(), out=ws.p_z_pm[0][1])
-            unit_ln_fwd_sym(
-                ws.p_z_pm[0], w32[self._i_emb_act_ln_w], w32[self._i_emb_act_ln_b],
-                ws.p_a_pm[0], ws.p_m[0], ws.p_r[0], act_silu=True,
-            )
-            for k, pi in enumerate(self._pyr_idx):
-                # On sm_120: 2mm beats bmm on Pyr1 (K=512, N=256: 9.78 vs 12.59 us); bmm wins on Pyr0/Pyr2
-                if self.hidden_dims[k] == 1024 and self.hidden_dims[k + 1] == 512:
-                    torch.mm(ws.p_a_pm[k][0], pyr_w_pm[k][0].t(), out=ws.p_z_pm[k + 1][0])
-                    torch.mm(ws.p_a_pm[k][1], pyr_w_pm[k][1].t(), out=ws.p_z_pm[k + 1][1])
-                else:
-                    torch.bmm(ws.p_a_pm[k], pyr_w_pm[k].transpose(1, 2), out=ws.p_z_pm[k + 1])
-                unit_ln_fwd_sym(
-                    ws.p_z_pm[k + 1], w32[pi["ln_w"]], w32[pi["ln_b"]],
-                    ws.p_a_pm[k + 1], ws.p_m[k + 1], ws.p_r[k + 1], act_silu=True,
+            if self.use_rollout_fp8 and (not use_t):
+                b_cur = int(ws.x_p.shape[0])
+                fsc = self._get_rollout_fp8_scratch(b_cur)
+                ewp8 = self._snap_emb_wp_fp8 if use_snapshot else self._emb_wp_fp8
+                ewm8 = self._snap_emb_wm_fp8 if use_snapshot else self._emb_wm_fp8
+                esp = self._snap_emb_sp if use_snapshot else self._emb_sp
+                esm = self._snap_emb_sm if use_snapshot else self._emb_sm
+                pw8 = self._snap_pyr_w_pm_fp8 if use_snapshot else self._pyr_w_pm_fp8
+                pws = self._snap_pyr_w_s_pm if use_snapshot else self._pyr_w_s_pm
+                quant_rows_to_fp8(ws.x_p, fsc["xp_fp8"], fsc["sp"])
+                quant_rows_to_fp8(ws.x_m, fsc["xm_fp8"], fsc["sm"])
+                torch._scaled_mm(
+                    fsc["xp_fp8"], ewp8.t(), scale_a=fsc["sp"], scale_b=esp,
+                    out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.p_z_pm[0][0],
                 )
+                torch._scaled_mm(
+                    fsc["xm_fp8"], ewm8.t(), scale_a=fsc["sm"], scale_b=esm,
+                    out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.p_z_pm[0][1],
+                )
+                n_pyr = len(self._pyr_idx)
+                if n_pyr > 0:
+                    unit_ln_fwd_sym_fp8(
+                        ws.p_z_pm[0].unsqueeze(0),
+                        w32[self._i_emb_act_ln_w].unsqueeze(0),
+                        w32[self._i_emb_act_ln_b].unsqueeze(0),
+                        fsc["pa_fp8"][0].unsqueeze(0),
+                        fsc["spa"][0].unsqueeze(0),
+                        y_pm_bf16_out=ws.p_a_pm[0].unsqueeze(0),
+                        mean_out=ws.p_m[0].unsqueeze(0),
+                        rstd_out=ws.p_r[0].unsqueeze(0),
+                        act_silu=True,
+                    )
+                else:
+                    unit_ln_fwd_sym(
+                        ws.p_z_pm[0], w32[self._i_emb_act_ln_w], w32[self._i_emb_act_ln_b],
+                        ws.p_a_pm[0], ws.p_m[0], ws.p_r[0], act_silu=True,
+                    )
+                for k, pi in enumerate(self._pyr_idx):
+                    for pm in (0, 1):
+                        torch._scaled_mm(
+                            fsc["pa_fp8"][k][pm], pw8[k][pm].t(),
+                            scale_a=fsc["spa"][k][pm], scale_b=pws[k][pm],
+                            out_dtype=torch.bfloat16, use_fast_accum=True, out=ws.p_z_pm[k + 1][pm],
+                        )
+                    if k + 1 < n_pyr:
+                        unit_ln_fwd_sym_fp8(
+                            ws.p_z_pm[k + 1].unsqueeze(0),
+                            w32[pi["ln_w"]].unsqueeze(0),
+                            w32[pi["ln_b"]].unsqueeze(0),
+                            fsc["pa_fp8"][k + 1].unsqueeze(0),
+                            fsc["spa"][k + 1].unsqueeze(0),
+                            y_pm_bf16_out=ws.p_a_pm[k + 1].unsqueeze(0),
+                            mean_out=ws.p_m[k + 1].unsqueeze(0),
+                            rstd_out=ws.p_r[k + 1].unsqueeze(0),
+                            act_silu=True,
+                        )
+                    else:
+                        unit_ln_fwd_sym(
+                            ws.p_z_pm[k + 1], w32[pi["ln_w"]], w32[pi["ln_b"]],
+                            ws.p_a_pm[k + 1], ws.p_m[k + 1], ws.p_r[k + 1], act_silu=True,
+                        )
+            else:
+                torch.mm(ws.x_p, emb_wp.t(), out=ws.p_z_pm[0][0])
+                torch.mm(ws.x_m, emb_wm.t(), out=ws.p_z_pm[0][1])
+                unit_ln_fwd_sym(
+                    ws.p_z_pm[0], w32[self._i_emb_act_ln_w], w32[self._i_emb_act_ln_b],
+                    ws.p_a_pm[0], ws.p_m[0], ws.p_r[0], act_silu=True,
+                )
+                for k, pi in enumerate(self._pyr_idx):
+                    # On sm_120: 2mm beats bmm on Pyr1 (K=512, N=256: 9.78 vs 12.59 us); bmm wins on Pyr0/Pyr2
+                    if self.hidden_dims[k] == 1024 and self.hidden_dims[k + 1] == 512:
+                        torch.mm(ws.p_a_pm[k][0], pyr_w_pm[k][0].t(), out=ws.p_z_pm[k + 1][0])
+                        torch.mm(ws.p_a_pm[k][1], pyr_w_pm[k][1].t(), out=ws.p_z_pm[k + 1][1])
+                    else:
+                        torch.bmm(ws.p_a_pm[k], pyr_w_pm[k].transpose(1, 2), out=ws.p_z_pm[k + 1])
+                    unit_ln_fwd_sym(
+                        ws.p_z_pm[k + 1], w32[pi["ln_w"]], w32[pi["ln_b"]],
+                        ws.p_a_pm[k + 1], ws.p_m[k + 1], ws.p_r[k + 1], act_silu=True,
+                    )
             h_trunk_out_pm = ws.p_a_pm[-1]
         else:
             blk_w1_pm = self._tgt_blk_w1_pm if use_t else (self._snap_blk_w1_pm if use_snapshot else self._blk_w1_pm)
