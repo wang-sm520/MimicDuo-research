@@ -12,6 +12,7 @@ Designed for 129,487 clips / 47,343,979 frames (bones_seed_compact.pt, 6.26 GiB 
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import warnings
 from pathlib import Path
@@ -35,11 +36,52 @@ BONES_REF_COLS = 71
 
 
 def compute_names_sha256(names: list[str]) -> str:
-    h = hashlib.sha256()
-    for nm in names:
-        h.update(nm.encode("utf-8"))
-        h.update(b"\n")
-    return h.hexdigest()
+    """Canonical compact-JSON clip-order SHA-256 matching `results/bones_seed_129514_fingerprint.json`."""
+    payload = json.dumps(list(names), separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def compute_legacy_names_sha256(names: list[str]) -> tuple[str, str]:
+    """Legacy newline-delimited SHA-256 digests (commit 6290208 pre-unification compatibility)."""
+    joined = "\n".join(names).encode("utf-8")
+    return (
+        hashlib.sha256(joined).hexdigest(),
+        hashlib.sha256(joined + b"\n").hexdigest(),
+    )
+
+
+def verify_names_sha256(
+    saved_sha: str | None,
+    names: list[str],
+    *,
+    label: str,
+    expected_sha: str | None = None,
+) -> str:
+    """Verify stored clip-order SHA-256 against canonical compact-JSON fingerprint.
+
+    Returns ``"canonical"`` on exact match, ``"legacy"`` (with explicit ``DeprecationWarning``)
+    if it matches a pre-v3.1.1 newline-delimited hash of the exact same ordered names, and raises
+    ``ValueError`` on missing, stale, or reordered catalog fingerprints.
+    """
+    canon = expected_sha if expected_sha else compute_names_sha256(names)
+    if not saved_sha:
+        raise ValueError(f"{label} is missing required 'names_sha256' fingerprint (expected {canon[:12]})")
+    s = str(saved_sha)
+    if s == canon:
+        return "canonical"
+    leg_no_nl, leg_nl = compute_legacy_names_sha256(names)
+    if s == leg_no_nl or s == leg_nl:
+        warnings.warn(
+            f"{label} uses legacy newline-delimited names_sha256 ({s[:12]}); "
+            f"rebuild with v3.1.1+ to store canonical compact-JSON fingerprint ({canon[:12]}).",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return "legacy"
+    raise ValueError(
+        f"{label} names_sha256 mismatch (stale or reordered catalog!): "
+        f"got {s[:16]}, expected canonical {canon[:16]}"
+    )
 
 
 def export_bones_mmap_dir(bones_pt: str | Path, out_dir: str | Path) -> Path:
@@ -90,6 +132,8 @@ class BonesMotionLibGPU:
         engine: G1TaskEngine | None = None,
         fps: float = 50.0,
         async_ref_h2d: bool = False,
+        async_min_frames: int = 500_000,
+        async_chunk_frames: int = 1_000_000,
     ):
         self.device = torch.device(device)
         self.fps = float(fps)
@@ -101,6 +145,11 @@ class BonesMotionLibGPU:
         self._ref_dma_stream: torch.cuda.Stream | None = None
         self._ref_dma_err: BaseException | None = None
         self._ref_ready: bool = True
+        self._last_async_used: bool = False
+        self._last_async_thread_started: bool = False
+        self._last_async_chunks: int = 0
+        self._last_async_tail_rows: int = 0
+        self._last_async_buffer_reuses: int = 0
         self.source_dir: Path | None = None
         self._names_sha256_cache: str | None = None
 
@@ -123,7 +172,10 @@ class BonesMotionLibGPU:
                 n_frames_m = int(meta["n_frames"])
                 dt_str = str(meta.get("ref_dtype", "float16"))
                 np_dt = np.float16 if dt_str == "float16" else np.float32
-                self._names_sha256_cache = meta.get("names_sha256")
+                canon_sha = compute_names_sha256(names)
+                if meta.get("names_sha256"):
+                    verify_names_sha256(meta.get("names_sha256"), names, label=str(p / "meta.pt"), expected_sha=canon_sha)
+                self._names_sha256_cache = canon_sha
                 mm = np.memmap(p / "ref.bin", dtype=np_dt, mode="r", shape=(n_frames_m, BONES_REF_COLS))
                 self._ref_mm = mm
                 with warnings.catch_warnings():
@@ -165,8 +217,11 @@ class BonesMotionLibGPU:
         #    When async_ref_h2d=True on CUDA for large libraries, overlap double-buffered pinned PCIe DMA
         #    with model/curriculum initialization so H2D hides completely behind __init__!
         self.is_fp16 = bool(ref_cpu.dtype == torch.float16)
-        use_async_dma = bool(async_ref_h2d and dev.type == "cuda" and ref_cpu.device.type == "cpu" and self.n_frames >= 500_000)
+        min_async = max(int(async_min_frames), 1)
+        chunk_cfg = max(int(async_chunk_frames), 1)
+        use_async_dma = bool(async_ref_h2d and dev.type == "cuda" and ref_cpu.device.type == "cpu" and self.n_frames >= min_async)
         if use_async_dma:
+            self._last_async_used = True
             self.ref = torch.empty((self.n_frames, BONES_REF_COLS), dtype=ref_cpu.dtype, device=dev)
             dma_stream = torch.cuda.Stream(device=dev)
             self._ref_dma_stream = dma_stream
@@ -176,24 +231,32 @@ class BonesMotionLibGPU:
 
             def _dma_worker() -> None:
                 try:
+                    self._last_async_thread_started = True
                     torch.cuda.set_device(dev)
-                    chunk_rows = 1_000_000  # ~142 MB fp16 staging chunk (~20 GB/s PCIe Gen5 pipeline)
+                    chunk_rows = chunk_cfg  # default 1_000_000 (~142 MB fp16 staging chunk)
                     bufs = [
                         torch.empty((min(chunk_rows, self.n_frames), BONES_REF_COLS), dtype=ref_src.dtype, pin_memory=True)
                         for _ in range(2)
                     ]
                     evs = [torch.cuda.Event() for _ in range(2)]
                     idx = 0
+                    reuses = 0
+                    tail_rows = 0
                     for s in range(0, self.n_frames, chunk_rows):
                         e = min(s + chunk_rows, self.n_frames)
                         bi = idx & 1
                         if idx >= 2:
                             evs[bi].synchronize()
-                        bufs[bi][: e - s].copy_(ref_src[s:e])
+                            reuses += 1
+                        tail_rows = int(e - s)
+                        bufs[bi][:tail_rows].copy_(ref_src[s:e])
                         with torch.cuda.stream(dma_stream):
-                            ref_dst[s:e].copy_(bufs[bi][: e - s], non_blocking=True)
+                            ref_dst[s:e].copy_(bufs[bi][:tail_rows], non_blocking=True)
                             evs[bi].record(dma_stream)
                         idx += 1
+                    self._last_async_chunks = int(idx)
+                    self._last_async_tail_rows = int(tail_rows)
+                    self._last_async_buffer_reuses = int(reuses)
                     dma_stream.synchronize()
                 except BaseException as exc:  # pragma: no cover
                     self._ref_dma_err = exc

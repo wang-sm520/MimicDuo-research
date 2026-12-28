@@ -29,6 +29,7 @@ from g1cuda.sim import G1_NQ, G1_NU, G1_NV, _ptr
 from g1cuda.task_ops import BM_ANCHOR_DIM, BM_NUM_BODIES, BM_PROPRIO_DIM, BM_ROOT_ERR_DIM, G1TaskEngine
 from gsac.oracle_branch import OracleStatePool, PreFailureTrail, _as_hw_view
 from gsac.pi_body import PI_BODY_DIM, launch_pi_body_fwd
+from nablamimic_pt.bones_motion import verify_names_sha256
 from nablamimic_pt.motion import BIN_SIZE, MAX_REWARD
 
 try:
@@ -43,6 +44,9 @@ except Exception:  # pragma: no cover
 
 TERM_HEIGHT = 0.25
 TERM_TILT = 0.80
+STRICT_ORI_RAD = math.radians(57.0)  # matches scripts/eval_bones_unified.py:118
+STRICT_ORI_MAX_BAD_STEPS = 10        # matches scripts/eval_bones_unified.py:119
+COS_HALF_STRICT_ORI = math.cos(STRICT_ORI_RAD * 0.5)  # cos(28.5 deg) ~= 0.8788171127
 NEAR_MISS_START = 0.50
 FALLS_TO_JOIN = 2.0
 PREDECESSOR_PROB = 0.50
@@ -1273,6 +1277,7 @@ if _HAS_TRITON:
         SBODY_ptr,        # [W] fp32
         SPF_ptr,          # [W] int64
         SFF_ptr,          # [W] int32
+        SORI_ptr,         # [W] int32 (SO(3) root orientation exceedance step counter)
         DONE_ptr,         # [W] uint8
         ACTIVE_ptr,       # [W] uint8
         # BONES geometry + bin_peak
@@ -1328,6 +1333,8 @@ if _HAS_TRITON:
         HAS_ORACLE: tl.constexpr,
         USE_ORACLE_HIST: tl.constexpr,
         COPY_GOAL: tl.constexpr,
+        TRACK_ORI_BAD: tl.constexpr,
+        COS_HALF_ORI: tl.constexpr,
         BLOCK_G: tl.constexpr,
     ):
         w = tl.program_id(0)
@@ -1388,6 +1395,18 @@ if _HAS_TRITON:
         sff_old = tl.load(SFF_ptr + w64)
         if fell_now & (sff_old < 0):
             tl.store(SFF_ptr + w64, f_next)
+
+        if TRACK_ORI_BAD:
+            qzz_o = tl.load(Q_N_ptr + w64 * 36 + 5)
+            qw_o = tl.load(Q_N_ptr + w64 * 36 + 6)
+            rqzz_o = tl.load(REF_QP_ptr + w64 * 36 + 5)
+            rqw_o = tl.load(REF_QP_ptr + w64 * 36 + 6)
+            q_dot = tl.abs(qx * rqx + qy * rqy + qzz_o * rqzz_o + qw_o * rqw_o)
+            nq_o = tl.sqrt(tl.maximum(qx * qx + qy * qy + qzz_o * qzz_o + qw_o * qw_o, 1.0e-12))
+            nrq_o = tl.sqrt(tl.maximum(rqx * rqx + rqy * rqy + rqzz_o * rqzz_o + rqw_o * rqw_o, 1.0e-12))
+            ori_bad_now = nonfin | ((q_dot / (nq_o * nrq_o)) < COS_HALF_ORI)
+            if ori_bad_now:
+                tl.store(SORI_ptr + w64, tl.load(SORI_ptr + w64) + 1)
 
         # Anchored 14-body RMS position error every BODY_EVERY steps (exact in-register!)
         if (step % BODY_EVERY) == 0:
@@ -1669,11 +1688,14 @@ if _HAS_TRITON:
         SDANGER_ptr,       # [W] fp32 (>= 0)
         SBODY_ptr,         # [W] fp32 (>= 0)
         SFF_ptr,           # [W] int32 (-1 if passed)
+        SORI_ptr,          # [W] int32 SO(3) exceedance steps
         CLIP_RISK_I32_ptr, # [N_CLIPS] int32 view of non-negative fp32
         CLIP_DANG_I32_ptr, # [N_CLIPS] int32 view of non-negative fp32
         CLIP_BODY_I32_ptr, # [N_CLIPS] int32 view of non-negative fp32
         FF_MIN_ptr,        # [N_CLIPS] int32
+        CLIP_ORI_BAD_ptr,  # [N_CLIPS] int32
         N_FIN,
+        TRACK_ORI_BAD: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
         pid = tl.program_id(0)
@@ -1689,6 +1711,9 @@ if _HAS_TRITON:
         tl.atomic_max(CLIP_DANG_I32_ptr + c, sd.to(tl.int32, bitcast=True), mask=m)
         tl.atomic_max(CLIP_BODY_I32_ptr + c, sb.to(tl.int32, bitcast=True), mask=m)
         tl.atomic_min(FF_MIN_ptr + c, ff, mask=m & (ff >= 0))
+        if TRACK_ORI_BAD:
+            sori = tl.load(SORI_ptr + idx, mask=m, other=0)
+            tl.atomic_add(CLIP_ORI_BAD_ptr + c, sori, mask=m & (sori > 0))
 
     @triton.jit
     def _exam_peak_frame_fin_kernel(
@@ -1736,6 +1761,7 @@ if _HAS_TRITON:
         SBODY_ptr,
         SPF_ptr,
         SFF_ptr,
+        SORI_ptr,
         DONE_ptr,
         # Optional Oracle checkpoint ring buffers
         CK_Q_ptr,
@@ -1770,6 +1796,7 @@ if _HAS_TRITON:
         tl.store(SBODY_ptr + dst, tl.full((), 0.0, tl.float32))
         tl.store(SPF_ptr + dst, f0.to(tl.int64))
         tl.store(SFF_ptr + dst, tl.full((), -1, tl.int32))
+        tl.store(SORI_ptr + dst, tl.full((), 0, tl.int32))
         tl.store(DONE_ptr + dst, tl.full((), 0, tl.uint8))
 
         o64 = tl.arange(0, 64)
@@ -1983,6 +2010,53 @@ def compute_bones_reference_clusters(
     order_bins = valid_bins[order_local].to(torch.int32).contiguous()
     del x, c, lab
     return offset_k, size_k, order_bins
+
+
+def build_mirror_clip_groups(names: list[str]) -> tuple[list[tuple[int, ...]], np.ndarray, np.ndarray]:
+    """Group clips by real `_M` suffix mirror pairs; unpaired singletons form their own 1-clip group.
+
+    Returns:
+      - `groups`: list of clip-index tuples (2-tuples for real mirror pairs, 1-tuples for singletons)
+      - `group_id`: `int64 [n_clips]` deterministic group index (same for both members of every mirror pair!)
+      - `twin`: `int64 [n_clips]` mirror-twin clip index (`twin[s] == s` for singletons)
+    """
+    n_clips = len(names)
+    idx_map = {n: i for i, n in enumerate(names)}
+    seen = np.zeros((n_clips,), dtype=bool)
+    group_id = np.empty((n_clips,), dtype=np.int64)
+    twin = np.arange(n_clips, dtype=np.int64)
+    groups: list[tuple[int, ...]] = []
+    for i, nm in enumerate(names):
+        if seen[i]:
+            continue
+        j = -1
+        cand_m = f"{nm}_M"
+        if cand_m in idx_map:
+            cand_idx = idx_map[cand_m]
+            if cand_idx != i and not seen[cand_idx]:
+                j = cand_idx
+        elif nm.endswith("_M"):
+            base_nm = nm[:-2]
+            if base_nm in idx_map:
+                cand_idx = idx_map[base_nm]
+                if cand_idx != i and not seen[cand_idx]:
+                    j = cand_idx
+        g_idx = len(groups)
+        if j >= 0:
+            grp = (i, j) if i < j else (j, i)
+            groups.append(grp)
+            seen[i] = True
+            seen[j] = True
+            group_id[i] = g_idx
+            group_id[j] = g_idx
+            twin[i] = j
+            twin[j] = i
+        else:
+            groups.append((i,))
+            seen[i] = True
+            group_id[i] = g_idx
+            twin[i] = i
+    return groups, group_id, twin
 
 
 @torch.no_grad()
@@ -2290,13 +2364,14 @@ class BonesFailureCurriculum:
         self.bin_clip = bones_lib.bin_clip_i32
         self.nonempty = self.bin_valid_len > 0
 
-        # 1 & 2. Type-balanced 1024-cluster base coverage + Mirror-twin pooling (fast cached load if verified!)
+        # 1 & 2. Type-balanced 1024-cluster base coverage + Mirror-twin pooling (fast cached load with strict validation!)
         t0 = time.perf_counter()
         cache_p: Path | None = None
         if curriculum_cache_pt:
             cand = Path(curriculum_cache_pt)
-            if cand.is_file():
-                cache_p = cand
+            if not cand.is_file():
+                raise FileNotFoundError(f"Explicit curriculum_cache_pt not found: {cand}")
+            cache_p = cand
         elif getattr(bones_lib, "source_dir", None) is not None:
             cand = Path(bones_lib.source_dir) / f"curr_cache_seed{int(seed)}.pt"
             if cand.is_file():
@@ -2304,38 +2379,41 @@ class BonesFailureCurriculum:
 
         loaded_cache = False
         if cache_p is not None:
-            try:
-                cc = torch.load(cache_p, map_location="cpu", weights_only=False)
-                sha_ok = (
-                    (not cc.get("names_sha256"))
-                    or (not getattr(bones_lib, "names_sha256", ""))
-                    or (str(cc["names_sha256"]) == str(bones_lib.names_sha256))
+            cc = torch.load(cache_p, map_location="cpu", weights_only=False)
+            if not isinstance(cc, dict) or cc.get("format") != "bones_curr_cache_v1":
+                raise ValueError(f"Stale or unsupported curriculum cache format in {cache_p}: {cc.get('format') if isinstance(cc, dict) else type(cc)}")
+            if int(cc.get("n_clips", -1)) != self.n_clips:
+                raise ValueError(f"Curriculum cache n_clips={cc.get('n_clips')} != catalog n_clips={self.n_clips} ({cache_p})")
+            if int(cc.get("n_bins", -1)) != self.n_bins:
+                raise ValueError(f"Curriculum cache n_bins={cc.get('n_bins')} != catalog n_bins={self.n_bins} ({cache_p})")
+            if cc.get("n_frames") is not None and int(cc["n_frames"]) != int(bones_lib.n_frames):
+                raise ValueError(f"Curriculum cache n_frames={cc.get('n_frames')} != catalog n_frames={bones_lib.n_frames} ({cache_p})")
+            if int(cc.get("seed", -1)) != int(seed):
+                raise ValueError(f"Curriculum cache seed={cc.get('seed')} != requested seed={seed} ({cache_p})")
+            if int(cc.get("clusters", -1)) != 1024 or int(cc.get("iters", -1)) != 12:
+                raise ValueError(
+                    f"Curriculum cache clusters/iters=({cc.get('clusters')},{cc.get('iters')}) != (1024,12) ({cache_p})"
                 )
-                if (
-                    cc.get("format") == "bones_curr_cache_v1"
-                    and int(cc.get("n_clips", -1)) == self.n_clips
-                    and int(cc.get("n_bins", -1)) == self.n_bins
-                    and int(cc.get("seed", -1)) == int(seed)
-                    and int(cc.get("clusters", -1)) == 1024
-                    and int(cc.get("iters", -1)) == 12
-                    and sha_ok
-                ):
-                    self.cluster_offset = cc["cluster_offset"].to(dev).contiguous()
-                    self.cluster_size = cc["cluster_size"].to(dev).contiguous()
-                    self.cluster_order = cc["cluster_order"].to(dev).contiguous()
-                    self.n_clusters = int(self.cluster_size.shape[0])
-                    self.cluster_size_f = self.cluster_size.float()
-                    self.mirror_bin = cc["mirror_bin"].to(dev).contiguous()
-                    self.mirror_has = cc["mirror_has"].to(dev).contiguous()
-                    self.n_mirror_pairs = int(cc["n_mirror_pairs"])
-                    loaded_cache = True
-                    print(
-                        f"[BonesFailureCurriculum] loaded cached {self.n_clusters} clusters & {self.n_mirror_pairs} mirror pairs "
-                        f"across {self.n_bins:,} bins in {time.perf_counter() - t0:.3f}s ({cache_p.name})",
-                        flush=True,
-                    )
-            except Exception as exc:
-                print(f"[BonesFailureCurriculum] curriculum cache load failed ({exc}), rebuilding...", flush=True)
+            verify_names_sha256(
+                cc.get("names_sha256"),
+                bones_lib.names,
+                label=str(cache_p),
+                expected_sha=getattr(bones_lib, "names_sha256", None),
+            )
+            self.cluster_offset = cc["cluster_offset"].to(dev).contiguous()
+            self.cluster_size = cc["cluster_size"].to(dev).contiguous()
+            self.cluster_order = cc["cluster_order"].to(dev).contiguous()
+            self.n_clusters = int(self.cluster_size.shape[0])
+            self.cluster_size_f = self.cluster_size.float()
+            self.mirror_bin = cc["mirror_bin"].to(dev).contiguous()
+            self.mirror_has = cc["mirror_has"].to(dev).contiguous()
+            self.n_mirror_pairs = int(cc["n_mirror_pairs"])
+            loaded_cache = True
+            print(
+                f"[BonesFailureCurriculum] loaded cached {self.n_clusters} clusters & {self.n_mirror_pairs} mirror pairs "
+                f"across {self.n_bins:,} bins in {time.perf_counter() - t0:.3f}s ({cache_p.name})",
+                flush=True,
+            )
 
         if not loaded_cache:
             if hasattr(bones_lib, "wait_ref_ready"):
@@ -2486,11 +2564,32 @@ class BonesFailureCurriculum:
         self.t1_post_clip = self._dummy_i32
         self.t1_post_first = self._dummy_i32
         self.t1_post_last = self._dummy_i32
-        if tier1_tables_pt and (self.tier1_moments_share_init > 0.0 or self.tier1_moments_share_end > 0.0 or self.tier1_postures_share_init > 0.0 or self.tier1_postures_share_end > 0.0):
-            t1 = torch.load(str(tier1_tables_pt), map_location="cpu", weights_only=False)
+        need_tier1 = (
+            self.tier1_moments_share_init > 0.0
+            or self.tier1_moments_share_end > 0.0
+            or self.tier1_postures_share_init > 0.0
+            or self.tier1_postures_share_end > 0.0
+        )
+        if need_tier1 and not tier1_tables_pt:
+            raise ValueError(
+                "Tier-1 moments/postures shares are > 0, but tier1_tables_pt was not provided! "
+                "Pass --tier1-tables <path> or zero out --tier1-*-share for a no-Tier-1 ablation."
+            )
+        if tier1_tables_pt and need_tier1:
+            t1_path = Path(str(tier1_tables_pt))
+            if not t1_path.is_file():
+                raise FileNotFoundError(f"Tier-1 tables file not found: {t1_path}")
+            t1 = torch.load(str(t1_path), map_location="cpu", weights_only=False)
             t1_n_clips = int(t1.get("n_clips", -1))
-            if t1_n_clips > 0 and t1_n_clips != self.n_clips:
-                raise ValueError(f"tier1_tables n_clips={t1_n_clips} != bones_lib.n_clips={self.n_clips}")
+            if t1_n_clips != self.n_clips:
+                raise ValueError(f"tier1_tables n_clips={t1_n_clips} != bones_lib.n_clips={self.n_clips} ({t1_path})")
+            verify_names_sha256(
+                t1.get("names_sha256") or t1.get("motion_names_sha256"),
+                bones_lib.names,
+                label=str(t1_path),
+                expected_sha=getattr(bones_lib, "names_sha256", None),
+            )
+            self.tier1_tables_path = str(t1_path.resolve())
             self.t1_mom_off = torch.as_tensor(t1["mom_off"], dtype=torch.int32, device=dev).contiguous()
             self.t1_mom_clip = torch.as_tensor(t1["mom_clip"], dtype=torch.int32, device=dev).contiguous()
             self.t1_mom_first = torch.as_tensor(t1["mom_first"], dtype=torch.int32, device=dev).contiguous()
@@ -3658,19 +3757,44 @@ class BonesFailureCurriculum:
         peak_frame: torch.Tensor,
         *,
         fail_frame: torch.Tensor | None = None,
+        swept_this_round: torch.Tensor | None = None,
+        clip_ori_bad_steps: torch.Tensor | None = None,
+        ori_bad_thresh: int = STRICT_ORI_MAX_BAD_STEPS,
+        track_ori_bad: bool = False,
         risk_thresh: float = 0.60,
         fall_boost: float = 0.0,
         real_falls_only: bool | None = None,
         top_k_worst: int | None = None,
     ) -> dict[str, int | bool]:
-        """Integrate a G1CUDA full-library real-physics exam into failure review & reverse bisection."""
+        """Integrate a G1CUDA full-library real-physics exam into failure review & reverse bisection.
+
+        When `swept_this_round` is provided (incremental sweeps), ONLY clips verified clean in THIS round
+        (swept_this_round & ~real_falls [& ~ori_fail_clips]) can graduate out of the review pool; unswept
+        clips retain historical risk for ranking only and are never prematurely cleared. Unselected real
+        falls outside `top_k_worst` also never exit the review pool.
+        """
         self.exam_count += 1
         dev = self.device
+
+        if swept_this_round is None:
+            swept_mask = torch.ones((self.n_clips,), dtype=torch.bool, device=dev)
+        else:
+            swept_mask = swept_this_round.to(device=dev, dtype=torch.bool)
+
+        # Opt-in independent SO(3) root-orientation exceedance signal (> 57 deg for > ori_bad_thresh steps)
+        if track_ori_bad and clip_ori_bad_steps is not None:
+            ori_steps = clip_ori_bad_steps.to(device=dev, dtype=torch.int32)
+            ori_fail_clips = ori_steps > int(ori_bad_thresh)
+            ori_sev = (ori_steps.float() / float(max(int(ori_bad_thresh), 1))).clamp_min(1.0)
+        else:
+            ori_fail_clips = torch.zeros((self.n_clips,), dtype=torch.bool, device=dev)
+            ori_sev = torch.zeros((self.n_clips,), dtype=torch.float32, device=dev)
+        n_ori_bad = int(ori_fail_clips.sum().item())
 
         # Compute exam scores & real falls unconditionally (stored even in Stage 1 so Stage 2 switches seamlessly!)
         score = clip_risk + clip_body_peak / TERM_HEIGHT
         real_falls = clip_risk >= 1.0
-        fail_clips = (score > float(risk_thresh)) | real_falls
+        fail_clips = (score > float(risk_thresh)) | real_falls | ori_fail_clips
         n_real = int(real_falls.sum().item())
 
         eff_top_k = self.real_fall_top_k if top_k_worst is None else int(max(top_k_worst, 0))
@@ -3682,14 +3806,16 @@ class BonesFailureCurriculum:
         else:
             rf_clips = real_falls
 
-        # Pure real-fall bin map + severity
+        # Pure real-fall (+ opt-in independent SO(3) exceedance) bin map + severity
+        rf_issue_clips = rf_clips | ori_fail_clips
+        rf_issue_score = torch.where(ori_fail_clips, torch.maximum(score, ori_sev), score)
         rf_flag = torch.zeros((self.n_bins,), dtype=torch.bool, device=dev)
         rf_sev = torch.zeros((self.n_bins,), dtype=torch.float32, device=dev)
-        if bool(rf_clips.any()):
-            rf_pf = peak_frame[rf_clips]
+        if bool(rf_issue_clips.any()):
+            rf_pf = peak_frame[rf_issue_clips]
             rf_fb = self.lib.frame_to_bin(rf_pf)
             rf_flag[rf_fb] = True
-            rf_sev.scatter_reduce_(0, rf_fb, score[rf_clips].float(), reduce="amax", include_self=True)
+            rf_sev.scatter_reduce_(0, rf_fb, rf_issue_score[rf_issue_clips].float(), reduce="amax", include_self=True)
         if self.real_fall_mirror_twins:
             rf_flag = self._with_twins(rf_flag)
             rf_sev = torch.maximum(rf_sev, self.mirror_has * rf_sev[self.mirror_bin])
@@ -3722,7 +3848,7 @@ class BonesFailureCurriculum:
         rf_mode = self.is_real_falls_only_active if real_falls_only is None else bool(real_falls_only)
 
         if rf_mode:
-            # Pure Real-Fall Priority Mode: laser-focus strictly on actual exam falls (strip fail_risk noise!)
+            # Pure Real-Fall Priority Mode (+ opt-in SO(3) exceedance): laser-focus strictly on actual exam issues
             active_flag = rf_flag if bool(rf_flag.any()) else wm_flag
             self.ucb_flag.copy_(active_flag)
             self._burst_join(active_flag)
@@ -3732,7 +3858,9 @@ class BonesFailureCurriculum:
                 self.sim_failures.copy_(torch.where(active_flag, torch.maximum(self.sim_failures, boost_t), self.sim_failures))
                 self.fs_visits.copy_(torch.where(active_flag, self.fs_visits * 0.25, self.fs_visits))
 
-            clean_bins = (~rf_clips)[self.bin_clip.long()]
+            # Strictly require swept_this_round AND clean on ALL real_falls (even outside top-k) & SO(3)!
+            verified_clean_clips = swept_mask & (~real_falls) & (~ori_fail_clips)
+            clean_bins = verified_clean_clips[self.bin_clip.long()]
             leave = self.rv_member & clean_bins & (self.rv_level >= float(self.rv_levels))
             self.rv_member.logical_and_(~leave)
             self.rv_falls.masked_fill_(leave, 0.0)
@@ -3752,7 +3880,7 @@ class BonesFailureCurriculum:
                 flag[fb] = True
             flag = self._with_twins(flag) & self.nonempty
 
-            if float(fall_boost) > 0.0 and bool(real_falls.any()):
+            if float(fall_boost) > 0.0 and bool(rf_issue_clips.any()):
                 boost_t = torch.full_like(self.sim_failures, float(fall_boost))
                 self.sim_failures.copy_(torch.where(rf_flag, torch.maximum(self.sim_failures, boost_t), self.sim_failures))
                 self.fs_visits.copy_(torch.where(rf_flag, self.fs_visits * 0.25, self.fs_visits))
@@ -3766,24 +3894,29 @@ class BonesFailureCurriculum:
             self.ucb_flag.copy_(union_flag)
             self._burst_join(flag)
 
-            clean_bins = (~fail_clips)[self.bin_clip.long()]
+            verified_clean_clips = swept_mask & (~fail_clips) & (~ori_fail_clips)
+            clean_bins = verified_clean_clips[self.bin_clip.long()]
             leave = self.rv_member & clean_bins & (self.rv_level >= float(self.rv_levels))
             self.rv_member.logical_and_(~leave)
             self.rv_falls.masked_fill_(leave, 0.0)
             self.rv_level.masked_fill_(leave, 0.0)
             self.rv_safe.masked_fill_(leave, 0.0)
 
-        # Update per-clip real failure frames and rebuild Stage-2 Frontier Practice CDF
+        # Update per-clip real failure frames (preserving historical frames for unswept clips) and rebuild Frontier CDF
         if fail_frame is not None:
-            self.clip_fail_frame.copy_(fail_frame.to(device=dev, dtype=torch.int32))
+            ff_in = fail_frame.to(device=dev, dtype=torch.int32)
+            self.clip_fail_frame.copy_(torch.where(swept_mask, ff_in, self.clip_fail_frame))
         else:
             neg1_c = torch.full((self.n_clips,), -1, dtype=torch.int32, device=dev)
-            self.clip_fail_frame.copy_(torch.where(real_falls, peak_frame.to(torch.int32), neg1_c))
+            ff_in = torch.where(real_falls, peak_frame.to(torch.int32), neg1_c)
+            self.clip_fail_frame.copy_(torch.where(swept_mask, ff_in, self.clip_fail_frame))
         self.rebuild_frontier_cdf()
 
         return {
             "n_fail_risk": int(fail_clips.sum().item()),
             "n_real_falls": n_real,
+            "n_ori_bad_clips": n_ori_bad,
+            "n_swept_clips": int(swept_mask.sum().item()),
             "n_real_fall_bins": int(rf_flag.sum().item()),
             "n_cand_bins": int(self.ucb_flag.sum().item()),
             "n_review_bins": int(self.rv_member.sum().item()),
@@ -4446,6 +4579,9 @@ class G1CudaFullLibraryExam:
         near_thresh: float = 0.35,
         rot_period: int = 8,
         first_frac: float = 1.0,
+        reexam_include_mirror: bool = True,
+        legacy_idx_shard: bool = False,
+        track_ori_bad: bool = False,
         anchor_pelvis: bool | None = None,
         obs_ori_hist: bool | None = None,
         goal_rel_pos_full6d: bool | None = None,
@@ -4484,7 +4620,13 @@ class G1CudaFullLibraryExam:
         self.rot_period = max(int(rot_period), 1)
         self.first_frac = float(min(max(first_frac, 0.05), 1.0))
         self.first_k_slices = 1 if self.first_frac >= 0.999 else max(2, int(round(1.0 / self.first_frac)))
+        self.reexam_include_mirror = bool(reexam_include_mirror)
+        self.legacy_idx_shard = bool(legacy_idx_shard)
+        self.track_ori_bad = bool(track_ori_bad)
         self.exam_round: int = 0
+        self._clip_group_id: torch.Tensor | None = None
+        self._clip_twin: torch.Tensor | None = None
+        self._n_mirror_groups: int = 0
         self._engine_supports_anchor_pelvis = (
             "anchor_pelvis" in inspect.signature(G1TaskEngine.__init__).parameters
         )
@@ -4532,6 +4674,8 @@ class G1CudaFullLibraryExam:
         self._pers_clip_body_peak = torch.zeros((n_clips,), dtype=torch.float32, device=dev)
         self._pers_peak_frame = bones_lib.starts_i32.clone().long()
         self._pers_bin_peak = torch.zeros((n_bins,), dtype=torch.float32, device=dev)
+        self._pers_clip_ori_bad = torch.zeros((n_clips,), dtype=torch.int32, device=dev)
+        self._ensure_mirror_groups()
 
         # Lazily allocated fixed-address exam workspace & cached refill_every-step CUDA graph
         self._ws_cache: dict[str, Any] | None = None
@@ -4621,6 +4765,7 @@ class G1CudaFullLibraryExam:
             "sbody": torch.zeros((W,), dtype=torch.float32, device=dev),
             "spf": torch.zeros((W,), dtype=torch.int64, device=dev),
             "sff": torch.full((W,), -1, dtype=torch.int32, device=dev),
+            "sori": torch.zeros((W,), dtype=torch.int32, device=dev),
             "done": torch.zeros((W,), dtype=torch.bool, device=dev),
             "active": torch.zeros((W,), dtype=torch.bool, device=dev),
             "cap_bin": torch.full((W,), -1, dtype=torch.int32, device=dev),
@@ -4647,9 +4792,33 @@ class G1CudaFullLibraryExam:
         self._ws_cache = ws
         return ws
 
+    def _ensure_mirror_groups(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Build/return cached real name-mapped mirror group IDs and twin indices on GPU."""
+        gid = getattr(self, "_clip_group_id", None)
+        twin = getattr(self, "_clip_twin", None)
+        n_clips = int(self.lib.n_clips)
+        if gid is not None and twin is not None and int(gid.numel()) == n_clips:
+            return gid, twin
+        dev = self.device
+        names = getattr(self.lib, "names", None)
+        if names is not None and len(names) == n_clips:
+            groups, gid_np, twin_np = build_mirror_clip_groups(list(names))
+            self._n_mirror_groups = len(groups)
+            gid = torch.from_numpy(gid_np).to(dev)
+            twin = torch.from_numpy(twin_np).to(dev)
+        else:
+            # Minimal fallback for synthetic mocks without `.names`
+            all_c = torch.arange(n_clips, dtype=torch.int64, device=dev)
+            gid = all_c // 2
+            twin = (all_c ^ 1).clamp_max(max(n_clips - 1, 0))
+            self._n_mirror_groups = int(gid.max().item()) + 1 if n_clips > 0 else 0
+        self._clip_group_id = gid
+        self._clip_twin = twin
+        return gid, twin
+
     @torch.no_grad()
     def reset_exam_state(self) -> None:
-        """Reset persistent running danger ratio, failure frames, and exam round counter."""
+        """Reset persistent running danger ratio, failure frames, SO(3) exceedance counts, and exam round counter."""
         self.exam_round = 0
         self.clip_danger_ratio.fill_(-1.0)
         self.clip_seen.fill_(False)
@@ -4658,6 +4827,8 @@ class G1CudaFullLibraryExam:
         self._pers_clip_body_peak.zero_()
         self._pers_peak_frame.copy_(self.lib.starts_i32.long())
         self._pers_bin_peak.zero_()
+        if hasattr(self, "_pers_clip_ori_bad"):
+            self._pers_clip_ori_bad.zero_()
 
     @torch.no_grad()
     def select_clips_for_round(
@@ -4669,11 +4840,10 @@ class G1CudaFullLibraryExam:
     ) -> tuple[torch.Tensor, bool]:
         """Select clip indices to sweep for `round_idx`.
 
-        Round 0 (or any unseen clip / `incremental=False` / `force_full=True`) sweeps all `N_clips`.
-        Round `r >= 1` with `incremental=True` sweeps ONLY clips matching:
-            `(clip_danger_ratio >= near_thresh) | (clip_id % rot_period == r % rot_period)`
-        guaranteeing every borderline/failing clip is re-examined EVERY round and every easy clip
-        is refreshed at least once every `rot_period` sweeps.
+        Uses real `_M` suffix name-based mirror groups (`build_mirror_clip_groups`) so mirror pairs
+        are NEVER split across shards (`0` split pairs) and unpaired singletons form their own groups.
+        When `reexam_include_mirror=True` (default), re-examining a flagged dangerous clip also includes
+        its mirror twin. Set `legacy_idx_shard=True` only to reproduce commit 6290208 bit-for-bit.
         """
         dev = self.device
         n_clips = int(self.lib.n_clips)
@@ -4682,19 +4852,41 @@ class G1CudaFullLibraryExam:
         all_clips = torch.arange(n_clips, dtype=torch.int64, device=dev)
         if (not use_inc) or force_full:
             return all_clips, False
+
+        legacy = bool(getattr(self, "legacy_idx_shard", False))
+        inc_mirror = bool(getattr(self, "reexam_include_mirror", True))
+        if legacy:
+            danger_mask = self.clip_danger_ratio >= self.near_thresh
+            if self.first_k_slices > 1 and (r == 0 or (not bool(self.clip_seen.all().item()))):
+                k_sl = self.first_k_slices
+                slice_mask = ((all_clips // 2) % k_sl) == (r % k_sl)
+                if r == 0:
+                    todo = all_clips[slice_mask]
+                    return (todo, False) if todo.numel() > 0 else (all_clips, False)
+                todo = all_clips[slice_mask | danger_mask]
+                return (todo, True) if todo.numel() > 0 else (all_clips, True)
+            if (r == 0) or (not bool(self.clip_seen.all().item())):
+                return all_clips, False
+            todo_mask = danger_mask | ((all_clips % self.rot_period) == (r % self.rot_period))
+            todo = all_clips[todo_mask]
+            return (todo, True) if todo.numel() > 0 else (all_clips, False)
+
+        group_id, twin = self._ensure_mirror_groups()
+        danger_mask = self.clip_danger_ratio >= self.near_thresh
+        if inc_mirror and bool(danger_mask.any().item()):
+            danger_mask = danger_mask | danger_mask[twin]
+
         if self.first_k_slices > 1 and (r == 0 or (not bool(self.clip_seen.all().item()))):
-            # Pair-aligned stratified slice so mirror twins (2i, 2i+1) stay together & 100% of clips are covered in first_k_slices rounds!
             k_sl = self.first_k_slices
-            slice_mask = ((all_clips // 2) % k_sl) == (r % k_sl)
+            slice_mask = (group_id % k_sl) == (r % k_sl)
             if r == 0:
                 todo = all_clips[slice_mask]
                 return (todo, False) if todo.numel() > 0 else (all_clips, False)
-            todo_mask = slice_mask | (self.clip_danger_ratio >= self.near_thresh)
-            todo = all_clips[todo_mask]
+            todo = all_clips[slice_mask | danger_mask]
             return (todo, True) if todo.numel() > 0 else (all_clips, True)
         if (r == 0) or (not bool(self.clip_seen.all().item())):
             return all_clips, False
-        todo_mask = (self.clip_danger_ratio >= self.near_thresh) | ((all_clips % self.rot_period) == (r % self.rot_period))
+        todo_mask = danger_mask | ((group_id % self.rot_period) == (r % self.rot_period))
         todo = all_clips[todo_mask]
         if todo.numel() == 0:
             return all_clips, False
@@ -4795,25 +4987,30 @@ class G1CudaFullLibraryExam:
         # Keep workspace & bucketed CUDA graphs pinned to self.width whenever self.width >= 256 and already allocated (or total_segs >= 256)
         W = self.width if (self._use_triton and self.width >= 256 and (total_segs >= 256 or (self._ws_cache is not None and self._ws_cache["W"] == self.width))) else W_live
 
+        swept_this_round = torch.zeros((n_clips,), dtype=torch.bool, device=dev)
+        swept_this_round[todo_clips] = True
+        unique_swept_this_round = int(swept_this_round.sum().item())
+
         if is_inc_sweep:
             clip_risk = self._pers_clip_risk.clone()
             clip_body_peak = self._pers_clip_body_peak.clone()
             peak_frame = self._pers_peak_frame.clone()
             bin_peak = self._pers_bin_peak.clone()
             clip_danger = self.clip_danger_ratio.clone()
+            clip_ori_bad = self._pers_clip_ori_bad.clone()
             clip_risk[todo_clips] = 0.0
             clip_body_peak[todo_clips] = 0.0
             peak_frame[todo_clips] = lib.starts_i32[todo_clips].long()
             clip_danger[todo_clips] = 0.0
-            todo_clip_mask = torch.zeros((n_clips,), dtype=torch.bool, device=dev)
-            todo_clip_mask[todo_clips] = True
-            bin_peak.masked_fill_(todo_clip_mask[lib.bin_clip_i32.long()], 0.0)
+            clip_ori_bad[todo_clips] = 0
+            bin_peak.masked_fill_(swept_this_round[lib.bin_clip_i32.long()], 0.0)
         else:
             clip_risk = torch.zeros((n_clips,), dtype=torch.float32, device=dev)
             clip_body_peak = torch.zeros((n_clips,), dtype=torch.float32, device=dev)
             peak_frame = lib.starts_i32.clone().long()
             bin_peak = torch.zeros((n_bins,), dtype=torch.float32, device=dev)
             clip_danger = torch.zeros((n_clips,), dtype=torch.float32, device=dev)
+            clip_ori_bad = torch.zeros((n_clips,), dtype=torch.int32, device=dev)
 
         _INF_FRAME = 2_000_000_000
         ff_min_tmp = torch.full((n_clips,), _INF_FRAME, dtype=torch.int32, device=dev)
@@ -4871,6 +5068,7 @@ class G1CudaFullLibraryExam:
             sbody = ws["sbody"]
             spf = ws["spf"]
             sff = ws["sff"]
+            sori = ws["sori"]
             done = ws["done"]
             active = ws["active"]
             cap_bin = ws["cap_bin"]
@@ -5004,7 +5202,7 @@ class G1CudaFullLibraryExam:
                     out_prop[:n_w_loc], out_anc[:n_w_loc], m_goal[:n_w_loc],
                     f_cur, end_cur, slot_clip_cur,
                     q_cur, v_cur, ws_cur, pa_cur, aobs_buf,
-                    speak, sdanger, sbody, spf, sff, done.view(torch.uint8),
+                    speak, sdanger, sbody, spf, sff, sori, done.view(torch.uint8),
                     ck_q if has_oracle else self._dummy_f32,
                     ck_v if has_oracle else self._dummy_f32,
                     ck_pa if has_oracle else self._dummy_f32,
@@ -5173,6 +5371,7 @@ class G1CudaFullLibraryExam:
                     sbody[:n_w_loc],
                     spf[:n_w_loc],
                     sff[:n_w_loc],
+                    sori[:n_w_loc],
                     done[:n_w_loc].view(torch.uint8),
                     active[:n_w_loc].view(torch.uint8),
                     lib.clip_id_i32,
@@ -5223,6 +5422,8 @@ class G1CudaFullLibraryExam:
                     HAS_ORACLE=1 if has_oracle else 0,
                     USE_ORACLE_HIST=1 if use_oracle_hist else 0,
                     COPY_GOAL=0 if has_sparse_go else 1,
+                    TRACK_ORI_BAD=1 if self.track_ori_bad else 0,
+                    COS_HALF_ORI=float(COS_HALF_STRICT_ORI),
                     BLOCK_G=128,
                     num_warps=4,
                 )
@@ -5292,6 +5493,7 @@ class G1CudaFullLibraryExam:
                     int(oracle_lead_max),
                     round(oracle_carry_prob, 8),
                     bool(use_bf16_actor),
+                    bool(self.track_ori_bad),
                 )
                 was_training_cap = actor_mod.training
                 actor_mod.eval()
@@ -5406,11 +5608,14 @@ class G1CudaFullLibraryExam:
                             sdanger,
                             sbody,
                             sff,
+                            sori,
                             clip_risk.view(torch.int32),
                             clip_danger.view(torch.int32),
                             clip_body_peak.view(torch.int32),
                             ff_min_tmp,
+                            clip_ori_bad,
                             n_fin,
+                            TRACK_ORI_BAD=1 if self.track_ori_bad else 0,
                             BLOCK=256,
                             num_warps=4,
                         )
@@ -5459,6 +5664,7 @@ class G1CudaFullLibraryExam:
                             sbody[:n_al].copy_(sbody[alive])
                             spf[:n_al].copy_(spf[alive])
                             sff[:n_al].copy_(sff[alive])
+                            sori[:n_al].copy_(sori[alive])
                             done[:n_al].copy_(done[alive])
                             active[:n_al].copy_(active[alive])
                             if has_oracle:
@@ -5494,6 +5700,8 @@ class G1CudaFullLibraryExam:
             self._pers_clip_body_peak.copy_(clip_body_peak)
             self._pers_peak_frame.copy_(peak_frame)
             self._pers_bin_peak.copy_(bin_peak)
+            self._pers_clip_ori_bad.copy_(clip_ori_bad)
+            cumulative_unique_coverage = int(self.clip_seen.sum().item())
             self.exam_round += 1
 
             torch.cuda.synchronize(dev)
@@ -5505,6 +5713,11 @@ class G1CudaFullLibraryExam:
                 "peak_frame": peak_frame,
                 "clip_danger_ratio": self.clip_danger_ratio.clone(),
                 "fail_frame": self.fail_frame.clone(),
+                "clip_ori_bad_steps": clip_ori_bad.clone(),
+                "swept_this_round": swept_this_round,
+                "unique_swept_this_round": unique_swept_this_round,
+                "cumulative_unique_coverage": cumulative_unique_coverage,
+                "reexam_include_mirror": bool(self.reexam_include_mirror),
                 "exam_round": cur_round,
                 "n_swept_clips": n_swept,
                 "incremental": is_inc_sweep,
@@ -5622,6 +5835,7 @@ class G1CudaFullLibraryExam:
         sbody = torch.zeros((W,), dtype=torch.float32, device=dev)
         spf = f_cur.clone().long()
         sff = torch.full((W,), -1, dtype=torch.int32, device=dev)
+        sori = torch.zeros((W,), dtype=torch.int32, device=dev)
         done = torch.zeros((W,), dtype=torch.bool, device=dev)
         active = torch.ones((W,), dtype=torch.bool, device=dev)
 
@@ -5723,6 +5937,14 @@ class G1CudaFullLibraryExam:
                 sdanger = torch.where(live, torch.maximum(sdanger, m_danger), sdanger)
                 first_fail = live & fell_now & (sff < 0)
                 sff = torch.where(first_fail, f_next.to(torch.int32), sff)
+                if self.track_ori_bad:
+                    q_sim4 = q_n[:, 3:7]
+                    q_ref4 = ref_qp_n[:, 3:7]
+                    q_dot = (q_sim4 * q_ref4).sum(dim=-1).abs()
+                    nq_s = q_sim4.norm(dim=-1).clamp_min(1.0e-6)
+                    nq_r = q_ref4.norm(dim=-1).clamp_min(1.0e-6)
+                    ori_bad_now = nonfin | ((q_dot / (nq_s * nq_r)) < COS_HALF_STRICT_ORI)
+                    sori = sori + (live & ori_bad_now).to(torch.int32)
 
                 if (steps % self.body_every) == 0:
                     xpos_14 = xpos_n[:, self.bm_link_ids, :]
@@ -5837,6 +6059,10 @@ class G1CudaFullLibraryExam:
                     ff_ok = sff[fin] >= 0
                     if bool(ff_ok.any()):
                         ff_min_tmp.scatter_reduce_(0, c_fin[ff_ok], sff[fin][ff_ok], reduce="amin", include_self=True)
+                    if self.track_ori_bad:
+                        ori_pos = sori[fin] > 0
+                        if bool(ori_pos.any()):
+                            clip_ori_bad.index_add_(0, c_fin[ori_pos], sori[fin][ori_pos])
 
                     take = min(int(fin.numel()), total_segs - nxt)
                     if take > 0:
@@ -5858,6 +6084,7 @@ class G1CudaFullLibraryExam:
                         sbody[ids] = 0.0
                         spf[ids] = f0_r.long()
                         sff[ids] = -1
+                        sori[ids] = 0
                         done[ids] = False
                         if oracle_pool is not None:
                             assert ck_q is not None and ck_v is not None and ck_pa is not None
@@ -5894,6 +6121,7 @@ class G1CudaFullLibraryExam:
                         sbody = sbody[alive]
                         spf = spf[alive]
                         sff = sff[alive]
+                        sori = sori[alive]
                         done = done[alive]
                         active = active[alive]
                         if oracle_pool is not None:
@@ -5924,6 +6152,8 @@ class G1CudaFullLibraryExam:
         self._pers_clip_body_peak.copy_(clip_body_peak)
         self._pers_peak_frame.copy_(peak_frame)
         self._pers_bin_peak.copy_(bin_peak)
+        self._pers_clip_ori_bad.copy_(clip_ori_bad)
+        cumulative_unique_coverage = int(self.clip_seen.sum().item())
         self.exam_round += 1
 
         torch.cuda.synchronize(dev)
@@ -5935,6 +6165,11 @@ class G1CudaFullLibraryExam:
             "peak_frame": peak_frame,
             "clip_danger_ratio": self.clip_danger_ratio.clone(),
             "fail_frame": self.fail_frame.clone(),
+            "clip_ori_bad_steps": clip_ori_bad.clone(),
+            "swept_this_round": swept_this_round,
+            "unique_swept_this_round": unique_swept_this_round,
+            "cumulative_unique_coverage": cumulative_unique_coverage,
+            "reexam_include_mirror": bool(self.reexam_include_mirror),
             "exam_round": cur_round,
             "n_swept_clips": n_swept,
             "incremental": is_inc_sweep,

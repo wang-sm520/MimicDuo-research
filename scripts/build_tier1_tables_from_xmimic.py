@@ -8,12 +8,18 @@ and exact XMimic v6 7-class risky moments + rare posture visit intervals.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import torch
+
+GSAC_ROOT = Path(__file__).resolve().parent.parent
+if str(GSAC_ROOT) not in sys.path:
+    sys.path.insert(0, str(GSAC_ROOT))
+
+from nablamimic_pt.bones_motion import compute_names_sha256
 
 
 def main() -> None:
@@ -66,11 +72,12 @@ def main() -> None:
     for p in range(n_postures):
         post_off[p + 1] = post_off[p] + int((pi == p).sum())
 
-    names_sha = hashlib.sha256("\n".join(store_names).encode("utf-8")).hexdigest()
+    names_sha = compute_names_sha256(store_names)
     payload = {
         "format": "mimicduo_tier1_tables_v1",
         "n_clips": int(n_clips),
         "names_sha256": names_sha,
+        "names_sha256_format": "compact_json_v1",
         "mom_off": torch.from_numpy(mom_off),
         "mom_clip": torch.from_numpy(np.ascontiguousarray(mom_s[:, 1], dtype=np.int32)),
         "mom_first": torch.from_numpy(np.ascontiguousarray(mom_s[:, 2], dtype=np.int32)),

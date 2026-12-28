@@ -6,10 +6,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import motrixsim as mtx
-import mujoco
-import numpy as np
-import torch
+import pytest
+
+mtx = pytest.importorskip("motrixsim")
+import mujoco  # noqa: E402
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))

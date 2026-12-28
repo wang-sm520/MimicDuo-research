@@ -1,6 +1,6 @@
 {
-  "schema_version": "v3.1-per-clip-audit",
-  "generated_utc": "2026-12-28T11:01:07Z",
+  "schema_version": "v3.1.1-per-clip-audit",
+  "generated_utc": "2026-12-28T13:02:58Z",
   "evals_dir": "/home/user/ws/locomotion/mbrl/GSAC_v31_stage/evals/stage3_solo5090",
   "da_evals_dir": "/home/user/ws/locomotion/mbrl/GSAC_v31_stage/evals/stage3_solo5090_da",
   "v31_stage3_present": true,
@@ -8,16 +8,19 @@
   "v31_solo5090_group_per_clip": {
     "label": "MimicDuo v3.1 (5090)",
     "n_items": 3,
+    "sd_convention": "sample_sd_ddof1",
     "hardtail": {
       "mjwarp_scON": {
         "n_seeds": 3,
         "n_clips": 2446,
         "n_manifest_total": 2471,
         "norm_return_mean": 0.871154,
-        "norm_return_std": 0.000782,
+        "norm_return_std": 0.000957,
         "n_failed_mean": 0.0,
         "n_failed_std": 0.0,
+        "n_strict_nonpass_mean": 0.333,
         "success_rate_pct": 100.0,
+        "strict_success_rate_pct": 99.9864,
         "E_mpjpe_mm": 58.496,
         "ret_p1": 0.706789,
         "ret_p5": 0.761777,
@@ -436,10 +439,12 @@
         "n_clips": 2446,
         "n_manifest_total": 2471,
         "norm_return_mean": 0.872624,
-        "norm_return_std": 0.000493,
+        "norm_return_std": 0.000604,
         "n_failed_mean": 0.0,
         "n_failed_std": 0.0,
+        "n_strict_nonpass_mean": 0.0,
         "success_rate_pct": 100.0,
+        "strict_success_rate_pct": 100.0,
         "E_mpjpe_mm": 58.84,
         "ret_p1": 0.710692,
         "ret_p5": 0.76451,
@@ -859,43 +864,43 @@
       "n_clips": 129514,
       "ret_min": {
         "mean": 0.477899,
-        "std": 0.192328
+        "std": 0.235552
       },
       "p0.1": {
         "mean": 0.760543,
-        "std": 0.000876
+        "std": 0.001072
       },
       "p0.5": {
         "mean": 0.814001,
-        "std": 0.001134
+        "std": 0.001389
       },
       "p1": {
         "mean": 0.850727,
-        "std": 0.001155
+        "std": 0.001415
       },
       "p5": {
         "mean": 0.917421,
-        "std": 0.000116
+        "std": 0.000143
       },
       "p10": {
         "mean": 0.937931,
-        "std": 0.00013
+        "std": 0.000159
       },
       "p25": {
         "mean": 0.964041,
-        "std": 0.000221
+        "std": 0.000271
       },
       "p50": {
         "mean": 0.983622,
-        "std": 0.000104
+        "std": 0.000127
       },
       "p75": {
         "mean": 0.991492,
-        "std": 1.5e-05
+        "std": 1.8e-05
       },
       "p90": {
         "mean": 0.995054,
-        "std": 2.2e-05
+        "std": 2.7e-05
       }
     },
     "paired_sim2sim": {
@@ -1048,7 +1053,9 @@
           "n_manifest_total": 2471,
           "norm_return_mean": 0.873229,
           "n_failed": 0,
+          "n_strict_nonpass": 0,
           "success_rate_pct": 100.0,
+          "strict_success_rate_pct": 100.0,
           "E_mpjpe_mm": 58.6,
           "ret_min": 0.622103,
           "ret_p1": 0.715984,
@@ -1468,7 +1475,9 @@
           "n_manifest_total": 2471,
           "norm_return_mean": 0.872252,
           "n_failed": 0,
+          "n_strict_nonpass": 0,
           "success_rate_pct": 100.0,
+          "strict_success_rate_pct": 100.0,
           "E_mpjpe_mm": 58.219,
           "ret_min": 0.676277,
           "ret_p1": 0.70792,
@@ -2128,7 +2137,9 @@
           "n_manifest_total": 2471,
           "norm_return_mean": 0.872621,
           "n_failed": 0,
+          "n_strict_nonpass": 0,
           "success_rate_pct": 100.0,
+          "strict_success_rate_pct": 100.0,
           "E_mpjpe_mm": 58.937,
           "ret_min": 0.603886,
           "ret_p1": 0.707844,
@@ -2548,7 +2559,9 @@
           "n_manifest_total": 2471,
           "norm_return_mean": 0.870713,
           "n_failed": 0,
+          "n_strict_nonpass": 1,
           "success_rate_pct": 100.0,
+          "strict_success_rate_pct": 99.9591,
           "E_mpjpe_mm": 58.589,
           "ret_min": 0.65392,
           "ret_p1": 0.703487,
@@ -3208,7 +3221,9 @@
           "n_manifest_total": 2471,
           "norm_return_mean": 0.872021,
           "n_failed": 0,
+          "n_strict_nonpass": 0,
           "success_rate_pct": 100.0,
+          "strict_success_rate_pct": 100.0,
           "E_mpjpe_mm": 58.984,
           "ret_min": 0.639758,
           "ret_p1": 0.708247,
@@ -3628,7 +3643,9 @@
           "n_manifest_total": 2471,
           "norm_return_mean": 0.870496,
           "n_failed": 0,
+          "n_strict_nonpass": 0,
           "success_rate_pct": 100.0,
+          "strict_success_rate_pct": 100.0,
           "E_mpjpe_mm": 58.679,
           "ret_min": 0.650076,
           "ret_p1": 0.708961,
@@ -4062,7 +4079,7 @@
         "g1cuda_ret_mean": 0.97357,
         "mjwarp_scON_ret_mean": 0.972784,
         "delta_ret_mean": -0.000786,
-        "delta_ret_std": 0.005422,
+        "delta_ret_std": 0.005423,
         "mean_abs_delta_ret": 0.002277,
         "delta_mpjpe_mm_mean": -0.0495,
         "pearson_r": 0.983463,
@@ -4283,11 +4300,15 @@
   },
   "v31_solo5090_failures": {
     "iter": 36500,
+    "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
     "suites": {
       "mjwarp_scON": {
         "n_seeds": 3,
         "total_failed_instances": 2,
         "mean_failed_per_seed": 0.667,
+        "total_strict_nonpass_instances": 4,
+        "mean_strict_nonpass_per_seed": 1.333,
+        "total_strict_only_instances": 2,
         "unique_failed_clips": 2,
         "top_families": [
           [
@@ -4295,18 +4316,31 @@
             2
           ]
         ],
+        "top_strict_only_families": [
+          [
+            "leaning_idle",
+            1
+          ],
+          [
+            "crossed_legs_R",
+            1
+          ]
+        ],
         "failure_modes": {
-          "live_self_collision_impulse": 2
+          "scON_only_fail_with_contact_detected": 2
         },
         "per_seed": {
           "s0": {
             "n_failed": 2,
+            "n_strict_nonpass": 2,
+            "n_strict_only": 0,
             "clips": [
               {
                 "clip_idx": 109041,
                 "name": "street_avoid_car_360_jog_R_001__A432_M",
                 "family": "street_avoid_car_360_jog_R",
-                "mode": "live_self_collision_impulse",
+                "is_flip_360": false,
+                "mode": "scON_only_fail_with_contact_detected",
                 "norm_return": 0.209384,
                 "steps": 131,
                 "clip_len": 359,
@@ -4318,7 +4352,8 @@
                 "clip_idx": 109040,
                 "name": "street_avoid_car_360_jog_R_001__A432",
                 "family": "street_avoid_car_360_jog_R",
-                "mode": "live_self_collision_impulse",
+                "is_flip_360": false,
+                "mode": "scON_only_fail_with_contact_detected",
                 "norm_return": 0.218006,
                 "steps": 118,
                 "clip_len": 359,
@@ -4326,15 +4361,51 @@
                 "ori_bad_steps": 11,
                 "sc_steps": 24
               }
-            ]
+            ],
+            "strict_only_clips": []
           },
           "s1": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 2,
+            "n_strict_only": 2,
+            "clips": [],
+            "strict_only_clips": [
+              {
+                "name": "leaning_idle_001__A244_M",
+                "family": "leaning_idle",
+                "is_flip_360": false,
+                "norm_return": 0.699538,
+                "mean_mpjpe_mm": 97.63,
+                "steps": 463,
+                "clip_len": 464,
+                "ori_bad_steps": 27,
+                "sc_steps": 0,
+                "has_mirror_in_catalog": true,
+                "mirror_failed": false,
+                "mirror_strict_nonpass": false
+              },
+              {
+                "name": "crossed_legs_R_001__A428",
+                "family": "crossed_legs_R",
+                "is_flip_360": false,
+                "norm_return": 0.834814,
+                "mean_mpjpe_mm": 58.397,
+                "steps": 555,
+                "clip_len": 556,
+                "ori_bad_steps": 25,
+                "sc_steps": 0,
+                "has_mirror_in_catalog": true,
+                "mirror_failed": false,
+                "mirror_strict_nonpass": false
+              }
+            ]
           },
           "s2": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 0,
+            "n_strict_only": 0,
+            "clips": [],
+            "strict_only_clips": []
           }
         }
       },
@@ -4342,21 +4413,54 @@
         "n_seeds": 3,
         "total_failed_instances": 0,
         "mean_failed_per_seed": 0.0,
+        "total_strict_nonpass_instances": 1,
+        "mean_strict_nonpass_per_seed": 0.333,
+        "total_strict_only_instances": 1,
         "unique_failed_clips": 0,
         "top_families": [],
+        "top_strict_only_families": [
+          [
+            "crossed_legs_R",
+            1
+          ]
+        ],
         "failure_modes": {},
         "per_seed": {
           "s0": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 0,
+            "n_strict_only": 0,
+            "clips": [],
+            "strict_only_clips": []
           },
           "s1": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 1,
+            "n_strict_only": 1,
+            "clips": [],
+            "strict_only_clips": [
+              {
+                "name": "crossed_legs_R_001__A428",
+                "family": "crossed_legs_R",
+                "is_flip_360": false,
+                "norm_return": 0.857287,
+                "mean_mpjpe_mm": 56.088,
+                "steps": 555,
+                "clip_len": 556,
+                "ori_bad_steps": 22,
+                "sc_steps": 0,
+                "has_mirror_in_catalog": true,
+                "mirror_failed": false,
+                "mirror_strict_nonpass": false
+              }
+            ]
           },
           "s2": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 0,
+            "n_strict_only": 0,
+            "clips": [],
+            "strict_only_clips": []
           }
         }
       },
@@ -4364,21 +4468,34 @@
         "n_seeds": 3,
         "total_failed_instances": 0,
         "mean_failed_per_seed": 0.0,
+        "total_strict_nonpass_instances": 0,
+        "mean_strict_nonpass_per_seed": 0.0,
+        "total_strict_only_instances": 0,
         "unique_failed_clips": 0,
         "top_families": [],
+        "top_strict_only_families": [],
         "failure_modes": {},
         "per_seed": {
           "s0": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 0,
+            "n_strict_only": 0,
+            "clips": [],
+            "strict_only_clips": []
           },
           "s1": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 0,
+            "n_strict_only": 0,
+            "clips": [],
+            "strict_only_clips": []
           },
           "s2": {
             "n_failed": 0,
-            "clips": []
+            "n_strict_nonpass": 0,
+            "n_strict_only": 0,
+            "clips": [],
+            "strict_only_clips": []
           }
         }
       }
@@ -4391,16 +4508,19 @@
       "group_per_clip": {
         "label": "MimicDuo v3.1 (5090, it=4000)",
         "n_items": 3,
+        "sd_convention": "sample_sd_ddof1",
         "hardtail": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.84452,
-            "norm_return_std": 0.00115,
+            "norm_return_std": 0.001409,
             "n_failed_mean": 0.0,
             "n_failed_std": 0.0,
+            "n_strict_nonpass_mean": 1.0,
             "success_rate_pct": 100.0,
+            "strict_success_rate_pct": 99.9591,
             "E_mpjpe_mm": 62.485,
             "ret_p1": 0.667816,
             "ret_p5": 0.727609,
@@ -4819,10 +4939,12 @@
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.844972,
-            "norm_return_std": 0.001041,
+            "norm_return_std": 0.001276,
             "n_failed_mean": 0.0,
             "n_failed_std": 0.0,
+            "n_strict_nonpass_mean": 3.333,
             "success_rate_pct": 100.0,
+            "strict_success_rate_pct": 99.8637,
             "E_mpjpe_mm": 62.924,
             "ret_p1": 0.671644,
             "ret_p5": 0.725213,
@@ -5242,43 +5364,43 @@
           "n_clips": 129514,
           "ret_min": {
             "mean": 0.491635,
-            "std": 0.050221
+            "std": 0.061508
           },
           "p0.1": {
             "mean": 0.721475,
-            "std": 0.003483
+            "std": 0.004266
           },
           "p0.5": {
             "mean": 0.779046,
-            "std": 0.001697
+            "std": 0.002079
           },
           "p1": {
             "mean": 0.814452,
-            "std": 0.001986
+            "std": 0.002433
           },
           "p5": {
             "mean": 0.895823,
-            "std": 0.000172
+            "std": 0.000211
           },
           "p10": {
             "mean": 0.923091,
-            "std": 0.000127
+            "std": 0.000155
           },
           "p25": {
             "mean": 0.956077,
-            "std": 0.000119
+            "std": 0.000146
           },
           "p50": {
             "mean": 0.979451,
-            "std": 0.000133
+            "std": 0.000163
           },
           "p75": {
             "mean": 0.989596,
-            "std": 0.000114
+            "std": 0.00014
           },
           "p90": {
             "mean": 0.994019,
-            "std": 0.000138
+            "std": 0.000169
           }
         },
         "paired_sim2sim": {
@@ -5431,7 +5553,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.845347,
               "n_failed": 0,
+              "n_strict_nonpass": 2,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9182,
               "E_mpjpe_mm": 63.156,
               "ret_min": 0.597597,
               "ret_p1": 0.678396,
@@ -5851,7 +5975,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.84512,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 62.691,
               "ret_min": 0.621208,
               "ret_p1": 0.669581,
@@ -6511,7 +6637,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.846018,
               "n_failed": 0,
+              "n_strict_nonpass": 3,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.8774,
               "E_mpjpe_mm": 62.185,
               "ret_min": 0.295834,
               "ret_p1": 0.67445,
@@ -6931,7 +7059,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.84553,
               "n_failed": 0,
+              "n_strict_nonpass": 2,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9182,
               "E_mpjpe_mm": 61.614,
               "ret_min": 0.597913,
               "ret_p1": 0.674172,
@@ -7591,7 +7721,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.843551,
               "n_failed": 0,
+              "n_strict_nonpass": 5,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.7956,
               "E_mpjpe_mm": 63.431,
               "ret_min": 0.555597,
               "ret_p1": 0.662086,
@@ -8011,7 +8143,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.842911,
               "n_failed": 0,
+              "n_strict_nonpass": 1,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9591,
               "E_mpjpe_mm": 63.15,
               "ret_min": 0.563231,
               "ret_p1": 0.659696,
@@ -8666,11 +8800,15 @@
       },
       "failures": {
         "iter": 4000,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 2,
             "mean_failed_per_seed": 0.667,
+            "total_strict_nonpass_instances": 10,
+            "mean_strict_nonpass_per_seed": 3.333,
+            "total_strict_only_instances": 8,
             "unique_failed_clips": 2,
             "top_families": [
               [
@@ -8682,18 +8820,39 @@
                 1
               ]
             ],
+            "top_strict_only_families": [
+              [
+                "kneeling_loop",
+                5
+              ],
+              [
+                "count_it",
+                1
+              ],
+              [
+                "dance_pirouette",
+                1
+              ],
+              [
+                "mohak_turn_045",
+                1
+              ]
+            ],
             "failure_modes": {
-              "live_self_collision_impulse": 2
+              "scON_only_fail_with_contact_detected": 2
             },
             "per_seed": {
               "s0": {
                 "n_failed": 1,
+                "n_strict_nonpass": 1,
+                "n_strict_only": 0,
                 "clips": [
                   {
                     "clip_idx": 113871,
                     "name": "stand_up_lying_side_R_002__A475",
                     "family": "stand_up_lying_side_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.425318,
                     "steps": 211,
                     "clip_len": 332,
@@ -8701,26 +8860,148 @@
                     "ori_bad_steps": 0,
                     "sc_steps": 41
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 5,
+                "n_strict_only": 5,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_003__A189",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.626025,
+                    "mean_mpjpe_mm": 126.299,
+                    "steps": 362,
+                    "clip_len": 363,
+                    "ori_bad_steps": 95,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_001__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.675958,
+                    "mean_mpjpe_mm": 119.137,
+                    "steps": 551,
+                    "clip_len": 552,
+                    "ori_bad_steps": 69,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "kneeling_loop_003__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.611759,
+                    "mean_mpjpe_mm": 122.593,
+                    "steps": 361,
+                    "clip_len": 362,
+                    "ori_bad_steps": 61,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A189",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.70952,
+                    "mean_mpjpe_mm": 119.999,
+                    "steps": 435,
+                    "clip_len": 436,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.711581,
+                    "mean_mpjpe_mm": 114.501,
+                    "steps": 434,
+                    "clip_len": 435,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 1,
+                "n_strict_nonpass": 4,
+                "n_strict_only": 3,
                 "clips": [
                   {
                     "clip_idx": 50453,
                     "name": "jog_avoid_bump_spin_270_R_001__A164_M",
                     "family": "jog_avoid_bump_spin_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.502775,
                     "steps": 202,
                     "clip_len": 312,
                     "mean_mpjpe_mm": 39.157,
                     "ori_bad_steps": 0,
                     "sc_steps": 12
+                  }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "count_it_001__A492_M",
+                    "family": "count_it",
+                    "is_flip_360": false,
+                    "norm_return": 0.581142,
+                    "mean_mpjpe_mm": 117.319,
+                    "steps": 346,
+                    "clip_len": 347,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "dance_pirouette_001__A465",
+                    "family": "dance_pirouette",
+                    "is_flip_360": false,
+                    "norm_return": 0.632195,
+                    "mean_mpjpe_mm": 84.022,
+                    "steps": 281,
+                    "clip_len": 282,
+                    "ori_bad_steps": 14,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_turn_045_001__A029",
+                    "family": "mohak_turn_045",
+                    "is_flip_360": false,
+                    "norm_return": 0.747144,
+                    "mean_mpjpe_mm": 106.285,
+                    "steps": 316,
+                    "clip_len": 317,
+                    "ori_bad_steps": 11,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
                   }
                 ]
               }
@@ -8730,21 +9011,142 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 6,
+            "mean_strict_nonpass_per_seed": 2.0,
+            "total_strict_only_instances": 6,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [
+              [
+                "mohak_turn_270",
+                2
+              ],
+              [
+                "mohak_turn_000",
+                1
+              ],
+              [
+                "kneeling_loop",
+                1
+              ],
+              [
+                "dance_pirouette",
+                1
+              ],
+              [
+                "mohak_turn_045",
+                1
+              ]
+            ],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "mohak_turn_270_004__A128",
+                    "family": "mohak_turn_270",
+                    "is_flip_360": false,
+                    "norm_return": 0.623777,
+                    "mean_mpjpe_mm": 109.983,
+                    "steps": 288,
+                    "clip_len": 289,
+                    "ori_bad_steps": 27,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_270_004__A128_M",
+                    "family": "mohak_turn_270",
+                    "is_flip_360": false,
+                    "norm_return": 0.651107,
+                    "mean_mpjpe_mm": 107.367,
+                    "steps": 288,
+                    "clip_len": 289,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
+                ]
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "mohak_turn_000_003__A032_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.676947,
+                    "mean_mpjpe_mm": 121.738,
+                    "steps": 329,
+                    "clip_len": 330,
+                    "ori_bad_steps": 199,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 3,
+                "n_strict_only": 3,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_002__A022_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.619948,
+                    "mean_mpjpe_mm": 117.996,
+                    "steps": 540,
+                    "clip_len": 541,
+                    "ori_bad_steps": 80,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "dance_pirouette_001__A465",
+                    "family": "dance_pirouette",
+                    "is_flip_360": false,
+                    "norm_return": 0.634384,
+                    "mean_mpjpe_mm": 82.919,
+                    "steps": 281,
+                    "clip_len": 282,
+                    "ori_bad_steps": 15,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_turn_045_001__A029",
+                    "family": "mohak_turn_045",
+                    "is_flip_360": false,
+                    "norm_return": 0.747145,
+                    "mean_mpjpe_mm": 106.285,
+                    "steps": 316,
+                    "clip_len": 317,
+                    "ori_bad_steps": 11,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               }
             }
           },
@@ -8752,11 +9154,32 @@
             "n_seeds": 3,
             "total_failed_instances": 1,
             "mean_failed_per_seed": 0.333,
+            "total_strict_nonpass_instances": 16,
+            "mean_strict_nonpass_per_seed": 5.333,
+            "total_strict_only_instances": 15,
             "unique_failed_clips": 1,
             "top_families": [
               [
                 "idle_one_foot_left_",
                 1
+              ]
+            ],
+            "top_strict_only_families": [
+              [
+                "mohak_turn_000",
+                6
+              ],
+              [
+                "kneeling_loop",
+                5
+              ],
+              [
+                "mohak_turn_270",
+                2
+              ],
+              [
+                "mohak_turn_360",
+                2
               ]
             ],
             "failure_modes": {
@@ -8765,11 +9188,14 @@
             "per_seed": {
               "s0": {
                 "n_failed": 1,
+                "n_strict_nonpass": 5,
+                "n_strict_only": 4,
                 "clips": [
                   {
                     "clip_idx": 1504,
                     "name": "idle_one_foot_left__002__A022",
                     "family": "idle_one_foot_left_",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.744547,
                     "steps": 1176,
@@ -8778,15 +9204,235 @@
                     "ori_bad_steps": 6,
                     "sc_steps": 8
                   }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_002__A022_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.591206,
+                    "mean_mpjpe_mm": 121.767,
+                    "steps": 540,
+                    "clip_len": 541,
+                    "ori_bad_steps": 221,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A022",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.619123,
+                    "mean_mpjpe_mm": 118.886,
+                    "steps": 541,
+                    "clip_len": 542,
+                    "ori_bad_steps": 104,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_270_004__A128_M",
+                    "family": "mohak_turn_270",
+                    "is_flip_360": false,
+                    "norm_return": 0.63162,
+                    "mean_mpjpe_mm": 111.037,
+                    "steps": 288,
+                    "clip_len": 289,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_270_004__A128",
+                    "family": "mohak_turn_270",
+                    "is_flip_360": false,
+                    "norm_return": 0.678566,
+                    "mean_mpjpe_mm": 104.748,
+                    "steps": 288,
+                    "clip_len": 289,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
                 ]
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 3,
+                "n_strict_only": 3,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "mohak_turn_000_001__A030",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.673027,
+                    "mean_mpjpe_mm": 94.822,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 42,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A030_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.671601,
+                    "mean_mpjpe_mm": 89.612,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 25,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A029_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.738562,
+                    "mean_mpjpe_mm": 87.982,
+                    "steps": 431,
+                    "clip_len": 432,
+                    "ori_bad_steps": 15,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 8,
+                "n_strict_only": 8,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_002__A022",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.622283,
+                    "mean_mpjpe_mm": 121.829,
+                    "steps": 541,
+                    "clip_len": 542,
+                    "ori_bad_steps": 291,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A247",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.686238,
+                    "mean_mpjpe_mm": 114.225,
+                    "steps": 592,
+                    "clip_len": 593,
+                    "ori_bad_steps": 151,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "kneeling_loop_002__A022_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.624752,
+                    "mean_mpjpe_mm": 118.949,
+                    "steps": 540,
+                    "clip_len": 541,
+                    "ori_bad_steps": 98,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A029_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.750902,
+                    "mean_mpjpe_mm": 89.945,
+                    "steps": 431,
+                    "clip_len": 432,
+                    "ori_bad_steps": 62,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_turn_000_003__A032_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.67081,
+                    "mean_mpjpe_mm": 103.209,
+                    "steps": 329,
+                    "clip_len": 330,
+                    "ori_bad_steps": 55,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_000_003__A032",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.676182,
+                    "mean_mpjpe_mm": 100.794,
+                    "steps": 329,
+                    "clip_len": 330,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_360_001__A120",
+                    "family": "mohak_turn_360",
+                    "is_flip_360": false,
+                    "norm_return": 0.684223,
+                    "mean_mpjpe_mm": 97.096,
+                    "steps": 340,
+                    "clip_len": 341,
+                    "ori_bad_steps": 14,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_360_001__A120_M",
+                    "family": "mohak_turn_360",
+                    "is_flip_360": false,
+                    "norm_return": 0.686464,
+                    "mean_mpjpe_mm": 95.268,
+                    "steps": 340,
+                    "clip_len": 341,
+                    "ori_bad_steps": 12,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
+                ]
               }
             }
           }
@@ -8799,16 +9445,19 @@
       "group_per_clip": {
         "label": "MimicDuo v3.1 (5090, it=35000)",
         "n_items": 3,
+        "sd_convention": "sample_sd_ddof1",
         "hardtail": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.870787,
-            "norm_return_std": 0.000411,
+            "norm_return_std": 0.000504,
             "n_failed_mean": 0.0,
             "n_failed_std": 0.0,
+            "n_strict_nonpass_mean": 0.333,
             "success_rate_pct": 100.0,
+            "strict_success_rate_pct": 99.9864,
             "E_mpjpe_mm": 58.584,
             "ret_p1": 0.707322,
             "ret_p5": 0.761348,
@@ -9227,10 +9876,12 @@
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.872423,
-            "norm_return_std": 0.000156,
+            "norm_return_std": 0.000191,
             "n_failed_mean": 0.0,
             "n_failed_std": 0.0,
+            "n_strict_nonpass_mean": 0.0,
             "success_rate_pct": 100.0,
+            "strict_success_rate_pct": 100.0,
             "E_mpjpe_mm": 58.906,
             "ret_p1": 0.711694,
             "ret_p5": 0.764504,
@@ -9650,43 +10301,43 @@
           "n_clips": 129514,
           "ret_min": {
             "mean": 0.569436,
-            "std": 0.092514
+            "std": 0.113306
           },
           "p0.1": {
             "mean": 0.760154,
-            "std": 0.000481
+            "std": 0.000589
           },
           "p0.5": {
             "mean": 0.813972,
-            "std": 0.000832
+            "std": 0.001018
           },
           "p1": {
             "mean": 0.849772,
-            "std": 0.000697
+            "std": 0.000854
           },
           "p5": {
             "mean": 0.917115,
-            "std": 0.00021
+            "std": 0.000258
           },
           "p10": {
             "mean": 0.937789,
-            "std": 5.3e-05
+            "std": 6.5e-05
           },
           "p25": {
             "mean": 0.964015,
-            "std": 0.000162
+            "std": 0.000199
           },
           "p50": {
             "mean": 0.983654,
-            "std": 8.4e-05
+            "std": 0.000103
           },
           "p75": {
             "mean": 0.99151,
-            "std": 2.2e-05
+            "std": 2.7e-05
           },
           "p90": {
             "mean": 0.995073,
-            "std": 1.9e-05
+            "std": 2.3e-05
           }
         },
         "paired_sim2sim": {
@@ -9839,7 +10490,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.872589,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.8,
               "ret_min": 0.625345,
               "ret_p1": 0.715276,
@@ -10259,7 +10912,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.871356,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.448,
               "ret_min": 0.640932,
               "ret_p1": 0.712653,
@@ -10919,7 +11574,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.872215,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.934,
               "ret_min": 0.642369,
               "ret_p1": 0.709667,
@@ -11339,7 +11996,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.870399,
               "n_failed": 0,
+              "n_strict_nonpass": 1,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9591,
               "E_mpjpe_mm": 58.612,
               "ret_min": 0.439619,
               "ret_p1": 0.701269,
@@ -11999,7 +12658,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.872465,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.983,
               "ret_min": 0.633713,
               "ret_p1": 0.710138,
@@ -12419,7 +13080,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.870605,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.692,
               "ret_min": 0.662042,
               "ret_p1": 0.708045,
@@ -13074,26 +13737,92 @@
       },
       "failures": {
         "iter": 35000,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 3,
+            "mean_strict_nonpass_per_seed": 1.0,
+            "total_strict_only_instances": 3,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [
+              [
+                "crossed_legs_R",
+                2
+              ],
+              [
+                "leaning_idle",
+                1
+              ]
+            ],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 3,
+                "n_strict_only": 3,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "leaning_idle_001__A244_M",
+                    "family": "leaning_idle",
+                    "is_flip_360": false,
+                    "norm_return": 0.439619,
+                    "mean_mpjpe_mm": 179.87,
+                    "steps": 463,
+                    "clip_len": 464,
+                    "ori_bad_steps": 181,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "crossed_legs_R_001__A428_M",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.859797,
+                    "mean_mpjpe_mm": 53.47,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "crossed_legs_R_001__A428",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.837698,
+                    "mean_mpjpe_mm": 56.542,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 13,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           },
@@ -13101,21 +13830,54 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 1,
+            "mean_strict_nonpass_per_seed": 0.333,
+            "total_strict_only_instances": 1,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [
+              [
+                "crossed_legs_R",
+                1
+              ]
+            ],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "crossed_legs_R_001__A428",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.849763,
+                    "mean_mpjpe_mm": 56.512,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           },
@@ -13123,21 +13885,69 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 2,
+            "mean_strict_nonpass_per_seed": 0.667,
+            "total_strict_only_instances": 2,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [
+              [
+                "crossed_legs_R",
+                2
+              ]
+            ],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "crossed_legs_R_001__A428",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.843037,
+                    "mean_mpjpe_mm": 58.293,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "crossed_legs_R_001__A428_M",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.832801,
+                    "mean_mpjpe_mm": 54.184,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           }
@@ -13150,16 +13960,19 @@
       "group_per_clip": {
         "label": "MimicDuo v3.1 (5090, it=36500)",
         "n_items": 3,
+        "sd_convention": "sample_sd_ddof1",
         "hardtail": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.871154,
-            "norm_return_std": 0.000782,
+            "norm_return_std": 0.000957,
             "n_failed_mean": 0.0,
             "n_failed_std": 0.0,
+            "n_strict_nonpass_mean": 0.333,
             "success_rate_pct": 100.0,
+            "strict_success_rate_pct": 99.9864,
             "E_mpjpe_mm": 58.496,
             "ret_p1": 0.706789,
             "ret_p5": 0.761777,
@@ -13578,10 +14391,12 @@
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.872624,
-            "norm_return_std": 0.000493,
+            "norm_return_std": 0.000604,
             "n_failed_mean": 0.0,
             "n_failed_std": 0.0,
+            "n_strict_nonpass_mean": 0.0,
             "success_rate_pct": 100.0,
+            "strict_success_rate_pct": 100.0,
             "E_mpjpe_mm": 58.84,
             "ret_p1": 0.710692,
             "ret_p5": 0.76451,
@@ -14001,43 +14816,43 @@
           "n_clips": 129514,
           "ret_min": {
             "mean": 0.477899,
-            "std": 0.192328
+            "std": 0.235552
           },
           "p0.1": {
             "mean": 0.760543,
-            "std": 0.000876
+            "std": 0.001072
           },
           "p0.5": {
             "mean": 0.814001,
-            "std": 0.001134
+            "std": 0.001389
           },
           "p1": {
             "mean": 0.850727,
-            "std": 0.001155
+            "std": 0.001415
           },
           "p5": {
             "mean": 0.917421,
-            "std": 0.000116
+            "std": 0.000143
           },
           "p10": {
             "mean": 0.937931,
-            "std": 0.00013
+            "std": 0.000159
           },
           "p25": {
             "mean": 0.964041,
-            "std": 0.000221
+            "std": 0.000271
           },
           "p50": {
             "mean": 0.983622,
-            "std": 0.000104
+            "std": 0.000127
           },
           "p75": {
             "mean": 0.991492,
-            "std": 1.5e-05
+            "std": 1.8e-05
           },
           "p90": {
             "mean": 0.995054,
-            "std": 2.2e-05
+            "std": 2.7e-05
           }
         },
         "paired_sim2sim": {
@@ -14190,7 +15005,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.873229,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.6,
               "ret_min": 0.622103,
               "ret_p1": 0.715984,
@@ -14610,7 +15427,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.872252,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.219,
               "ret_min": 0.676277,
               "ret_p1": 0.70792,
@@ -15270,7 +16089,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.872621,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.937,
               "ret_min": 0.603886,
               "ret_p1": 0.707844,
@@ -15690,7 +16511,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.870713,
               "n_failed": 0,
+              "n_strict_nonpass": 1,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9591,
               "E_mpjpe_mm": 58.589,
               "ret_min": 0.65392,
               "ret_p1": 0.703487,
@@ -16350,7 +17173,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.872021,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.984,
               "ret_min": 0.639758,
               "ret_p1": 0.708247,
@@ -16770,7 +17595,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.870496,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 58.679,
               "ret_min": 0.650076,
               "ret_p1": 0.708961,
@@ -17204,7 +18031,7 @@
             "g1cuda_ret_mean": 0.97357,
             "mjwarp_scON_ret_mean": 0.972784,
             "delta_ret_mean": -0.000786,
-            "delta_ret_std": 0.005422,
+            "delta_ret_std": 0.005423,
             "mean_abs_delta_ret": 0.002277,
             "delta_mpjpe_mm_mean": -0.0495,
             "pearson_r": 0.983463,
@@ -17425,11 +18252,15 @@
       },
       "failures": {
         "iter": 36500,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 2,
             "mean_failed_per_seed": 0.667,
+            "total_strict_nonpass_instances": 4,
+            "mean_strict_nonpass_per_seed": 1.333,
+            "total_strict_only_instances": 2,
             "unique_failed_clips": 2,
             "top_families": [
               [
@@ -17437,18 +18268,31 @@
                 2
               ]
             ],
+            "top_strict_only_families": [
+              [
+                "leaning_idle",
+                1
+              ],
+              [
+                "crossed_legs_R",
+                1
+              ]
+            ],
             "failure_modes": {
-              "live_self_collision_impulse": 2
+              "scON_only_fail_with_contact_detected": 2
             },
             "per_seed": {
               "s0": {
                 "n_failed": 2,
+                "n_strict_nonpass": 2,
+                "n_strict_only": 0,
                 "clips": [
                   {
                     "clip_idx": 109041,
                     "name": "street_avoid_car_360_jog_R_001__A432_M",
                     "family": "street_avoid_car_360_jog_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.209384,
                     "steps": 131,
                     "clip_len": 359,
@@ -17460,7 +18304,8 @@
                     "clip_idx": 109040,
                     "name": "street_avoid_car_360_jog_R_001__A432",
                     "family": "street_avoid_car_360_jog_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.218006,
                     "steps": 118,
                     "clip_len": 359,
@@ -17468,15 +18313,51 @@
                     "ori_bad_steps": 11,
                     "sc_steps": 24
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "leaning_idle_001__A244_M",
+                    "family": "leaning_idle",
+                    "is_flip_360": false,
+                    "norm_return": 0.699538,
+                    "mean_mpjpe_mm": 97.63,
+                    "steps": 463,
+                    "clip_len": 464,
+                    "ori_bad_steps": 27,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "crossed_legs_R_001__A428",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.834814,
+                    "mean_mpjpe_mm": 58.397,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 25,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           },
@@ -17484,21 +18365,54 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 1,
+            "mean_strict_nonpass_per_seed": 0.333,
+            "total_strict_only_instances": 1,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [
+              [
+                "crossed_legs_R",
+                1
+              ]
+            ],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "crossed_legs_R_001__A428",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.857287,
+                    "mean_mpjpe_mm": 56.088,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           },
@@ -17506,21 +18420,34 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 0,
+            "mean_strict_nonpass_per_seed": 0.0,
+            "total_strict_only_instances": 0,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           }
@@ -17537,11 +18464,15 @@
       "per_seed": {},
       "failures": {
         "iter": 0,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 39,
             "mean_failed_per_seed": 13.0,
+            "total_strict_nonpass_instances": 108,
+            "mean_strict_nonpass_per_seed": 36.0,
+            "total_strict_only_instances": 69,
             "unique_failed_clips": 30,
             "top_families": [
               [
@@ -17577,19 +18508,23 @@
                 1
               ]
             ],
+            "top_strict_only_families": [],
             "failure_modes": {
               "orientation_tilt_or_recovery_loss": 14,
-              "live_self_collision_impulse": 5,
+              "scON_only_fail_with_contact_detected": 5,
               "dynamic_impact_or_height_termination": 20
             },
             "per_seed": {
               "s0": {
                 "n_failed": 2,
+                "n_strict_nonpass": 41,
+                "n_strict_only": 39,
                 "clips": [
                   {
                     "clip_idx": 50486,
                     "name": "jog_avoid_bump_spin_270_R_005__A166",
                     "family": "jog_avoid_bump_spin_270_R",
+                    "is_flip_360": false,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.625567,
                     "steps": 327,
@@ -17602,7 +18537,8 @@
                     "clip_idx": 113367,
                     "name": "say_so_003__A467",
                     "family": "say_so",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.839832,
                     "steps": 468,
                     "clip_len": 493,
@@ -17610,16 +18546,20 @@
                     "ori_bad_steps": 5,
                     "sc_steps": 44
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 23,
+                "n_strict_nonpass": 33,
+                "n_strict_only": 10,
                 "clips": [
                   {
                     "clip_idx": 70802,
                     "name": "walk_ff_loop_270_R_002__A234_M",
                     "family": "walk_ff_loop_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.190702,
                     "steps": 84,
                     "clip_len": 233,
@@ -17631,6 +18571,7 @@
                     "clip_idx": 83486,
                     "name": "flip_360_hero_landing_003__A304",
                     "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.219195,
                     "steps": 125,
@@ -17643,6 +18584,7 @@
                     "clip_idx": 83477,
                     "name": "flip_360_002__A304_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.239356,
                     "steps": 140,
@@ -17655,6 +18597,7 @@
                     "clip_idx": 83476,
                     "name": "flip_360_002__A304",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.240063,
                     "steps": 140,
@@ -17667,6 +18610,7 @@
                     "clip_idx": 83479,
                     "name": "flip_360_002__A305_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.253187,
                     "steps": 136,
@@ -17679,6 +18623,7 @@
                     "clip_idx": 83478,
                     "name": "flip_360_002__A305",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.25374,
                     "steps": 136,
@@ -17691,6 +18636,7 @@
                     "clip_idx": 83481,
                     "name": "flip_360_004__A304_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.265985,
                     "steps": 115,
@@ -17703,6 +18649,7 @@
                     "clip_idx": 83480,
                     "name": "flip_360_004__A304",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.269406,
                     "steps": 114,
@@ -17715,6 +18662,7 @@
                     "clip_idx": 106947,
                     "name": "flip_360_008__A416",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.292357,
                     "steps": 142,
@@ -17727,6 +18675,7 @@
                     "clip_idx": 106948,
                     "name": "flip_360_008__A416_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.293114,
                     "steps": 141,
@@ -17739,6 +18688,7 @@
                     "clip_idx": 83473,
                     "name": "flip_360_001__A304_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.295133,
                     "steps": 146,
@@ -17751,6 +18701,7 @@
                     "clip_idx": 83472,
                     "name": "flip_360_001__A304",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.295188,
                     "steps": 147,
@@ -17763,6 +18714,7 @@
                     "clip_idx": 83474,
                     "name": "flip_360_001__A305",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.333721,
                     "steps": 138,
@@ -17775,6 +18727,7 @@
                     "clip_idx": 83475,
                     "name": "flip_360_001__A305_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.334516,
                     "steps": 136,
@@ -17787,6 +18740,7 @@
                     "clip_idx": 106949,
                     "name": "flip_360_009__A416",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.341763,
                     "steps": 134,
@@ -17799,6 +18753,7 @@
                     "clip_idx": 106950,
                     "name": "flip_360_009__A416_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.347105,
                     "steps": 134,
@@ -17811,6 +18766,7 @@
                     "clip_idx": 106946,
                     "name": "flip_360_004__A415_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.362902,
                     "steps": 154,
@@ -17823,6 +18779,7 @@
                     "clip_idx": 106945,
                     "name": "flip_360_004__A415",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.362942,
                     "steps": 153,
@@ -17835,6 +18792,7 @@
                     "clip_idx": 106943,
                     "name": "flip_360_001__A415",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.38995,
                     "steps": 178,
@@ -17847,6 +18805,7 @@
                     "clip_idx": 106944,
                     "name": "flip_360_001__A415_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.390307,
                     "steps": 181,
@@ -17859,6 +18818,7 @@
                     "clip_idx": 106951,
                     "name": "flip_360_011__A416",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.410547,
                     "steps": 145,
@@ -17871,6 +18831,7 @@
                     "clip_idx": 106952,
                     "name": "flip_360_011__A416_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.414212,
                     "steps": 148,
@@ -17883,6 +18844,7 @@
                     "clip_idx": 83482,
                     "name": "flip_360_hero_landing_001__A304",
                     "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.546559,
                     "steps": 297,
@@ -17891,15 +18853,19 @@
                     "ori_bad_steps": 18,
                     "sc_steps": 6
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s2": {
                 "n_failed": 14,
+                "n_strict_nonpass": 34,
+                "n_strict_only": 20,
                 "clips": [
                   {
                     "clip_idx": 83476,
                     "name": "flip_360_002__A304",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.233004,
                     "steps": 132,
@@ -17912,6 +18878,7 @@
                     "clip_idx": 83477,
                     "name": "flip_360_002__A304_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.233144,
                     "steps": 132,
@@ -17924,6 +18891,7 @@
                     "clip_idx": 83478,
                     "name": "flip_360_002__A305",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.246823,
                     "steps": 143,
@@ -17936,6 +18904,7 @@
                     "clip_idx": 83472,
                     "name": "flip_360_001__A304",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.281698,
                     "steps": 167,
@@ -17948,6 +18917,7 @@
                     "clip_idx": 83475,
                     "name": "flip_360_001__A305_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.32328,
                     "steps": 140,
@@ -17960,6 +18930,7 @@
                     "clip_idx": 106673,
                     "name": "on_the_edge_002__A414",
                     "family": "on_the_edge",
+                    "is_flip_360": false,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.324961,
                     "steps": 231,
@@ -17972,6 +18943,7 @@
                     "clip_idx": 106946,
                     "name": "flip_360_004__A415_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.345304,
                     "steps": 154,
@@ -17984,6 +18956,7 @@
                     "clip_idx": 106945,
                     "name": "flip_360_004__A415",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.345547,
                     "steps": 154,
@@ -17996,6 +18969,7 @@
                     "clip_idx": 106944,
                     "name": "flip_360_001__A415_M",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.37042,
                     "steps": 176,
@@ -18008,6 +18982,7 @@
                     "clip_idx": 106943,
                     "name": "flip_360_001__A415",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.371235,
                     "steps": 177,
@@ -18020,7 +18995,8 @@
                     "clip_idx": 87184,
                     "name": "dance_hiphop_the_fila_R_001__A311",
                     "family": "dance_hiphop_the_fila_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.498256,
                     "steps": 235,
                     "clip_len": 376,
@@ -18032,7 +19008,8 @@
                     "clip_idx": 87185,
                     "name": "dance_hiphop_the_fila_R_001__A311_M",
                     "family": "dance_hiphop_the_fila_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.502957,
                     "steps": 235,
                     "clip_len": 376,
@@ -18044,6 +19021,7 @@
                     "clip_idx": 88067,
                     "name": "dance_retro_dancing_in_the_rain_R_fast_001__A314_M",
                     "family": "dance_retro_dancing_in_the_rain_R_fast",
+                    "is_flip_360": false,
                     "mode": "orientation_tilt_or_recovery_loss",
                     "norm_return": 0.567656,
                     "steps": 187,
@@ -18056,7 +19034,8 @@
                     "clip_idx": 50476,
                     "name": "jog_avoid_bump_spin_270_R_004__A166",
                     "family": "jog_avoid_bump_spin_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.782925,
                     "steps": 292,
                     "clip_len": 308,
@@ -18064,7 +19043,8 @@
                     "ori_bad_steps": 4,
                     "sc_steps": 17
                   }
-                ]
+                ],
+                "strict_only_clips": []
               }
             }
           }
@@ -18079,11 +19059,15 @@
       "per_seed": {},
       "failures": {
         "iter": 0,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 9,
             "mean_failed_per_seed": 3.0,
+            "total_strict_nonpass_instances": 33,
+            "mean_strict_nonpass_per_seed": 11.0,
+            "total_strict_only_instances": 24,
             "unique_failed_clips": 7,
             "top_families": [
               [
@@ -18107,18 +19091,22 @@
                 1
               ]
             ],
+            "top_strict_only_families": [],
             "failure_modes": {
               "dynamic_impact_or_height_termination": 5,
-              "live_self_collision_impulse": 4
+              "scON_only_fail_with_contact_detected": 4
             },
             "per_seed": {
               "s0": {
                 "n_failed": 7,
+                "n_strict_nonpass": 14,
+                "n_strict_only": 7,
                 "clips": [
                   {
                     "clip_idx": 2276,
                     "name": "kneeling_stop_001__A022",
                     "family": "kneeling_stop",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.01932,
                     "steps": 10,
@@ -18131,6 +19119,7 @@
                     "clip_idx": 2277,
                     "name": "kneeling_stop_001__A022_M",
                     "family": "kneeling_stop",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.019461,
                     "steps": 10,
@@ -18143,7 +19132,8 @@
                     "clip_idx": 60512,
                     "name": "injured_R_leg_jog_ff_loop_270_R_001__A218_M",
                     "family": "injured_R_leg_jog_ff_loop_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.11692,
                     "steps": 48,
                     "clip_len": 235,
@@ -18155,7 +19145,8 @@
                     "clip_idx": 60511,
                     "name": "injured_R_leg_jog_ff_loop_270_R_001__A218",
                     "family": "injured_R_leg_jog_ff_loop_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.117791,
                     "steps": 49,
                     "clip_len": 235,
@@ -18167,6 +19158,7 @@
                     "clip_idx": 83478,
                     "name": "flip_360_002__A305",
                     "family": "flip_360",
+                    "is_flip_360": true,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.262818,
                     "steps": 129,
@@ -18179,7 +19171,8 @@
                     "clip_idx": 112021,
                     "name": "bump_into_sb_pass_walk_ff_270_R_001__A460",
                     "family": "bump_into_sb_pass_walk_ff_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.565626,
                     "steps": 288,
                     "clip_len": 431,
@@ -18191,7 +19184,8 @@
                     "clip_idx": 50456,
                     "name": "jog_avoid_bump_spin_270_R_001__A166",
                     "family": "jog_avoid_bump_spin_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.75369,
                     "steps": 305,
                     "clip_len": 339,
@@ -18199,19 +19193,26 @@
                     "ori_bad_steps": 2,
                     "sc_steps": 18
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 7,
+                "n_strict_only": 7,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s2": {
                 "n_failed": 2,
+                "n_strict_nonpass": 12,
+                "n_strict_only": 10,
                 "clips": [
                   {
                     "clip_idx": 2277,
                     "name": "kneeling_stop_001__A022_M",
                     "family": "kneeling_stop",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.019962,
                     "steps": 11,
@@ -18224,6 +19225,7 @@
                     "clip_idx": 2276,
                     "name": "kneeling_stop_001__A022",
                     "family": "kneeling_stop",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.020016,
                     "steps": 11,
@@ -18232,7 +19234,8 @@
                     "ori_bad_steps": 0,
                     "sc_steps": 2
                   }
-                ]
+                ],
+                "strict_only_clips": []
               }
             }
           }
@@ -18247,11 +19250,15 @@
       "per_seed": {},
       "failures": {
         "iter": 0,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 2,
             "mean_failed_per_seed": 0.667,
+            "total_strict_nonpass_instances": 9,
+            "mean_strict_nonpass_per_seed": 3.0,
+            "total_strict_only_instances": 7,
             "unique_failed_clips": 2,
             "top_families": [
               [
@@ -18263,18 +19270,22 @@
                 1
               ]
             ],
+            "top_strict_only_families": [],
             "failure_modes": {
-              "live_self_collision_impulse": 2
+              "scON_only_fail_with_contact_detected": 2
             },
             "per_seed": {
               "s0": {
                 "n_failed": 1,
+                "n_strict_nonpass": 2,
+                "n_strict_only": 1,
                 "clips": [
                   {
                     "clip_idx": 2276,
                     "name": "kneeling_stop_001__A022",
                     "family": "kneeling_stop",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.020965,
                     "steps": 11,
                     "clip_len": 151,
@@ -18282,16 +19293,20 @@
                     "ori_bad_steps": 0,
                     "sc_steps": 2
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 1,
+                "n_strict_nonpass": 5,
+                "n_strict_only": 4,
                 "clips": [
                   {
                     "clip_idx": 50457,
                     "name": "jog_avoid_bump_spin_270_R_001__A166_M",
                     "family": "jog_avoid_bump_spin_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.767771,
                     "steps": 313,
                     "clip_len": 339,
@@ -18299,11 +19314,15 @@
                     "ori_bad_steps": 0,
                     "sc_steps": 20
                   }
-                ]
+                ],
+                "strict_only_clips": []
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           },
@@ -18311,21 +19330,34 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 10,
+            "mean_strict_nonpass_per_seed": 3.333,
+            "total_strict_only_instances": 10,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 6,
+                "n_strict_only": 6,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           }
@@ -18339,16 +19371,19 @@
       "group_per_clip": {
         "label": "MimicDuo v3.1 DA_86s (5090)",
         "n_items": 3,
+        "sd_convention": "sample_sd_ddof1",
         "hardtail": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.847963,
-            "norm_return_std": 0.000708,
+            "norm_return_std": 0.000867,
             "n_failed_mean": 1.0,
-            "n_failed_std": 0.816,
+            "n_failed_std": 1.0,
+            "n_strict_nonpass_mean": 10.667,
             "success_rate_pct": 99.9591,
+            "strict_success_rate_pct": 99.5639,
             "E_mpjpe_mm": 61.745,
             "ret_p1": 0.670692,
             "ret_p5": 0.732963,
@@ -18767,10 +19802,12 @@
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.849005,
-            "norm_return_std": 0.000395,
+            "norm_return_std": 0.000484,
             "n_failed_mean": 0.667,
-            "n_failed_std": 0.943,
+            "n_failed_std": 1.155,
+            "n_strict_nonpass_mean": 11.667,
             "success_rate_pct": 99.9727,
+            "strict_success_rate_pct": 99.523,
             "E_mpjpe_mm": 62.037,
             "ret_p1": 0.676692,
             "ret_p5": 0.732241,
@@ -19190,43 +20227,43 @@
           "n_clips": 129514,
           "ret_min": {
             "mean": 0.300296,
-            "std": 0.086054
+            "std": 0.105394
           },
           "p0.1": {
             "mean": 0.727476,
-            "std": 0.002545
+            "std": 0.003118
           },
           "p0.5": {
             "mean": 0.783093,
-            "std": 0.001243
+            "std": 0.001523
           },
           "p1": {
             "mean": 0.818002,
-            "std": 0.001476
+            "std": 0.001807
           },
           "p5": {
             "mean": 0.897209,
-            "std": 0.000232
+            "std": 0.000284
           },
           "p10": {
             "mean": 0.924106,
-            "std": 0.000138
+            "std": 0.000169
           },
           "p25": {
             "mean": 0.957107,
-            "std": 7.3e-05
+            "std": 8.9e-05
           },
           "p50": {
             "mean": 0.980163,
-            "std": 9.9e-05
+            "std": 0.000122
           },
           "p75": {
             "mean": 0.989977,
-            "std": 3.4e-05
+            "std": 4.2e-05
           },
           "p90": {
             "mean": 0.994284,
-            "std": 3.3e-05
+            "std": 4.1e-05
           }
         },
         "paired_sim2sim": {
@@ -19379,7 +20416,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.849341,
               "n_failed": 2,
+              "n_strict_nonpass": 6,
               "success_rate_pct": 99.9182,
+              "strict_success_rate_pct": 99.7547,
               "E_mpjpe_mm": 61.889,
               "ret_min": 0.418811,
               "ret_p1": 0.673769,
@@ -19799,7 +20838,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.848466,
               "n_failed": 2,
+              "n_strict_nonpass": 5,
               "success_rate_pct": 99.9182,
+              "strict_success_rate_pct": 99.7956,
               "E_mpjpe_mm": 61.593,
               "ret_min": 0.254854,
               "ret_p1": 0.667839,
@@ -20459,7 +21500,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.849224,
               "n_failed": 0,
+              "n_strict_nonpass": 1,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9591,
               "E_mpjpe_mm": 62.027,
               "ret_min": 0.511782,
               "ret_p1": 0.678538,
@@ -20879,7 +21922,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.84846,
               "n_failed": 0,
+              "n_strict_nonpass": 1,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.9591,
               "E_mpjpe_mm": 61.679,
               "ret_min": 0.591548,
               "ret_p1": 0.672701,
@@ -21539,7 +22584,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.84845,
               "n_failed": 0,
+              "n_strict_nonpass": 28,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 98.8553,
               "E_mpjpe_mm": 62.196,
               "ret_min": 0.293342,
               "ret_p1": 0.677769,
@@ -21959,7 +23006,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.846962,
               "n_failed": 1,
+              "n_strict_nonpass": 26,
               "success_rate_pct": 99.9591,
+              "strict_success_rate_pct": 98.937,
               "E_mpjpe_mm": 61.963,
               "ret_min": 0.225247,
               "ret_p1": 0.671536,
@@ -22614,11 +23663,15 @@
       },
       "failures": {
         "iter": 0,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 7,
             "mean_failed_per_seed": 2.333,
+            "total_strict_nonpass_instances": 37,
+            "mean_strict_nonpass_per_seed": 12.333,
+            "total_strict_only_instances": 30,
             "unique_failed_clips": 7,
             "top_families": [
               [
@@ -22642,18 +23695,47 @@
                 1
               ]
             ],
+            "top_strict_only_families": [
+              [
+                "flip_360",
+                20
+              ],
+              [
+                "flip_360_hero_landing",
+                5
+              ],
+              [
+                "kneeling_stop",
+                2
+              ],
+              [
+                "mohak_off",
+                1
+              ],
+              [
+                "crossed_legs_R",
+                1
+              ],
+              [
+                "mohak_turn_000",
+                1
+              ]
+            ],
             "failure_modes": {
-              "live_self_collision_impulse": 7
+              "scON_only_fail_with_contact_detected": 7
             },
             "per_seed": {
               "s0": {
                 "n_failed": 2,
+                "n_strict_nonpass": 5,
+                "n_strict_only": 3,
                 "clips": [
                   {
                     "clip_idx": 116337,
                     "name": "walk_the_dog_ff_000_pull_leash_R_002__A492",
                     "family": "walk_the_dog_ff_000_pull_leash_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.254854,
                     "steps": 138,
                     "clip_len": 286,
@@ -22665,7 +23747,8 @@
                     "clip_idx": 116338,
                     "name": "walk_the_dog_ff_000_pull_leash_R_002__A492_M",
                     "family": "walk_the_dog_ff_000_pull_leash_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.260627,
                     "steps": 134,
                     "clip_len": 286,
@@ -22673,16 +23756,63 @@
                     "ori_bad_steps": 18,
                     "sc_steps": 11
                   }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_stop_001__A022_M",
+                    "family": "kneeling_stop",
+                    "is_flip_360": false,
+                    "norm_return": 0.654246,
+                    "mean_mpjpe_mm": 87.641,
+                    "steps": 150,
+                    "clip_len": 151,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_off_003__A030",
+                    "family": "mohak_off",
+                    "is_flip_360": false,
+                    "norm_return": 0.785711,
+                    "mean_mpjpe_mm": 71.367,
+                    "steps": 298,
+                    "clip_len": 299,
+                    "ori_bad_steps": 15,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "kneeling_stop_001__A022",
+                    "family": "kneeling_stop",
+                    "is_flip_360": false,
+                    "norm_return": 0.596102,
+                    "mean_mpjpe_mm": 82.532,
+                    "steps": 150,
+                    "clip_len": 151,
+                    "ori_bad_steps": 12,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
                 ]
               },
               "s1": {
                 "n_failed": 2,
+                "n_strict_nonpass": 4,
+                "n_strict_only": 2,
                 "clips": [
                   {
                     "clip_idx": 116450,
                     "name": "walk_the_dog_turn_000_R_001__A495_M",
                     "family": "walk_the_dog_turn_000_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.420788,
                     "steps": 182,
                     "clip_len": 333,
@@ -22694,7 +23824,8 @@
                     "clip_idx": 116449,
                     "name": "walk_the_dog_turn_000_R_001__A495",
                     "family": "walk_the_dog_turn_000_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.427258,
                     "steps": 182,
                     "clip_len": 333,
@@ -22702,16 +23833,49 @@
                     "ori_bad_steps": 1,
                     "sc_steps": 19
                   }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "crossed_legs_R_001__A428_M",
+                    "family": "crossed_legs_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.740014,
+                    "mean_mpjpe_mm": 71.926,
+                    "steps": 555,
+                    "clip_len": 556,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A030_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.746815,
+                    "mean_mpjpe_mm": 82.621,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 11,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
                 ]
               },
               "s2": {
                 "n_failed": 3,
+                "n_strict_nonpass": 28,
+                "n_strict_only": 25,
                 "clips": [
                   {
                     "clip_idx": 83487,
                     "name": "flip_360_hero_landing_003__A304_M",
                     "family": "flip_360_hero_landing",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": true,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.225247,
                     "steps": 134,
                     "clip_len": 312,
@@ -22723,7 +23887,8 @@
                     "clip_idx": 1011,
                     "name": "Sideway_Walk_Right_002__A019_M",
                     "family": "Sideway_Walk_Right",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.465846,
                     "steps": 2437,
                     "clip_len": 4709,
@@ -22735,13 +23900,366 @@
                     "clip_idx": 50456,
                     "name": "jog_avoid_bump_spin_270_R_001__A166",
                     "family": "jog_avoid_bump_spin_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.775676,
                     "steps": 308,
                     "clip_len": 339,
                     "mean_mpjpe_mm": 35.403,
                     "ori_bad_steps": 3,
                     "sc_steps": 19
+                  }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "flip_360_hero_landing_003__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.655245,
+                    "mean_mpjpe_mm": 102.973,
+                    "steps": 311,
+                    "clip_len": 312,
+                    "ori_bad_steps": 37,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": true,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_002__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.67449,
+                    "mean_mpjpe_mm": 100.121,
+                    "steps": 286,
+                    "clip_len": 287,
+                    "ori_bad_steps": 34,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_002__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.676116,
+                    "mean_mpjpe_mm": 100.134,
+                    "steps": 286,
+                    "clip_len": 287,
+                    "ori_bad_steps": 34,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A305_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.76861,
+                    "mean_mpjpe_mm": 59.719,
+                    "steps": 377,
+                    "clip_len": 378,
+                    "ori_bad_steps": 25,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_008__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.795321,
+                    "mean_mpjpe_mm": 67.925,
+                    "steps": 317,
+                    "clip_len": 318,
+                    "ori_bad_steps": 25,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A305",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.80648,
+                    "mean_mpjpe_mm": 59.706,
+                    "steps": 377,
+                    "clip_len": 378,
+                    "ori_bad_steps": 25,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_008__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.76366,
+                    "mean_mpjpe_mm": 66.768,
+                    "steps": 317,
+                    "clip_len": 318,
+                    "ori_bad_steps": 24,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.775068,
+                    "mean_mpjpe_mm": 55.184,
+                    "steps": 357,
+                    "clip_len": 358,
+                    "ori_bad_steps": 24,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.803406,
+                    "mean_mpjpe_mm": 50.85,
+                    "steps": 415,
+                    "clip_len": 416,
+                    "ori_bad_steps": 24,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_001__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.70879,
+                    "mean_mpjpe_mm": 99.008,
+                    "steps": 427,
+                    "clip_len": 428,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_011__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.730276,
+                    "mean_mpjpe_mm": 78.127,
+                    "steps": 240,
+                    "clip_len": 241,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A415_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.772061,
+                    "mean_mpjpe_mm": 59.713,
+                    "steps": 309,
+                    "clip_len": 310,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_001__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.773117,
+                    "mean_mpjpe_mm": 78.197,
+                    "steps": 427,
+                    "clip_len": 428,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.803811,
+                    "mean_mpjpe_mm": 49.133,
+                    "steps": 415,
+                    "clip_len": 416,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.752153,
+                    "mean_mpjpe_mm": 64.967,
+                    "steps": 262,
+                    "clip_len": 263,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.7828,
+                    "mean_mpjpe_mm": 55.792,
+                    "steps": 357,
+                    "clip_len": 358,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A415",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.802694,
+                    "mean_mpjpe_mm": 60.43,
+                    "steps": 309,
+                    "clip_len": 310,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A415_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.820931,
+                    "mean_mpjpe_mm": 49.792,
+                    "steps": 347,
+                    "clip_len": 348,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A415",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.831235,
+                    "mean_mpjpe_mm": 50.101,
+                    "steps": 347,
+                    "clip_len": 348,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.749172,
+                    "mean_mpjpe_mm": 66.84,
+                    "steps": 262,
+                    "clip_len": 263,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_011__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.752685,
+                    "mean_mpjpe_mm": 67.379,
+                    "steps": 240,
+                    "clip_len": 241,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A305_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.810743,
+                    "mean_mpjpe_mm": 61.103,
+                    "steps": 321,
+                    "clip_len": 322,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A305",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.817632,
+                    "mean_mpjpe_mm": 59.87,
+                    "steps": 321,
+                    "clip_len": 322,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_009__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.780128,
+                    "mean_mpjpe_mm": 71.583,
+                    "steps": 245,
+                    "clip_len": 246,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_009__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.778871,
+                    "mean_mpjpe_mm": 70.494,
+                    "steps": 245,
+                    "clip_len": 246,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
                   }
                 ]
               }
@@ -22751,21 +24269,548 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 35,
+            "mean_strict_nonpass_per_seed": 11.667,
+            "total_strict_only_instances": 35,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [
+              [
+                "flip_360",
+                20
+              ],
+              [
+                "kneeling_loop",
+                7
+              ],
+              [
+                "flip_360_hero_landing",
+                6
+              ],
+              [
+                "mohak_off",
+                1
+              ],
+              [
+                "mohak_turn_000",
+                1
+              ]
+            ],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 7,
+                "n_strict_only": 7,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_001__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.595723,
+                    "mean_mpjpe_mm": 124.792,
+                    "steps": 551,
+                    "clip_len": 552,
+                    "ori_bad_steps": 361,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.594927,
+                    "mean_mpjpe_mm": 123.2,
+                    "steps": 361,
+                    "clip_len": 362,
+                    "ori_bad_steps": 191,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A189",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.620261,
+                    "mean_mpjpe_mm": 122.172,
+                    "steps": 362,
+                    "clip_len": 363,
+                    "ori_bad_steps": 142,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_001__A189",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.653831,
+                    "mean_mpjpe_mm": 116.416,
+                    "steps": 551,
+                    "clip_len": 552,
+                    "ori_bad_steps": 91,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A189",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.605936,
+                    "mean_mpjpe_mm": 120.714,
+                    "steps": 435,
+                    "clip_len": 436,
+                    "ori_bad_steps": 75,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.618008,
+                    "mean_mpjpe_mm": 114.879,
+                    "steps": 434,
+                    "clip_len": 435,
+                    "ori_bad_steps": 63,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_off_003__A030",
+                    "family": "mohak_off",
+                    "is_flip_360": false,
+                    "norm_return": 0.785555,
+                    "mean_mpjpe_mm": 71.316,
+                    "steps": 298,
+                    "clip_len": 299,
+                    "ori_bad_steps": 15,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "mohak_turn_000_001__A030_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.746875,
+                    "mean_mpjpe_mm": 82.576,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 11,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 27,
+                "n_strict_only": 27,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "flip_360_004__A415_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.772061,
+                    "mean_mpjpe_mm": 59.713,
+                    "steps": 309,
+                    "clip_len": 310,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.808659,
+                    "mean_mpjpe_mm": 54.33,
+                    "steps": 357,
+                    "clip_len": 358,
+                    "ori_bad_steps": 23,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_002__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.750433,
+                    "mean_mpjpe_mm": 92.596,
+                    "steps": 286,
+                    "clip_len": 287,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_002__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.753675,
+                    "mean_mpjpe_mm": 91.943,
+                    "steps": 286,
+                    "clip_len": 287,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.765531,
+                    "mean_mpjpe_mm": 67.065,
+                    "steps": 262,
+                    "clip_len": 263,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.774341,
+                    "mean_mpjpe_mm": 68.456,
+                    "steps": 262,
+                    "clip_len": 263,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_008__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.787326,
+                    "mean_mpjpe_mm": 59.565,
+                    "steps": 317,
+                    "clip_len": 318,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_008__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.789461,
+                    "mean_mpjpe_mm": 59.046,
+                    "steps": 317,
+                    "clip_len": 318,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A415",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.802694,
+                    "mean_mpjpe_mm": 60.43,
+                    "steps": 309,
+                    "clip_len": 310,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A415_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.820932,
+                    "mean_mpjpe_mm": 49.792,
+                    "steps": 347,
+                    "clip_len": 348,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A415",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.831234,
+                    "mean_mpjpe_mm": 50.101,
+                    "steps": 347,
+                    "clip_len": 348,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.833634,
+                    "mean_mpjpe_mm": 52.993,
+                    "steps": 357,
+                    "clip_len": 358,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.860329,
+                    "mean_mpjpe_mm": 47.205,
+                    "steps": 415,
+                    "clip_len": 416,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.866697,
+                    "mean_mpjpe_mm": 47.838,
+                    "steps": 415,
+                    "clip_len": 416,
+                    "ori_bad_steps": 22,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_001__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.819422,
+                    "mean_mpjpe_mm": 71.145,
+                    "steps": 427,
+                    "clip_len": 428,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_003__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.785519,
+                    "mean_mpjpe_mm": 79.585,
+                    "steps": 311,
+                    "clip_len": 312,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_003__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.788531,
+                    "mean_mpjpe_mm": 81.028,
+                    "steps": 311,
+                    "clip_len": 312,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A305_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.807143,
+                    "mean_mpjpe_mm": 58.693,
+                    "steps": 377,
+                    "clip_len": 378,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A305",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.814519,
+                    "mean_mpjpe_mm": 57.97,
+                    "steps": 377,
+                    "clip_len": 378,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_001__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.831989,
+                    "mean_mpjpe_mm": 70.238,
+                    "steps": 427,
+                    "clip_len": 428,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_011__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.781279,
+                    "mean_mpjpe_mm": 63.539,
+                    "steps": 240,
+                    "clip_len": 241,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_011__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.781947,
+                    "mean_mpjpe_mm": 63.886,
+                    "steps": 240,
+                    "clip_len": 241,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_009__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.761827,
+                    "mean_mpjpe_mm": 73.864,
+                    "steps": 245,
+                    "clip_len": 246,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A305_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.830776,
+                    "mean_mpjpe_mm": 57.136,
+                    "steps": 321,
+                    "clip_len": 322,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_009__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.779631,
+                    "mean_mpjpe_mm": 70.136,
+                    "steps": 245,
+                    "clip_len": 246,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A305",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.829094,
+                    "mean_mpjpe_mm": 55.36,
+                    "steps": 321,
+                    "clip_len": 322,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A022_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.671557,
+                    "mean_mpjpe_mm": 124.204,
+                    "steps": 397,
+                    "clip_len": 398,
+                    "ori_bad_steps": 11,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               }
             }
           },
@@ -22773,11 +24818,44 @@
             "n_seeds": 3,
             "total_failed_instances": 2,
             "mean_failed_per_seed": 0.667,
+            "total_strict_nonpass_instances": 45,
+            "mean_strict_nonpass_per_seed": 15.0,
+            "total_strict_only_instances": 43,
             "unique_failed_clips": 2,
             "top_families": [
               [
                 "high_jump_R",
                 2
+              ]
+            ],
+            "top_strict_only_families": [
+              [
+                "flip_360",
+                20
+              ],
+              [
+                "kneeling_loop",
+                10
+              ],
+              [
+                "flip_360_hero_landing",
+                6
+              ],
+              [
+                "mohak_turn_000",
+                4
+              ],
+              [
+                "rest_R",
+                1
+              ],
+              [
+                "mohak_off",
+                1
+              ],
+              [
+                "jog_arc_cw_stop_R_very_fast",
+                1
               ]
             ],
             "failure_modes": {
@@ -22786,11 +24864,14 @@
             "per_seed": {
               "s0": {
                 "n_failed": 2,
+                "n_strict_nonpass": 16,
+                "n_strict_only": 14,
                 "clips": [
                   {
                     "clip_idx": 113438,
                     "name": "high_jump_R_001__A471_M",
                     "family": "high_jump_R",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.418811,
                     "steps": 65,
@@ -22803,6 +24884,7 @@
                     "clip_idx": 113437,
                     "name": "high_jump_R_001__A471",
                     "family": "high_jump_R",
+                    "is_flip_360": false,
                     "mode": "dynamic_impact_or_height_termination",
                     "norm_return": 0.419918,
                     "steps": 65,
@@ -22811,15 +24893,627 @@
                     "ori_bad_steps": 0,
                     "sc_steps": 12
                   }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_001__A166",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.678255,
+                    "mean_mpjpe_mm": 117.556,
+                    "steps": 620,
+                    "clip_len": 621,
+                    "ori_bad_steps": 261,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A405",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.708136,
+                    "mean_mpjpe_mm": 108.129,
+                    "steps": 530,
+                    "clip_len": 531,
+                    "ori_bad_steps": 171,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A166_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.689418,
+                    "mean_mpjpe_mm": 113.366,
+                    "steps": 441,
+                    "clip_len": 442,
+                    "ori_bad_steps": 144,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_001__A405",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.781273,
+                    "mean_mpjpe_mm": 101.301,
+                    "steps": 520,
+                    "clip_len": 521,
+                    "ori_bad_steps": 103,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "kneeling_loop_001__A166_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.687816,
+                    "mean_mpjpe_mm": 112.592,
+                    "steps": 620,
+                    "clip_len": 621,
+                    "ori_bad_steps": 99,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_002__A166",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.726944,
+                    "mean_mpjpe_mm": 112.527,
+                    "steps": 441,
+                    "clip_len": 442,
+                    "ori_bad_steps": 87,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A405_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.803068,
+                    "mean_mpjpe_mm": 98.663,
+                    "steps": 530,
+                    "clip_len": 531,
+                    "ori_bad_steps": 57,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_loop_003__A409",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.68292,
+                    "mean_mpjpe_mm": 117.833,
+                    "steps": 530,
+                    "clip_len": 531,
+                    "ori_bad_steps": 55,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "kneeling_loop_002__A409",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.730048,
+                    "mean_mpjpe_mm": 114.22,
+                    "steps": 474,
+                    "clip_len": 475,
+                    "ori_bad_steps": 40,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "kneeling_loop_001__A189",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.759216,
+                    "mean_mpjpe_mm": 107.279,
+                    "steps": 551,
+                    "clip_len": 552,
+                    "ori_bad_steps": 36,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A030_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.725654,
+                    "mean_mpjpe_mm": 85.483,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 32,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A030",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.718414,
+                    "mean_mpjpe_mm": 85.939,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 25,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "rest_R_001__A431_M",
+                    "family": "rest_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.869413,
+                    "mean_mpjpe_mm": 45.548,
+                    "steps": 1078,
+                    "clip_len": 1079,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_off_003__A030_M",
+                    "family": "mohak_off",
+                    "is_flip_360": false,
+                    "norm_return": 0.777171,
+                    "mean_mpjpe_mm": 71.936,
+                    "steps": 298,
+                    "clip_len": 299,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
                 ]
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 1,
+                "n_strict_only": 1,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "mohak_turn_000_001__A029_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.736569,
+                    "mean_mpjpe_mm": 87.058,
+                    "steps": 431,
+                    "clip_len": 432,
+                    "ori_bad_steps": 13,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 28,
+                "n_strict_only": 28,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "jog_arc_cw_stop_R_very_fast_001__A451",
+                    "family": "jog_arc_cw_stop_R_very_fast",
+                    "is_flip_360": false,
+                    "norm_return": 0.293342,
+                    "mean_mpjpe_mm": 155.198,
+                    "steps": 247,
+                    "clip_len": 248,
+                    "ori_bad_steps": 76,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "flip_360_008__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.807051,
+                    "mean_mpjpe_mm": 60.863,
+                    "steps": 317,
+                    "clip_len": 318,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_008__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.810761,
+                    "mean_mpjpe_mm": 60.975,
+                    "steps": 317,
+                    "clip_len": 318,
+                    "ori_bad_steps": 21,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.793215,
+                    "mean_mpjpe_mm": 65.252,
+                    "steps": 262,
+                    "clip_len": 263,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A415",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.846326,
+                    "mean_mpjpe_mm": 49.68,
+                    "steps": 347,
+                    "clip_len": 348,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A415_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.846817,
+                    "mean_mpjpe_mm": 49.317,
+                    "steps": 347,
+                    "clip_len": 348,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.875148,
+                    "mean_mpjpe_mm": 46.467,
+                    "steps": 415,
+                    "clip_len": 416,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.876891,
+                    "mean_mpjpe_mm": 46.519,
+                    "steps": 415,
+                    "clip_len": 416,
+                    "ori_bad_steps": 20,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_002__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.776778,
+                    "mean_mpjpe_mm": 90.044,
+                    "steps": 286,
+                    "clip_len": 287,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_002__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.778204,
+                    "mean_mpjpe_mm": 89.609,
+                    "steps": 286,
+                    "clip_len": 287,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.788001,
+                    "mean_mpjpe_mm": 65.279,
+                    "steps": 262,
+                    "clip_len": 263,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_003__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.796786,
+                    "mean_mpjpe_mm": 80.858,
+                    "steps": 311,
+                    "clip_len": 312,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A305",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.798379,
+                    "mean_mpjpe_mm": 58.608,
+                    "steps": 377,
+                    "clip_len": 378,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_002__A305_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.810216,
+                    "mean_mpjpe_mm": 59.687,
+                    "steps": 377,
+                    "clip_len": 378,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A304",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.862865,
+                    "mean_mpjpe_mm": 51.694,
+                    "steps": 357,
+                    "clip_len": 358,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A304_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.863257,
+                    "mean_mpjpe_mm": 51.725,
+                    "steps": 357,
+                    "clip_len": 358,
+                    "ori_bad_steps": 19,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_011__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.766415,
+                    "mean_mpjpe_mm": 63.716,
+                    "steps": 240,
+                    "clip_len": 241,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_011__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.768582,
+                    "mean_mpjpe_mm": 63.392,
+                    "steps": 240,
+                    "clip_len": 241,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_003__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.798738,
+                    "mean_mpjpe_mm": 80.134,
+                    "steps": 311,
+                    "clip_len": 312,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A415",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.83339,
+                    "mean_mpjpe_mm": 56.624,
+                    "steps": 309,
+                    "clip_len": 310,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_001__A304_M",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.833955,
+                    "mean_mpjpe_mm": 70.454,
+                    "steps": 427,
+                    "clip_len": 428,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_hero_landing_001__A304",
+                    "family": "flip_360_hero_landing",
+                    "is_flip_360": true,
+                    "norm_return": 0.834991,
+                    "mean_mpjpe_mm": 70.241,
+                    "steps": 427,
+                    "clip_len": 428,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_004__A415_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.836158,
+                    "mean_mpjpe_mm": 56.221,
+                    "steps": 309,
+                    "clip_len": 310,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A305_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.838683,
+                    "mean_mpjpe_mm": 57.531,
+                    "steps": 321,
+                    "clip_len": 322,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_001__A305",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.840666,
+                    "mean_mpjpe_mm": 57.47,
+                    "steps": 321,
+                    "clip_len": 322,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_009__A416_M",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.774662,
+                    "mean_mpjpe_mm": 70.297,
+                    "steps": 245,
+                    "clip_len": 246,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "flip_360_009__A416",
+                    "family": "flip_360",
+                    "is_flip_360": true,
+                    "norm_return": 0.778017,
+                    "mean_mpjpe_mm": 70.157,
+                    "steps": 245,
+                    "clip_len": 246,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A029_M",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.797374,
+                    "mean_mpjpe_mm": 75.896,
+                    "steps": 431,
+                    "clip_len": 432,
+                    "ori_bad_steps": 16,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               }
             }
           }
@@ -22833,16 +25527,19 @@
       "group_per_clip": {
         "label": "MimicDuo v3.1 DA_90s (5090)",
         "n_items": 3,
+        "sd_convention": "sample_sd_ddof1",
         "hardtail": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "n_clips": 2446,
             "n_manifest_total": 2471,
             "norm_return_mean": 0.84699,
-            "norm_return_std": 0.002931,
+            "norm_return_std": 0.00359,
             "n_failed_mean": 0.667,
-            "n_failed_std": 0.943,
+            "n_failed_std": 1.155,
+            "n_strict_nonpass_mean": 3.0,
             "success_rate_pct": 99.9727,
+            "strict_success_rate_pct": 99.8773,
             "E_mpjpe_mm": 61.865,
             "ret_p1": 0.670096,
             "ret_p5": 0.729515,
@@ -23262,43 +25959,43 @@
           "n_clips": 129514,
           "ret_min": {
             "mean": 0.33458,
-            "std": 0.242139
+            "std": 0.296558
           },
           "p0.1": {
             "mean": 0.726872,
-            "std": 0.0047
+            "std": 0.005756
           },
           "p0.5": {
             "mean": 0.782331,
-            "std": 0.004461
+            "std": 0.005464
           },
           "p1": {
             "mean": 0.818075,
-            "std": 0.002897
+            "std": 0.003548
           },
           "p5": {
             "mean": 0.8983,
-            "std": 0.000944
+            "std": 0.001156
           },
           "p10": {
             "mean": 0.924846,
-            "std": 0.000522
+            "std": 0.00064
           },
           "p25": {
             "mean": 0.957105,
-            "std": 0.000305
+            "std": 0.000374
           },
           "p50": {
             "mean": 0.980113,
-            "std": 0.000188
+            "std": 0.000231
           },
           "p75": {
             "mean": 0.989917,
-            "std": 0.000142
+            "std": 0.000174
           },
           "p90": {
             "mean": 0.994184,
-            "std": 0.000126
+            "std": 0.000154
           }
         },
         "paired_sim2sim": null
@@ -23312,7 +26009,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.848839,
               "n_failed": 0,
+              "n_strict_nonpass": 0,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 100.0,
               "E_mpjpe_mm": 62.05,
               "ret_min": 0.603418,
               "ret_p1": 0.680736,
@@ -23751,7 +26450,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.849278,
               "n_failed": 2,
+              "n_strict_nonpass": 2,
               "success_rate_pct": 99.9182,
+              "strict_success_rate_pct": 99.9182,
               "E_mpjpe_mm": 61.605,
               "ret_min": 0.016473,
               "ret_p1": 0.673447,
@@ -24190,7 +26891,9 @@
               "n_manifest_total": 2471,
               "norm_return_mean": 0.842852,
               "n_failed": 0,
+              "n_strict_nonpass": 7,
               "success_rate_pct": 100.0,
+              "strict_success_rate_pct": 99.7138,
               "E_mpjpe_mm": 61.94,
               "ret_min": 0.383848,
               "ret_p1": 0.656104,
@@ -24624,11 +27327,15 @@
       },
       "failures": {
         "iter": 0,
+        "taxonomy_note": "scON_only_fail_with_contact_detected denotes scON fail with scOFF pass and sc_steps>0; does not assert proven contact-force impulse causality.",
         "suites": {
           "mjwarp_scON": {
             "n_seeds": 3,
             "total_failed_instances": 6,
             "mean_failed_per_seed": 2.0,
+            "total_strict_nonpass_instances": 19,
+            "mean_strict_nonpass_per_seed": 6.333,
+            "total_strict_only_instances": 13,
             "unique_failed_clips": 6,
             "top_families": [
               [
@@ -24652,22 +27359,95 @@
                 1
               ]
             ],
+            "top_strict_only_families": [
+              [
+                "dance_basic_turn_v2_180_R",
+                2
+              ],
+              [
+                "kneeling_stop_R",
+                2
+              ],
+              [
+                "jog_avoid_bump_spin_270_R",
+                2
+              ],
+              [
+                "mohak_turn_045",
+                2
+              ],
+              [
+                "kneeling_loop",
+                1
+              ],
+              [
+                "dance_statuesque",
+                1
+              ],
+              [
+                "mohak_turn_360",
+                1
+              ],
+              [
+                "mohak_turn_000",
+                1
+              ],
+              [
+                "count_it",
+                1
+              ]
+            ],
             "failure_modes": {
-              "live_self_collision_impulse": 6
+              "scON_only_fail_with_contact_detected": 6
             },
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_loop_003__A189_M",
+                    "family": "kneeling_loop",
+                    "is_flip_360": false,
+                    "norm_return": 0.747808,
+                    "mean_mpjpe_mm": 112.551,
+                    "steps": 361,
+                    "clip_len": 362,
+                    "ori_bad_steps": 67,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "dance_statuesque_004__A465",
+                    "family": "dance_statuesque",
+                    "is_flip_360": false,
+                    "norm_return": 0.809748,
+                    "mean_mpjpe_mm": 53.106,
+                    "steps": 537,
+                    "clip_len": 538,
+                    "ori_bad_steps": 39,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  }
+                ]
               },
               "s1": {
                 "n_failed": 5,
+                "n_strict_nonpass": 7,
+                "n_strict_only": 2,
                 "clips": [
                   {
                     "clip_idx": 2277,
                     "name": "kneeling_stop_001__A022_M",
                     "family": "kneeling_stop",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.016473,
                     "steps": 10,
                     "clip_len": 151,
@@ -24679,7 +27459,8 @@
                     "clip_idx": 2276,
                     "name": "kneeling_stop_001__A022",
                     "family": "kneeling_stop",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.01664,
                     "steps": 10,
                     "clip_len": 151,
@@ -24691,7 +27472,8 @@
                     "clip_idx": 33745,
                     "name": "inj_right_leg_stoop_down_R_max_002__A090",
                     "family": "inj_right_leg_stoop_down_R_max",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.603724,
                     "steps": 301,
                     "clip_len": 407,
@@ -24703,7 +27485,8 @@
                     "clip_idx": 52865,
                     "name": "injured_R_leg_walk_ff_start_270_003__A171_M",
                     "family": "injured_R_leg_walk_ff_start_270",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.732099,
                     "steps": 384,
                     "clip_len": 452,
@@ -24715,7 +27498,8 @@
                     "clip_idx": 3469,
                     "name": "idle_one_foot_left_003__A025_M",
                     "family": "idle_one_foot_left",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.796326,
                     "steps": 1538,
                     "clip_len": 1806,
@@ -24723,22 +27507,183 @@
                     "ori_bad_steps": 5,
                     "sc_steps": 32
                   }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "dance_basic_turn_v2_180_R_003__A308_M",
+                    "family": "dance_basic_turn_v2_180_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.761108,
+                    "mean_mpjpe_mm": 52.961,
+                    "steps": 194,
+                    "clip_len": 195,
+                    "ori_bad_steps": 46,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "dance_basic_turn_v2_180_R_003__A308",
+                    "family": "dance_basic_turn_v2_180_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.779728,
+                    "mean_mpjpe_mm": 49.831,
+                    "steps": 194,
+                    "clip_len": 195,
+                    "ori_bad_steps": 27,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  }
                 ]
               },
               "s2": {
                 "n_failed": 1,
+                "n_strict_nonpass": 10,
+                "n_strict_only": 9,
                 "clips": [
                   {
                     "clip_idx": 50457,
                     "name": "jog_avoid_bump_spin_270_R_001__A166_M",
                     "family": "jog_avoid_bump_spin_270_R",
-                    "mode": "live_self_collision_impulse",
+                    "is_flip_360": false,
+                    "mode": "scON_only_fail_with_contact_detected",
                     "norm_return": 0.760265,
                     "steps": 331,
                     "clip_len": 339,
                     "mean_mpjpe_mm": 62.783,
                     "ori_bad_steps": 26,
                     "sc_steps": 17
+                  }
+                ],
+                "strict_only_clips": [
+                  {
+                    "name": "kneeling_stop_R_001__A189_M",
+                    "family": "kneeling_stop_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.383848,
+                    "mean_mpjpe_mm": 152.757,
+                    "steps": 142,
+                    "clip_len": 143,
+                    "ori_bad_steps": 30,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "jog_avoid_bump_spin_270_R_004__A166_M",
+                    "family": "jog_avoid_bump_spin_270_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.789012,
+                    "mean_mpjpe_mm": 55.225,
+                    "steps": 307,
+                    "clip_len": 308,
+                    "ori_bad_steps": 18,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "jog_avoid_bump_spin_270_R_004__A166",
+                    "family": "jog_avoid_bump_spin_270_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.787397,
+                    "mean_mpjpe_mm": 49.606,
+                    "steps": 307,
+                    "clip_len": 308,
+                    "ori_bad_steps": 17,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "kneeling_stop_R_001__A189",
+                    "family": "kneeling_stop_R",
+                    "is_flip_360": false,
+                    "norm_return": 0.498266,
+                    "mean_mpjpe_mm": 114.573,
+                    "steps": 142,
+                    "clip_len": 143,
+                    "ori_bad_steps": 15,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_045_001__A029_M",
+                    "family": "mohak_turn_045",
+                    "is_flip_360": false,
+                    "norm_return": 0.73455,
+                    "mean_mpjpe_mm": 102.578,
+                    "steps": 316,
+                    "clip_len": 317,
+                    "ori_bad_steps": 14,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_045_001__A029",
+                    "family": "mohak_turn_045",
+                    "is_flip_360": false,
+                    "norm_return": 0.740387,
+                    "mean_mpjpe_mm": 103.259,
+                    "steps": 316,
+                    "clip_len": 317,
+                    "ori_bad_steps": 13,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": true
+                  },
+                  {
+                    "name": "mohak_turn_360_004__A120",
+                    "family": "mohak_turn_360",
+                    "is_flip_360": false,
+                    "norm_return": 0.646843,
+                    "mean_mpjpe_mm": 112.623,
+                    "steps": 301,
+                    "clip_len": 302,
+                    "ori_bad_steps": 12,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "mohak_turn_000_001__A030",
+                    "family": "mohak_turn_000",
+                    "is_flip_360": false,
+                    "norm_return": 0.756451,
+                    "mean_mpjpe_mm": 80.84,
+                    "steps": 406,
+                    "clip_len": 407,
+                    "ori_bad_steps": 12,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
+                  },
+                  {
+                    "name": "count_it_001__A493_M",
+                    "family": "count_it",
+                    "is_flip_360": false,
+                    "norm_return": 0.527725,
+                    "mean_mpjpe_mm": 121.285,
+                    "steps": 277,
+                    "clip_len": 278,
+                    "ori_bad_steps": 11,
+                    "sc_steps": 0,
+                    "has_mirror_in_catalog": true,
+                    "mirror_failed": false,
+                    "mirror_strict_nonpass": false
                   }
                 ]
               }
@@ -24748,21 +27693,34 @@
             "n_seeds": 3,
             "total_failed_instances": 0,
             "mean_failed_per_seed": 0.0,
+            "total_strict_nonpass_instances": 5,
+            "mean_strict_nonpass_per_seed": 1.667,
+            "total_strict_only_instances": 5,
             "unique_failed_clips": 0,
             "top_families": [],
+            "top_strict_only_families": [],
             "failure_modes": {},
             "per_seed": {
               "s0": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 0,
+                "n_strict_only": 0,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s1": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 2,
+                "n_strict_only": 2,
+                "clips": [],
+                "strict_only_clips": []
               },
               "s2": {
                 "n_failed": 0,
-                "clips": []
+                "n_strict_nonpass": 3,
+                "n_strict_only": 3,
+                "clips": [],
+                "strict_only_clips": []
               }
             }
           }
@@ -24770,6 +27728,28 @@
         "present": true
       }
     }
+  },
+  "v31_sharding_bug_audit": {
+    "n_clips": 129514,
+    "motion_names_sha256": "331eed692d9ff317f0e063a549717f01af8eabbc92613ed389b9774b595c7321",
+    "matches_official_fingerprint": true,
+    "n_real_mirror_pairs": 64735,
+    "n_singletons": 44,
+    "same_initial_shard_pairs": 29530,
+    "split_across_shards_pairs": 35205,
+    "split_across_shards_pct": 54.38,
+    "half_covered_first_two_rounds_pairs": 17603,
+    "flip_360_total_pairs": 13,
+    "flip_360_split_pairs": 5,
+    "example_split_pair": {
+      "base_name": "flip_360_001__A415",
+      "base_idx": 106943,
+      "base_shard": 3,
+      "mirror_name": "flip_360_001__A415_M",
+      "mirror_idx": 106944,
+      "mirror_shard": 0
+    },
+    "causality_note": "Independent structural finding from DA_86s s2 flip_360* tracking distortion; existing training logs do not establish causality between sharding split and flip_360* failures. Fixed via name-based mirror-group sharding and swept_this_round masking in v3.1.1."
   },
   "reference_failures_from_v30_release": {
     "rtx5090_v3_stage3": {

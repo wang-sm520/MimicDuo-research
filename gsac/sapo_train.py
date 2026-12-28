@@ -806,11 +806,17 @@ class SAPOTrainer:
         if self.is_bones:
             assert self.bones_lib is not None
             if args.reset_sampling == "failure_curriculum":
-                t1_pt_arg = getattr(args, "tier1_tables", "") or None
-                if t1_pt_arg and getattr(self.bones_lib, "source_dir", None) is not None:
-                    local_t1 = Path(self.bones_lib.source_dir) / "tier1_tables.pt"
-                    if local_t1.is_file():
-                        t1_pt_arg = str(local_t1)
+                t1_shares_active = (
+                    float(getattr(args, "tier1_moments_share", 0.0)) > 0.0
+                    or float(getattr(args, "tier1_moments_late_share", -1.0)) > 0.0
+                    or float(getattr(args, "tier1_postures_share", 0.0)) > 0.0
+                    or float(getattr(args, "tier1_postures_late_share", -1.0)) > 0.0
+                )
+                t1_pt_arg = resolve_tier1_tables_path(
+                    getattr(args, "tier1_tables", "") or None,
+                    getattr(self.bones_lib, "source_dir", None),
+                    shares_active=t1_shares_active,
+                )
                 self.failure_curr = BonesFailureCurriculum(
                     self.bones_lib,
                     self.w,
@@ -952,6 +958,9 @@ class SAPOTrainer:
                 near_thresh=float(getattr(args, "exam_near_thresh", 0.35)),
                 rot_period=int(getattr(args, "exam_rot_period", 8)),
                 first_frac=float(getattr(args, "exam_first_frac", 1.0)),
+                reexam_include_mirror=bool(getattr(args, "exam_reexam_mirror", True)),
+                legacy_idx_shard=bool(getattr(args, "exam_legacy_idx_shard", False)),
+                track_ori_bad=bool(getattr(args, "exam_track_ori_bad", False)),
                 anchor_pelvis=self.anchor_pelvis,
             )
             if (self.is_bones and (float(args.exam_every_s) > 0.0 or int(getattr(args, "exam_every_iters", 0)) > 0))
@@ -3449,7 +3458,7 @@ class SAPOTrainer:
         self._reset_push_scale_t.fill_(float(scale))
         return float(scale)
 
-    def read_metrics(self) -> dict[str, float]:
+    def read_metrics(self) -> dict[str, float | int]:
         torch.cuda.synchronize()
         return {
             "rew_mean": float(self.rew_mean_out.item()),
@@ -3461,7 +3470,43 @@ class SAPOTrainer:
             "phys_gnorm": float(self.phys_gnorm_out.item()),
             "phys_valid_frac": float(self.phys_valid_out.item()),
             "sc_cost": float(self.sc_cost_mean_out.item()) if self.sc_cost is not None else 0.0,
+            "critic_updates_done": int(self.fast_v.pack.step_t[0].item()),
+            "lr_actor": float(self.fast_actor.pack.current_lr()),
+            "lr_critic": float(self.fast_v.pack.current_lr()),
+            "horizon": int(self.h),
+            "v_updates": int(self.v_updates),
         }
+
+
+def resolve_tier1_tables_path(
+    explicit_arg: str | Path | None,
+    source_dir: str | Path | None,
+    *,
+    shares_active: bool,
+) -> str | None:
+    """Resolve Tier-1 tables path with strict explicit-path precedence and fail-fast checks.
+
+    1. If `explicit_arg` is provided, ALWAYS use it (NEVER overwrite with a cached copy in `source_dir`),
+       and fail fast with FileNotFoundError if it does not exist.
+    2. Only if `explicit_arg` is omitted AND `shares_active` is True, auto-resolve `source_dir/tier1_tables.pt`
+       when present; otherwise fail fast with ValueError when `shares_active` is True.
+    """
+    if explicit_arg is not None and str(explicit_arg).strip():
+        p = Path(str(explicit_arg))
+        if not p.is_file():
+            raise FileNotFoundError(f"Explicit --tier1-tables not found: {p}")
+        return str(p)
+    if shares_active:
+        if source_dir is not None:
+            local_t1 = Path(source_dir) / "tier1_tables.pt"
+            if local_t1.is_file():
+                return str(local_t1)
+        raise ValueError(
+            "Tier-1 moments/postures shares are > 0, but --tier1-tables was not provided "
+            "and no cached tier1_tables.pt exists in --bones-mmap-dir! "
+            "Pass --tier1-tables <path> or zero out --tier1-*-share for a no-Tier-1 ablation."
+        )
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -3541,6 +3586,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--exam-near-thresh", type=float, default=0.35)
     ap.add_argument("--exam-rot-period", type=int, default=8)
     ap.add_argument("--exam-first-frac", type=float, default=1.0, help="v3.1 stratified first-exam clip fraction (e.g. 0.25 covers 100%% of clips within 3 incremental rounds)")
+    ap.add_argument("--no-exam-reexam-mirror", dest="exam_reexam_mirror", action="store_false", default=True, help="Disable mirror-twin inclusion when re-examining borderline/failing clips")
+    ap.add_argument("--exam-legacy-idx-shard", action="store_true", default=False, help="Legacy (clip_id // 2) %% k sharding matching commit 6290208 bit-for-bit")
+    ap.add_argument("--exam-track-ori-bad", action="store_true", default=False, help="Opt-in SO(3) root orientation exceedance (>57 deg) tracking in exam as independent review signal")
+    ap.add_argument("--exam-ori-bad-thresh", type=int, default=10, help="Max allowed SO(3) root orientation exceedance steps (>57 deg) before flagging clip")
     ap.add_argument("--exam-fp8", action="store_true", default=False, help="v3.1 hybrid Rowwise Sym-FP8 Exam Actor inference on large buckets (M >= 8192)")
     ap.add_argument("--actor-rollout-fp8", action="store_true", default=False, help="v3.1 KDA-v4 opt-in Rowwise Sym-FP8 Actor Rollout+Exam forward (BF16 BPTT backward)")
     ap.add_argument("--frontier-share", type=float, default=0.25)
@@ -4040,6 +4089,10 @@ def main(argv: list[str] | None = None) -> None:
                     ex["clip_body_peak"],
                     ex["peak_frame"],
                     fail_frame=ex["fail_frame"],
+                    swept_this_round=ex.get("swept_this_round"),
+                    clip_ori_bad_steps=ex.get("clip_ori_bad_steps"),
+                    ori_bad_thresh=int(getattr(args, "exam_ori_bad_thresh", 10)),
+                    track_ori_bad=bool(getattr(args, "exam_track_ori_bad", False)),
                     risk_thresh=float(args.exam_risk_thresh),
                     fall_boost=float(args.exam_fall_boost),
                 )
@@ -4082,7 +4135,9 @@ def main(argv: list[str] | None = None) -> None:
             last_exam_iter = it
             ex_msg = (
                 f"[G1CUDA-EXAM #{exam_round:2d} @ wall={train_wall_s:6.1f}s ({ex['exam_s']:.1f}s)]"
-                f" swept={ex['n_swept_clips']}/{tr.task.n_clips}"
+                f" uniq_round={ex.get('unique_swept_this_round', ex['n_swept_clips'])}/{tr.task.n_clips}"
+                f" cum_cov={ex.get('cumulative_unique_coverage', ex['n_swept_clips'])}/{tr.task.n_clips}"
+                f" mirror_reexam={int(ex.get('reexam_include_mirror', True))}"
             )
             if ex_st is not None:
                 ex_msg += (
@@ -4091,6 +4146,8 @@ def main(argv: list[str] | None = None) -> None:
                     f" cand_bins={ex_st['n_cand_bins']} rev_bins={ex_st['n_review_bins']}"
                     f" grad={ex_st['n_graduated']} rf_only={int(ex_st.get('real_falls_only_active', False))}"
                 )
+                if bool(getattr(args, "exam_track_ori_bad", False)):
+                    ex_msg += f" ori_bad={ex_st.get('n_ori_bad_clips', 0)}"
             if tr.oracle_mgr is not None:
                 ex_msg += f" oracle_push=+{ex.get('oracle_hard_pushed', 0)}H/+{ex.get('oracle_carry_pushed', 0)}C"
             print(ex_msg, flush=True)

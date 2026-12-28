@@ -4070,6 +4070,55 @@ class FlatGSACPack:
     def zero_grad(self) -> None:
         self.g_fp32.zero_()
 
+    def current_lr(self, step_override: int | None = None) -> float:
+        """Exact host-side evaluation of the active LR schedule at `step_t` (valid for Adam & NorMuon)."""
+        step_i = int(self.step_t[0].item()) if step_override is None else int(step_override)
+        # step_t increments at end of step(); report the LR applied on the most recent update (step_i - 1) if step_i > 0
+        s = max(step_i - 1, 0) if step_override is None else max(step_i, 0)
+        ws = int(self.warmup_steps)
+        ds = int(self.decay_steps)
+        dstart = int(self.decay_start)
+        lr_mid = float(self.lr_mid)
+        lr_mid_step = int(self.lr_mid_step)
+        lr_init = float(self.lr_init)
+        lr_peak = float(self.lr_peak)
+        lr_end = float(self.lr_end)
+        if lr_mid > 0.0 and lr_mid_step > ws and dstart <= 0:
+            if ws > 0 and s < ws:
+                lr = lr_init + (lr_peak - lr_init) * ((s + 1) / float(ws))
+            elif s < lr_mid_step:
+                prog = min(max((s - ws) / float(lr_mid_step - ws), 0.0), 1.0)
+                lr = lr_mid + (lr_peak - lr_mid) * 0.5 * (1.0 + math.cos(math.pi * prog))
+            elif ds <= lr_mid_step:
+                lr = lr_mid
+            else:
+                prog = min(max((s - lr_mid_step) / float(ds - lr_mid_step), 0.0), 1.0)
+                lr = lr_end + (lr_mid - lr_end) * 0.5 * (1.0 + math.cos(math.pi * prog))
+        elif dstart > 0:
+            if ws > 0 and s < ws:
+                lr = lr_init + (lr_peak - lr_init) * ((s + 1) / float(ws))
+            elif s < dstart or ds <= 0:
+                lr = lr_peak
+            else:
+                prog = min(max((s - dstart) / float(ds), 0.0), 1.0)
+                lr = lr_end + (lr_peak - lr_end) * 0.5 * (1.0 + math.cos(math.pi * prog))
+        else:
+            if ws > 0 and s < ws:
+                lr = lr_init + (lr_peak - lr_init) * ((s + 1) / float(ws))
+            elif ds <= ws:
+                lr = lr_peak
+            else:
+                prog = min(max((s - ws) / float(ds - ws), 0.0), 1.0)
+                lr = lr_end + (lr_peak - lr_end) * 0.5 * (1.0 + math.cos(math.pi * prog))
+        if self.boost_mult != 1.0:
+            if self.boost_decay > 0:
+                rem = min(max(1.0 - (s - int(self.boost_hold)) / float(self.boost_decay), 0.0), 1.0)
+                bf = 1.0 + (float(self.boost_mult) - 1.0) * rem
+            else:
+                bf = float(self.boost_mult) if s < int(self.boost_hold) else 1.0
+            lr *= bf
+        return float(lr)
+
     @torch.no_grad()
     def sync_bf16_shadows(self) -> None:
         self.w_bf16.copy_(self.w_fp32)

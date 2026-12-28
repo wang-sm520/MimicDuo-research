@@ -1,44 +1,68 @@
 #!/usr/bin/env bash
-# Frozen Champion: MimicDuo v3.1 Anytime (100% Deployable Standard S2R, Zero-WM, dt=0.005x4, 129,514 BONES-SEED clips)
-# Solo RTX 5090 (sm_120):
-#   - it=4,000 (~85.40s = 0.985x XMimic-v6): 0.96631 scON Ret, 0.67 fails, 67.63 mm gMPJPE, 0.32% SC, 0.7985 LAFAN1 OOD
-#   - it=4,700 (~103.82s = 1.197x XMimic-v6): 5/5 Anytime Clean Sweep (0.96752 Ret, 0.67f, 17.55 mm MPJPE)
-#   - it=35,000 (~15.32m): 0.97277 scON Ret, 0 / 1,165,626 fails across scON + scOFF + G1CUDA, 100.00000% Sim2Sim agreement
+# Frozen Champion: MimicDuo v3.1 (Standard S2R Deployable, Zero-WM, dt=0.005x4, 129,514 BONES-SEED clips)
+# Note: Published v3.1 weights were produced at commit 6290208. v3.1.1+ preserves the exact frozen recipe flags
+# while enforcing 100% BONES_PT / MMAP_DIR equivalence and strict Tier-1/cache order-fingerprint validation.
 #
-# Usage (recommended fast zero-copy mmap path — build cache once via scripts/prepare_v31_fast_cache.py):
-#   MMAP_DIR=/dev/shm/mimicduo_bones_v31_cache OUT_DIR=runs/mimicduo_v31_champ_s0 SEED=0 \
-#   bash configs/run_mimicduo_v31_champ.sh
-#
-# Usage (direct .pt fallback without mmap cache):
-#   BONES_PT=/path/to/bones_seed_paper_129514_compact.pt \
-#   TIER1_TABLES=/path/to/bones_seed_129514_tier1_tables.pt \
-#   OUT_DIR=runs/mimicduo_v31_champ_s0 SEED=0 \
-#   bash configs/run_mimicduo_v31_champ.sh
+# Equivalent Entry Points (both require validated TIER1_TABLES unless ALLOW_NO_TIER1=1):
+#   1. Zero-copy mmap fast cache:
+#        MMAP_DIR=/dev/shm/mimicduo_bones_v31_cache OUT_DIR=... SEED=0 bash configs/run_mimicduo_v31_champ.sh
+#   2. Direct compact .pt:
+#        BONES_PT=/path/to/bones_seed_129514_compact.pt TIER1_TABLES=/path/to/bones_seed_129514_tier1_tables.pt \
+#        OUT_DIR=... SEED=0 bash configs/run_mimicduo_v31_champ.sh
+#   3. Explicit no-Tier-1 ablation:
+#        ALLOW_NO_TIER1=1 BONES_PT=... OUT_DIR=... SEED=0 bash configs/run_mimicduo_v31_champ.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${PYTHON:-python3}"
-MMAP_DIR="${MMAP_DIR:-}"
 BONES_PT="${BONES_PT:-}"
-TIER1_TABLES="${TIER1_TABLES:-${MMAP_DIR:+$MMAP_DIR/tier1_tables.pt}}"
-OUT_DIR="${OUT_DIR:-$ROOT/runs/mimicduo_v31_champ_s${SEED:-0}}"
+MMAP_DIR="${MMAP_DIR:-}"
+TIER1_TABLES="${TIER1_TABLES:-}"
+ALLOW_NO_TIER1="${ALLOW_NO_TIER1:-0}"
+OUT_DIR="${OUT_DIR:?Set OUT_DIR=/path/to/run_dir}"
 SEED="${SEED:-0}"
 DEVICE="${DEVICE:-cuda:0}"
 CKPT_ITERS="${CKPT_ITERS:-3950,4000,4050,4700,6500,15000,25000,35000,36500}"
 TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-/tmp/mimicduo_triton_v31}"
 
 DATA_ARGS=()
+ACTIVE_MMAP_DIR=""
 if [[ -n "$MMAP_DIR" ]]; then
-  DATA_ARGS+=(--bones-mmap-dir "$MMAP_DIR")
+  ACTIVE_MMAP_DIR="$MMAP_DIR"
+  DATA_ARGS=(--bones-mmap-dir "$MMAP_DIR")
 elif [[ -n "$BONES_PT" ]]; then
-  DATA_ARGS+=(--bones-pt "$BONES_PT")
+  DATA_ARGS=(--bones-pt "$BONES_PT")
+elif [[ -d /dev/shm/mimicduo_bones_v31_cache ]]; then
+  ACTIVE_MMAP_DIR="/dev/shm/mimicduo_bones_v31_cache"
+  DATA_ARGS=(--bones-mmap-dir "$ACTIVE_MMAP_DIR")
 else
-  echo "Set MMAP_DIR=/path/to/bones_v31_cache (recommended) or BONES_PT=/path/to/bones_seed_paper_129514_compact.pt" >&2
-  exit 1
+  echo "ERROR: Set either MMAP_DIR=/path/to/bones_mmap_cache or BONES_PT=/path/to/bones_seed_129514_compact.pt" >&2
+  exit 2
 fi
 
 TIER1_ARGS=()
-if [[ -n "$TIER1_TABLES" ]]; then
+if [[ "$ALLOW_NO_TIER1" == "1" ]]; then
+  echo "[mimicduo-v3.1] WARNING: ALLOW_NO_TIER1=1 set (explicit no-Tier-1 ablation; disabling risky moments & rare postures sampling)" >&2
+  TIER1_ARGS=(
+    --tier1-moments-share 0.0
+    --tier1-moments-late-share 0.0
+    --tier1-postures-share 0.0
+    --tier1-postures-late-share 0.0
+  )
+else
+  if [[ -z "$TIER1_TABLES" && -n "$ACTIVE_MMAP_DIR" && -f "$ACTIVE_MMAP_DIR/tier1_tables.pt" ]]; then
+    TIER1_TABLES="$ACTIVE_MMAP_DIR/tier1_tables.pt"
+  fi
+  if [[ -z "$TIER1_TABLES" ]]; then
+    echo "ERROR: TIER1_TABLES is required for exact MimicDuo v3.1 parity across both BONES_PT and MMAP_DIR entry points." >&2
+    echo "       Pass TIER1_TABLES=/path/to/bones_seed_129514_tier1_tables.pt (built via scripts/build_tier1_tables_from_xmimic.py)," >&2
+    echo "       or set ALLOW_NO_TIER1=1 for an explicit no-Tier-1 ablation." >&2
+    exit 2
+  fi
+  if [[ ! -f "$TIER1_TABLES" ]]; then
+    echo "ERROR: TIER1_TABLES file not found: $TIER1_TABLES" >&2
+    exit 2
+  fi
   TIER1_ARGS=(
     --tier1-tables "$TIER1_TABLES"
     --tier1-moments-share 0.30
@@ -63,6 +87,7 @@ exec "$PYTHON" -m gsac.sapo_train \
   --seed "$SEED" \
   --device "$DEVICE" \
   "${DATA_ARGS[@]}" \
+  "${TIER1_ARGS[@]}" \
   --clips all \
   --mode graph_overlap \
   --opt normuon \
@@ -158,7 +183,6 @@ exec "$PYTHON" -m gsac.sapo_train \
   --pi-white-in-only \
   --actor-wd 0.0 \
   --no-actor-wd-head \
-  "${TIER1_ARGS[@]}" \
   --stage2-start-iter 3000 \
   --stage2-ramp-iters 1400 \
   --stage2-real-falls-thresh 200 \

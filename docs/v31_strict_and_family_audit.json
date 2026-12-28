@@ -1,0 +1,2733 @@
+{
+  "schema_version": "v3.1.1-strict-and-family-audit",
+  "generated_utc": "2026-12-28T13:02:58Z",
+  "taxonomy_note": "Failure mode `scON_only_fail_with_contact_detected` indicates a clip failed under MuJoCo-Warp scON, passed under scOFF, and had sc_steps > 0; it does not assert an isolated contact-force impulse causal chain.",
+  "anytime_strict_counts_by_iter": {
+    "3950": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          3,
+          8,
+          5
+        ],
+        "strict_only_vals": [
+          3,
+          8,
+          5
+        ],
+        "source": "summary_rate"
+      }
+    },
+    "4000": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          1,
+          0,
+          1
+        ],
+        "strict_nonpass_vals": [
+          1,
+          5,
+          4
+        ],
+        "strict_only_vals": [
+          0,
+          5,
+          3
+        ],
+        "source": "per_clip"
+      },
+      "mjwarp_scOFF": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          2,
+          1,
+          3
+        ],
+        "strict_only_vals": [
+          2,
+          1,
+          3
+        ],
+        "source": "per_clip"
+      },
+      "g1cuda_129k": {
+        "reg_failed_vals": [
+          1,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          5,
+          3,
+          8
+        ],
+        "strict_only_vals": [
+          4,
+          3,
+          8
+        ],
+        "source": "per_clip"
+      }
+    },
+    "4050": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          2,
+          0,
+          3
+        ],
+        "strict_nonpass_vals": [
+          6,
+          5,
+          7
+        ],
+        "strict_only_vals": [
+          4,
+          5,
+          4
+        ],
+        "source": "summary_rate"
+      }
+    },
+    "4700": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          0,
+          0,
+          2
+        ],
+        "strict_nonpass_vals": [
+          1,
+          7,
+          3
+        ],
+        "strict_only_vals": [
+          1,
+          7,
+          1
+        ],
+        "source": "summary_rate"
+      }
+    },
+    "6500": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          0,
+          1,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          2,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          1,
+          0
+        ],
+        "source": "summary_rate"
+      }
+    },
+    "15000": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          0,
+          0
+        ],
+        "source": "summary_rate"
+      }
+    },
+    "25000": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          1,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          1,
+          1,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          1,
+          0
+        ],
+        "source": "summary_rate"
+      }
+    },
+    "35000": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          3,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          3,
+          0
+        ],
+        "source": "per_clip"
+      },
+      "mjwarp_scOFF": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          1,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          1,
+          0
+        ],
+        "source": "per_clip"
+      },
+      "g1cuda_129k": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          1,
+          1,
+          0
+        ],
+        "strict_only_vals": [
+          1,
+          1,
+          0
+        ],
+        "source": "per_clip"
+      }
+    },
+    "36500": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          2,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          2,
+          2,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          2,
+          0
+        ],
+        "source": "per_clip"
+      },
+      "mjwarp_scOFF": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          1,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          1,
+          0
+        ],
+        "source": "per_clip"
+      },
+      "g1cuda_129k": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_only_vals": [
+          0,
+          0,
+          0
+        ],
+        "source": "per_clip"
+      }
+    }
+  },
+  "da_strict_counts_by_tier": {
+    "DA_60s": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          2,
+          23,
+          14
+        ],
+        "strict_nonpass_vals": [
+          41,
+          33,
+          34
+        ],
+        "strict_only_vals": [
+          39,
+          10,
+          20
+        ],
+        "top_strict_only_families": []
+      }
+    },
+    "DA_70s": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          7,
+          0,
+          2
+        ],
+        "strict_nonpass_vals": [
+          14,
+          7,
+          12
+        ],
+        "strict_only_vals": [
+          7,
+          7,
+          10
+        ],
+        "top_strict_only_families": []
+      }
+    },
+    "DA_80s": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          1,
+          1,
+          0
+        ],
+        "strict_nonpass_vals": [
+          2,
+          5,
+          2
+        ],
+        "strict_only_vals": [
+          1,
+          4,
+          2
+        ],
+        "top_strict_only_families": []
+      },
+      "mjwarp_scOFF": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          2,
+          6,
+          2
+        ],
+        "strict_only_vals": [
+          2,
+          6,
+          2
+        ],
+        "top_strict_only_families": []
+      }
+    },
+    "DA_86s": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          2,
+          2,
+          3
+        ],
+        "strict_nonpass_vals": [
+          5,
+          4,
+          28
+        ],
+        "strict_only_vals": [
+          3,
+          2,
+          25
+        ],
+        "top_strict_only_families": [
+          [
+            "flip_360",
+            20
+          ],
+          [
+            "flip_360_hero_landing",
+            5
+          ],
+          [
+            "kneeling_stop",
+            2
+          ],
+          [
+            "mohak_off",
+            1
+          ],
+          [
+            "crossed_legs_R",
+            1
+          ],
+          [
+            "mohak_turn_000",
+            1
+          ]
+        ]
+      },
+      "mjwarp_scOFF": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          7,
+          1,
+          27
+        ],
+        "strict_only_vals": [
+          7,
+          1,
+          27
+        ],
+        "top_strict_only_families": [
+          [
+            "flip_360",
+            20
+          ],
+          [
+            "kneeling_loop",
+            7
+          ],
+          [
+            "flip_360_hero_landing",
+            6
+          ],
+          [
+            "mohak_off",
+            1
+          ],
+          [
+            "mohak_turn_000",
+            1
+          ]
+        ]
+      },
+      "g1cuda_129k": {
+        "reg_failed_vals": [
+          2,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          16,
+          1,
+          28
+        ],
+        "strict_only_vals": [
+          14,
+          1,
+          28
+        ],
+        "top_strict_only_families": [
+          [
+            "flip_360",
+            20
+          ],
+          [
+            "kneeling_loop",
+            10
+          ],
+          [
+            "flip_360_hero_landing",
+            6
+          ],
+          [
+            "mohak_turn_000",
+            4
+          ],
+          [
+            "rest_R",
+            1
+          ],
+          [
+            "mohak_off",
+            1
+          ],
+          [
+            "jog_arc_cw_stop_R_very_fast",
+            1
+          ]
+        ]
+      }
+    },
+    "DA_90s": {
+      "mjwarp_scON": {
+        "reg_failed_vals": [
+          0,
+          5,
+          1
+        ],
+        "strict_nonpass_vals": [
+          2,
+          7,
+          10
+        ],
+        "strict_only_vals": [
+          2,
+          2,
+          9
+        ],
+        "top_strict_only_families": [
+          [
+            "dance_basic_turn_v2_180_R",
+            2
+          ],
+          [
+            "kneeling_stop_R",
+            2
+          ],
+          [
+            "jog_avoid_bump_spin_270_R",
+            2
+          ],
+          [
+            "mohak_turn_045",
+            2
+          ],
+          [
+            "kneeling_loop",
+            1
+          ],
+          [
+            "dance_statuesque",
+            1
+          ],
+          [
+            "mohak_turn_360",
+            1
+          ],
+          [
+            "mohak_turn_000",
+            1
+          ]
+        ]
+      },
+      "mjwarp_scOFF": {
+        "reg_failed_vals": [
+          0,
+          0,
+          0
+        ],
+        "strict_nonpass_vals": [
+          0,
+          2,
+          3
+        ],
+        "strict_only_vals": [
+          0,
+          2,
+          3
+        ],
+        "top_strict_only_families": []
+      }
+    }
+  },
+  "xmimic_v6_solo5090_strict_and_flip360": {
+    "per_seed_scON": {
+      "s0": {
+        "num_clips": 129514,
+        "n_failed": 0,
+        "n_strict_nonpass": 2,
+        "n_strict_only": 2,
+        "source": "per_clip",
+        "flip_360": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.85729,
+          "E_mpjpe_mm_mean": 37.993,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 54.909,
+            "norm_return": 0.817705
+          }
+        }
+      },
+      "s1": {
+        "num_clips": 129514,
+        "n_failed": 4,
+        "n_strict_nonpass": 7,
+        "n_strict_only": 3,
+        "source": "per_clip",
+        "flip_360": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.86827,
+          "E_mpjpe_mm_mean": 32.903,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 49.886,
+            "norm_return": 0.846692
+          }
+        }
+      },
+      "s2": {
+        "num_clips": 129514,
+        "n_failed": 1,
+        "n_strict_nonpass": 6,
+        "n_strict_only": 5,
+        "source": "per_clip",
+        "flip_360": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.87021,
+          "E_mpjpe_mm_mean": 36.451,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 55.16,
+            "norm_return": 0.824314
+          }
+        }
+      }
+    },
+    "reg_failed_vals": [
+      0,
+      4,
+      1
+    ],
+    "strict_nonpass_vals": [
+      2,
+      7,
+      6
+    ],
+    "strict_only_vals": [
+      2,
+      3,
+      5
+    ]
+  },
+  "flip_360_audit": {
+    "da_tiers": {
+      "DA_86s": {
+        "s0": {
+          "mjwarp_scON": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.88841,
+            "E_mpjpe_mm_mean": 35.779,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 54.828,
+              "norm_return": 0.865434
+            }
+          },
+          "mjwarp_scOFF": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.89003,
+            "E_mpjpe_mm_mean": 35.761,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 54.861,
+              "norm_return": 0.864964
+            }
+          },
+          "g1cuda_129k": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.89562,
+            "E_mpjpe_mm_mean": 35.779,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 53.827,
+              "norm_return": 0.873063
+            }
+          }
+        },
+        "s1": {
+          "mjwarp_scON": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.87428,
+            "E_mpjpe_mm_mean": 38.762,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 55.521,
+              "norm_return": 0.858693
+            }
+          },
+          "mjwarp_scOFF": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.87384,
+            "E_mpjpe_mm_mean": 39.003,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 55.204,
+              "norm_return": 0.85716
+            }
+          },
+          "g1cuda_129k": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.88618,
+            "E_mpjpe_mm_mean": 36.734,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 53.807,
+              "norm_return": 0.864736
+            }
+          }
+        },
+        "s2": {
+          "mjwarp_scON": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 25,
+            "strict_pass": 0,
+            "ori_bad_steps_sum": 633,
+            "ori_bad_steps_min": 16,
+            "ori_bad_steps_max": 41,
+            "norm_return_mean": 0.74657,
+            "E_mpjpe_mm_mean": 71.255,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": false,
+              "ori_bad_steps": 37,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 102.973,
+              "norm_return": 0.655245
+            }
+          },
+          "mjwarp_scOFF": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 0,
+            "ori_bad_steps_sum": 529,
+            "ori_bad_steps_min": 16,
+            "ori_bad_steps_max": 23,
+            "norm_return_mean": 0.8011,
+            "E_mpjpe_mm_mean": 63.987,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": false,
+              "ori_bad_steps": 19,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 81.028,
+              "norm_return": 0.788531
+            }
+          },
+          "g1cuda_129k": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 0,
+            "ori_bad_steps_sum": 486,
+            "ori_bad_steps_min": 16,
+            "ori_bad_steps_max": 21,
+            "norm_return_mean": 0.81673,
+            "E_mpjpe_mm_mean": 63.185,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": false,
+              "ori_bad_steps": 19,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 80.858,
+              "norm_return": 0.796786
+            }
+          }
+        }
+      },
+      "DA_90s": {
+        "s0": {
+          "mjwarp_scON": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.87465,
+            "E_mpjpe_mm_mean": 39.613,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 57.767,
+              "norm_return": 0.849867
+            }
+          }
+        },
+        "s1": {
+          "mjwarp_scON": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.88341,
+            "E_mpjpe_mm_mean": 36.249,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 53.598,
+              "norm_return": 0.861713
+            }
+          }
+        },
+        "s2": {
+          "mjwarp_scON": {
+            "n_clips": 26,
+            "n_mirror_pairs": 13,
+            "reg_pass": 26,
+            "strict_pass": 26,
+            "ori_bad_steps_sum": 0,
+            "ori_bad_steps_min": 0,
+            "ori_bad_steps_max": 0,
+            "norm_return_mean": 0.86929,
+            "E_mpjpe_mm_mean": 40.401,
+            "counterexample_hero_landing": {
+              "name": "flip_360_hero_landing_003__A304",
+              "steps": 311,
+              "clip_len": 312,
+              "failed": false,
+              "strict_success": true,
+              "ori_bad_steps": 0,
+              "sc_steps": 0,
+              "mean_mpjpe_mm": 59.835,
+              "norm_return": 0.845258
+            }
+          }
+        }
+      }
+    },
+    "anytime_by_iter_scON": {
+      "4000": {
+        "s0": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.86987,
+          "E_mpjpe_mm_mean": 40.228,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 55.242,
+            "norm_return": 0.858849
+          }
+        },
+        "s1": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.88734,
+          "E_mpjpe_mm_mean": 38.524,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 56.065,
+            "norm_return": 0.867978
+          }
+        },
+        "s2": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.8765,
+          "E_mpjpe_mm_mean": 40.112,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 56.855,
+            "norm_return": 0.860329
+          }
+        }
+      },
+      "35000": {
+        "s0": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.87873,
+          "E_mpjpe_mm_mean": 37.982,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 51.97,
+            "norm_return": 0.876199
+          }
+        },
+        "s1": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.90169,
+          "E_mpjpe_mm_mean": 34.642,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 51.339,
+            "norm_return": 0.893194
+          }
+        },
+        "s2": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.87576,
+          "E_mpjpe_mm_mean": 38.504,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 53.546,
+            "norm_return": 0.87026
+          }
+        }
+      },
+      "36500": {
+        "s0": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.88464,
+          "E_mpjpe_mm_mean": 37.107,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 52.8,
+            "norm_return": 0.872815
+          }
+        },
+        "s1": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.90078,
+          "E_mpjpe_mm_mean": 35.006,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 51.83,
+            "norm_return": 0.894188
+          }
+        },
+        "s2": {
+          "n_clips": 26,
+          "n_mirror_pairs": 13,
+          "reg_pass": 26,
+          "strict_pass": 26,
+          "ori_bad_steps_sum": 0,
+          "ori_bad_steps_min": 0,
+          "ori_bad_steps_max": 0,
+          "norm_return_mean": 0.88341,
+          "E_mpjpe_mm_mean": 37.313,
+          "counterexample_hero_landing": {
+            "name": "flip_360_hero_landing_003__A304",
+            "steps": 311,
+            "clip_len": 312,
+            "failed": false,
+            "strict_success": true,
+            "ori_bad_steps": 0,
+            "sc_steps": 0,
+            "mean_mpjpe_mm": 55.607,
+            "norm_return": 0.856569
+          }
+        }
+      }
+    }
+  },
+  "v31_sharding_bug_audit": {
+    "n_clips": 129514,
+    "motion_names_sha256": "331eed692d9ff317f0e063a549717f01af8eabbc92613ed389b9774b595c7321",
+    "matches_official_fingerprint": true,
+    "n_real_mirror_pairs": 64735,
+    "n_singletons": 44,
+    "same_initial_shard_pairs": 29530,
+    "split_across_shards_pairs": 35205,
+    "split_across_shards_pct": 54.38,
+    "half_covered_first_two_rounds_pairs": 17603,
+    "flip_360_total_pairs": 13,
+    "flip_360_split_pairs": 5,
+    "example_split_pair": {
+      "base_name": "flip_360_001__A415",
+      "base_idx": 106943,
+      "base_shard": 3,
+      "mirror_name": "flip_360_001__A415_M",
+      "mirror_idx": 106944,
+      "mirror_shard": 0
+    },
+    "causality_note": "Independent structural finding from DA_86s s2 flip_360* tracking distortion; existing training logs do not establish causality between sharding split and flip_360* failures. Fixed via name-based mirror-group sharding and swept_this_round masking in v3.1.1."
+  },
+  "da_86s_detailed_strict_only": {
+    "mjwarp_scON": {
+      "s0": [
+        {
+          "name": "kneeling_stop_001__A022_M",
+          "family": "kneeling_stop",
+          "is_flip_360": false,
+          "norm_return": 0.654246,
+          "mean_mpjpe_mm": 87.641,
+          "steps": 150,
+          "clip_len": 151,
+          "ori_bad_steps": 17,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "mohak_off_003__A030",
+          "family": "mohak_off",
+          "is_flip_360": false,
+          "norm_return": 0.785711,
+          "mean_mpjpe_mm": 71.367,
+          "steps": 298,
+          "clip_len": 299,
+          "ori_bad_steps": 15,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "kneeling_stop_001__A022",
+          "family": "kneeling_stop",
+          "is_flip_360": false,
+          "norm_return": 0.596102,
+          "mean_mpjpe_mm": 82.532,
+          "steps": 150,
+          "clip_len": 151,
+          "ori_bad_steps": 12,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        }
+      ],
+      "s1": [
+        {
+          "name": "crossed_legs_R_001__A428_M",
+          "family": "crossed_legs_R",
+          "is_flip_360": false,
+          "norm_return": 0.740014,
+          "mean_mpjpe_mm": 71.926,
+          "steps": 555,
+          "clip_len": 556,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "mohak_turn_000_001__A030_M",
+          "family": "mohak_turn_000",
+          "is_flip_360": false,
+          "norm_return": 0.746815,
+          "mean_mpjpe_mm": 82.621,
+          "steps": 406,
+          "clip_len": 407,
+          "ori_bad_steps": 11,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ],
+      "s2": [
+        {
+          "name": "flip_360_hero_landing_003__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.655245,
+          "mean_mpjpe_mm": 102.973,
+          "steps": 311,
+          "clip_len": 312,
+          "ori_bad_steps": 37,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": true,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_002__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.67449,
+          "mean_mpjpe_mm": 100.121,
+          "steps": 286,
+          "clip_len": 287,
+          "ori_bad_steps": 34,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_002__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.676116,
+          "mean_mpjpe_mm": 100.134,
+          "steps": 286,
+          "clip_len": 287,
+          "ori_bad_steps": 34,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A305_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.76861,
+          "mean_mpjpe_mm": 59.719,
+          "steps": 377,
+          "clip_len": 378,
+          "ori_bad_steps": 25,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_008__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.795321,
+          "mean_mpjpe_mm": 67.925,
+          "steps": 317,
+          "clip_len": 318,
+          "ori_bad_steps": 25,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A305",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.80648,
+          "mean_mpjpe_mm": 59.706,
+          "steps": 377,
+          "clip_len": 378,
+          "ori_bad_steps": 25,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_008__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.76366,
+          "mean_mpjpe_mm": 66.768,
+          "steps": 317,
+          "clip_len": 318,
+          "ori_bad_steps": 24,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.775068,
+          "mean_mpjpe_mm": 55.184,
+          "steps": 357,
+          "clip_len": 358,
+          "ori_bad_steps": 24,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.803406,
+          "mean_mpjpe_mm": 50.85,
+          "steps": 415,
+          "clip_len": 416,
+          "ori_bad_steps": 24,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_001__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.70879,
+          "mean_mpjpe_mm": 99.008,
+          "steps": 427,
+          "clip_len": 428,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_011__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.730276,
+          "mean_mpjpe_mm": 78.127,
+          "steps": 240,
+          "clip_len": 241,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A415_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.772061,
+          "mean_mpjpe_mm": 59.713,
+          "steps": 309,
+          "clip_len": 310,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_001__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.773117,
+          "mean_mpjpe_mm": 78.197,
+          "steps": 427,
+          "clip_len": 428,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.803811,
+          "mean_mpjpe_mm": 49.133,
+          "steps": 415,
+          "clip_len": 416,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.752153,
+          "mean_mpjpe_mm": 64.967,
+          "steps": 262,
+          "clip_len": 263,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.7828,
+          "mean_mpjpe_mm": 55.792,
+          "steps": 357,
+          "clip_len": 358,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A415",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.802694,
+          "mean_mpjpe_mm": 60.43,
+          "steps": 309,
+          "clip_len": 310,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A415_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.820931,
+          "mean_mpjpe_mm": 49.792,
+          "steps": 347,
+          "clip_len": 348,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A415",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.831235,
+          "mean_mpjpe_mm": 50.101,
+          "steps": 347,
+          "clip_len": 348,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.749172,
+          "mean_mpjpe_mm": 66.84,
+          "steps": 262,
+          "clip_len": 263,
+          "ori_bad_steps": 21,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_011__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.752685,
+          "mean_mpjpe_mm": 67.379,
+          "steps": 240,
+          "clip_len": 241,
+          "ori_bad_steps": 21,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A305_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.810743,
+          "mean_mpjpe_mm": 61.103,
+          "steps": 321,
+          "clip_len": 322,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A305",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.817632,
+          "mean_mpjpe_mm": 59.87,
+          "steps": 321,
+          "clip_len": 322,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_009__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.780128,
+          "mean_mpjpe_mm": 71.583,
+          "steps": 245,
+          "clip_len": 246,
+          "ori_bad_steps": 17,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_009__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.778871,
+          "mean_mpjpe_mm": 70.494,
+          "steps": 245,
+          "clip_len": 246,
+          "ori_bad_steps": 16,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        }
+      ]
+    },
+    "mjwarp_scOFF": {
+      "s0": [
+        {
+          "name": "kneeling_loop_001__A189_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.595723,
+          "mean_mpjpe_mm": 124.792,
+          "steps": 551,
+          "clip_len": 552,
+          "ori_bad_steps": 361,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_003__A189_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.594927,
+          "mean_mpjpe_mm": 123.2,
+          "steps": 361,
+          "clip_len": 362,
+          "ori_bad_steps": 191,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_003__A189",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.620261,
+          "mean_mpjpe_mm": 122.172,
+          "steps": 362,
+          "clip_len": 363,
+          "ori_bad_steps": 142,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_001__A189",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.653831,
+          "mean_mpjpe_mm": 116.416,
+          "steps": 551,
+          "clip_len": 552,
+          "ori_bad_steps": 91,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_002__A189",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.605936,
+          "mean_mpjpe_mm": 120.714,
+          "steps": 435,
+          "clip_len": 436,
+          "ori_bad_steps": 75,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_002__A189_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.618008,
+          "mean_mpjpe_mm": 114.879,
+          "steps": 434,
+          "clip_len": 435,
+          "ori_bad_steps": 63,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "mohak_off_003__A030",
+          "family": "mohak_off",
+          "is_flip_360": false,
+          "norm_return": 0.785555,
+          "mean_mpjpe_mm": 71.316,
+          "steps": 298,
+          "clip_len": 299,
+          "ori_bad_steps": 15,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ],
+      "s1": [
+        {
+          "name": "mohak_turn_000_001__A030_M",
+          "family": "mohak_turn_000",
+          "is_flip_360": false,
+          "norm_return": 0.746875,
+          "mean_mpjpe_mm": 82.576,
+          "steps": 406,
+          "clip_len": 407,
+          "ori_bad_steps": 11,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ],
+      "s2": [
+        {
+          "name": "flip_360_004__A415_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.772061,
+          "mean_mpjpe_mm": 59.713,
+          "steps": 309,
+          "clip_len": 310,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.808659,
+          "mean_mpjpe_mm": 54.33,
+          "steps": 357,
+          "clip_len": 358,
+          "ori_bad_steps": 23,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_002__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.750433,
+          "mean_mpjpe_mm": 92.596,
+          "steps": 286,
+          "clip_len": 287,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_002__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.753675,
+          "mean_mpjpe_mm": 91.943,
+          "steps": 286,
+          "clip_len": 287,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.765531,
+          "mean_mpjpe_mm": 67.065,
+          "steps": 262,
+          "clip_len": 263,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.774341,
+          "mean_mpjpe_mm": 68.456,
+          "steps": 262,
+          "clip_len": 263,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_008__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.787326,
+          "mean_mpjpe_mm": 59.565,
+          "steps": 317,
+          "clip_len": 318,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_008__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.789461,
+          "mean_mpjpe_mm": 59.046,
+          "steps": 317,
+          "clip_len": 318,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A415",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.802694,
+          "mean_mpjpe_mm": 60.43,
+          "steps": 309,
+          "clip_len": 310,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A415_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.820932,
+          "mean_mpjpe_mm": 49.792,
+          "steps": 347,
+          "clip_len": 348,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A415",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.831234,
+          "mean_mpjpe_mm": 50.101,
+          "steps": 347,
+          "clip_len": 348,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.833634,
+          "mean_mpjpe_mm": 52.993,
+          "steps": 357,
+          "clip_len": 358,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.860329,
+          "mean_mpjpe_mm": 47.205,
+          "steps": 415,
+          "clip_len": 416,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.866697,
+          "mean_mpjpe_mm": 47.838,
+          "steps": 415,
+          "clip_len": 416,
+          "ori_bad_steps": 22,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_001__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.819422,
+          "mean_mpjpe_mm": 71.145,
+          "steps": 427,
+          "clip_len": 428,
+          "ori_bad_steps": 21,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_003__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.785519,
+          "mean_mpjpe_mm": 79.585,
+          "steps": 311,
+          "clip_len": 312,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_003__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.788531,
+          "mean_mpjpe_mm": 81.028,
+          "steps": 311,
+          "clip_len": 312,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A305_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.807143,
+          "mean_mpjpe_mm": 58.693,
+          "steps": 377,
+          "clip_len": 378,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A305",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.814519,
+          "mean_mpjpe_mm": 57.97,
+          "steps": 377,
+          "clip_len": 378,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_001__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.831989,
+          "mean_mpjpe_mm": 70.238,
+          "steps": 427,
+          "clip_len": 428,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_011__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.781279,
+          "mean_mpjpe_mm": 63.539,
+          "steps": 240,
+          "clip_len": 241,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_011__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.781947,
+          "mean_mpjpe_mm": 63.886,
+          "steps": 240,
+          "clip_len": 241,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_009__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.761827,
+          "mean_mpjpe_mm": 73.864,
+          "steps": 245,
+          "clip_len": 246,
+          "ori_bad_steps": 17,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A305_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.830776,
+          "mean_mpjpe_mm": 57.136,
+          "steps": 321,
+          "clip_len": 322,
+          "ori_bad_steps": 17,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_009__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.779631,
+          "mean_mpjpe_mm": 70.136,
+          "steps": 245,
+          "clip_len": 246,
+          "ori_bad_steps": 16,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A305",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.829094,
+          "mean_mpjpe_mm": 55.36,
+          "steps": 321,
+          "clip_len": 322,
+          "ori_bad_steps": 16,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_003__A022_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.671557,
+          "mean_mpjpe_mm": 124.204,
+          "steps": 397,
+          "clip_len": 398,
+          "ori_bad_steps": 11,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ]
+    },
+    "g1cuda_129k": {
+      "s0": [
+        {
+          "name": "kneeling_loop_001__A166",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.678255,
+          "mean_mpjpe_mm": 117.556,
+          "steps": 620,
+          "clip_len": 621,
+          "ori_bad_steps": 261,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_003__A405",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.708136,
+          "mean_mpjpe_mm": 108.129,
+          "steps": 530,
+          "clip_len": 531,
+          "ori_bad_steps": 171,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_002__A166_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.689418,
+          "mean_mpjpe_mm": 113.366,
+          "steps": 441,
+          "clip_len": 442,
+          "ori_bad_steps": 144,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_001__A405",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.781273,
+          "mean_mpjpe_mm": 101.301,
+          "steps": 520,
+          "clip_len": 521,
+          "ori_bad_steps": 103,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "kneeling_loop_001__A166_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.687816,
+          "mean_mpjpe_mm": 112.592,
+          "steps": 620,
+          "clip_len": 621,
+          "ori_bad_steps": 99,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_002__A166",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.726944,
+          "mean_mpjpe_mm": 112.527,
+          "steps": 441,
+          "clip_len": 442,
+          "ori_bad_steps": 87,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_003__A405_M",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.803068,
+          "mean_mpjpe_mm": 98.663,
+          "steps": 530,
+          "clip_len": 531,
+          "ori_bad_steps": 57,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "kneeling_loop_003__A409",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.68292,
+          "mean_mpjpe_mm": 117.833,
+          "steps": 530,
+          "clip_len": 531,
+          "ori_bad_steps": 55,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "kneeling_loop_002__A409",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.730048,
+          "mean_mpjpe_mm": 114.22,
+          "steps": 474,
+          "clip_len": 475,
+          "ori_bad_steps": 40,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "kneeling_loop_001__A189",
+          "family": "kneeling_loop",
+          "is_flip_360": false,
+          "norm_return": 0.759216,
+          "mean_mpjpe_mm": 107.279,
+          "steps": 551,
+          "clip_len": 552,
+          "ori_bad_steps": 36,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "mohak_turn_000_001__A030_M",
+          "family": "mohak_turn_000",
+          "is_flip_360": false,
+          "norm_return": 0.725654,
+          "mean_mpjpe_mm": 85.483,
+          "steps": 406,
+          "clip_len": 407,
+          "ori_bad_steps": 32,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "mohak_turn_000_001__A030",
+          "family": "mohak_turn_000",
+          "is_flip_360": false,
+          "norm_return": 0.718414,
+          "mean_mpjpe_mm": 85.939,
+          "steps": 406,
+          "clip_len": 407,
+          "ori_bad_steps": 25,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "rest_R_001__A431_M",
+          "family": "rest_R",
+          "is_flip_360": false,
+          "norm_return": 0.869413,
+          "mean_mpjpe_mm": 45.548,
+          "steps": 1078,
+          "clip_len": 1079,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "mohak_off_003__A030_M",
+          "family": "mohak_off",
+          "is_flip_360": false,
+          "norm_return": 0.777171,
+          "mean_mpjpe_mm": 71.936,
+          "steps": 298,
+          "clip_len": 299,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ],
+      "s1": [
+        {
+          "name": "mohak_turn_000_001__A029_M",
+          "family": "mohak_turn_000",
+          "is_flip_360": false,
+          "norm_return": 0.736569,
+          "mean_mpjpe_mm": 87.058,
+          "steps": 431,
+          "clip_len": 432,
+          "ori_bad_steps": 13,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ],
+      "s2": [
+        {
+          "name": "jog_arc_cw_stop_R_very_fast_001__A451",
+          "family": "jog_arc_cw_stop_R_very_fast",
+          "is_flip_360": false,
+          "norm_return": 0.293342,
+          "mean_mpjpe_mm": 155.198,
+          "steps": 247,
+          "clip_len": 248,
+          "ori_bad_steps": 76,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        },
+        {
+          "name": "flip_360_008__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.807051,
+          "mean_mpjpe_mm": 60.863,
+          "steps": 317,
+          "clip_len": 318,
+          "ori_bad_steps": 21,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_008__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.810761,
+          "mean_mpjpe_mm": 60.975,
+          "steps": 317,
+          "clip_len": 318,
+          "ori_bad_steps": 21,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.793215,
+          "mean_mpjpe_mm": 65.252,
+          "steps": 262,
+          "clip_len": 263,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A415",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.846326,
+          "mean_mpjpe_mm": 49.68,
+          "steps": 347,
+          "clip_len": 348,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A415_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.846817,
+          "mean_mpjpe_mm": 49.317,
+          "steps": 347,
+          "clip_len": 348,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.875148,
+          "mean_mpjpe_mm": 46.467,
+          "steps": 415,
+          "clip_len": 416,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.876891,
+          "mean_mpjpe_mm": 46.519,
+          "steps": 415,
+          "clip_len": 416,
+          "ori_bad_steps": 20,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_002__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.776778,
+          "mean_mpjpe_mm": 90.044,
+          "steps": 286,
+          "clip_len": 287,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_002__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.778204,
+          "mean_mpjpe_mm": 89.609,
+          "steps": 286,
+          "clip_len": 287,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.788001,
+          "mean_mpjpe_mm": 65.279,
+          "steps": 262,
+          "clip_len": 263,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_003__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.796786,
+          "mean_mpjpe_mm": 80.858,
+          "steps": 311,
+          "clip_len": 312,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A305",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.798379,
+          "mean_mpjpe_mm": 58.608,
+          "steps": 377,
+          "clip_len": 378,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_002__A305_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.810216,
+          "mean_mpjpe_mm": 59.687,
+          "steps": 377,
+          "clip_len": 378,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A304",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.862865,
+          "mean_mpjpe_mm": 51.694,
+          "steps": 357,
+          "clip_len": 358,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A304_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.863257,
+          "mean_mpjpe_mm": 51.725,
+          "steps": 357,
+          "clip_len": 358,
+          "ori_bad_steps": 19,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_011__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.766415,
+          "mean_mpjpe_mm": 63.716,
+          "steps": 240,
+          "clip_len": 241,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_011__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.768582,
+          "mean_mpjpe_mm": 63.392,
+          "steps": 240,
+          "clip_len": 241,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_003__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.798738,
+          "mean_mpjpe_mm": 80.134,
+          "steps": 311,
+          "clip_len": 312,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A415",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.83339,
+          "mean_mpjpe_mm": 56.624,
+          "steps": 309,
+          "clip_len": 310,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_001__A304_M",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.833955,
+          "mean_mpjpe_mm": 70.454,
+          "steps": 427,
+          "clip_len": 428,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_hero_landing_001__A304",
+          "family": "flip_360_hero_landing",
+          "is_flip_360": true,
+          "norm_return": 0.834991,
+          "mean_mpjpe_mm": 70.241,
+          "steps": 427,
+          "clip_len": 428,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_004__A415_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.836158,
+          "mean_mpjpe_mm": 56.221,
+          "steps": 309,
+          "clip_len": 310,
+          "ori_bad_steps": 18,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A305_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.838683,
+          "mean_mpjpe_mm": 57.531,
+          "steps": 321,
+          "clip_len": 322,
+          "ori_bad_steps": 17,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_001__A305",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.840666,
+          "mean_mpjpe_mm": 57.47,
+          "steps": 321,
+          "clip_len": 322,
+          "ori_bad_steps": 17,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_009__A416_M",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.774662,
+          "mean_mpjpe_mm": 70.297,
+          "steps": 245,
+          "clip_len": 246,
+          "ori_bad_steps": 16,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "flip_360_009__A416",
+          "family": "flip_360",
+          "is_flip_360": true,
+          "norm_return": 0.778017,
+          "mean_mpjpe_mm": 70.157,
+          "steps": 245,
+          "clip_len": 246,
+          "ori_bad_steps": 16,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": true
+        },
+        {
+          "name": "mohak_turn_000_001__A029_M",
+          "family": "mohak_turn_000",
+          "is_flip_360": false,
+          "norm_return": 0.797374,
+          "mean_mpjpe_mm": 75.896,
+          "steps": 431,
+          "clip_len": 432,
+          "ori_bad_steps": 16,
+          "sc_steps": 0,
+          "has_mirror_in_catalog": true,
+          "mirror_failed": false,
+          "mirror_strict_nonpass": false
+        }
+      ]
+    }
+  }
+}
