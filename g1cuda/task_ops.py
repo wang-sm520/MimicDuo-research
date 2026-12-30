@@ -83,6 +83,10 @@ class _G1SimConfig(ctypes.Structure):
         ("_pad1", ctypes.c_float),
         ("model", ctypes.c_void_p),
         ("stats_counters", ctypes.c_void_p),
+        ("kp_scale_buf", ctypes.c_void_p),
+        ("kd_scale_buf", ctypes.c_void_p),
+        ("mass_add_buf", ctypes.c_void_p),
+        ("_dr_pad0", ctypes.c_void_p),
     ]
 
 
@@ -102,11 +106,15 @@ class _G1AdjConfig(ctypes.Structure):
         ("allow_nonconv", ctypes.c_int32),
         ("model", ctypes.c_void_p),
         ("adj_failed_out", ctypes.c_void_p),
+        ("kp_scale_buf", ctypes.c_void_p),
+        ("kd_scale_buf", ctypes.c_void_p),
+        ("mass_add_buf", ctypes.c_void_p),
+        ("_dr_pad0", ctypes.c_void_p),
     ]
 
 
-assert ctypes.sizeof(_G1SimConfig) == 64
-assert ctypes.sizeof(_G1AdjConfig) == 64
+assert ctypes.sizeof(_G1SimConfig) == 96
+assert ctypes.sizeof(_G1AdjConfig) == 96
 
 
 class _BMTaskConsts(ctypes.Structure):
@@ -133,15 +141,17 @@ class _BMTaskCfg(ctypes.Structure):
         ("w_action_rate", ctypes.c_float),
         ("w_action_acc", ctypes.c_float),
         ("anchor_pelvis", ctypes.c_int32),
-        ("_pad1", ctypes.c_int32),
+        ("sharp_body_frac", ctypes.c_float),
         ("prev2_action", ctypes.c_void_p),
         ("gprev2_action", ctypes.c_void_p),
         ("model", ctypes.c_void_p),
         ("bm", ctypes.c_void_p),
+        ("ctrl_delay_prev", ctypes.c_void_p),
+        ("ctrl_delay_d", ctypes.c_void_p),
     ]
 
 
-assert ctypes.sizeof(_BMTaskCfg) == 80
+assert ctypes.sizeof(_BMTaskCfg) == 96
 
 
 class _StepPackMuxArgs(ctypes.Structure):
@@ -2554,6 +2564,7 @@ class G1TaskEngine:
         action_rate_setpoint: bool = True,
         w_action_rate: float = -0.1,
         w_action_acc: float = 0.0,
+        sharp_body_frac: float = 0.0,
         anchor_pelvis: bool = False,
         max_mclip_rows: int | None = None,
         device: str | torch.device = "cuda:0",
@@ -2595,12 +2606,16 @@ class G1TaskEngine:
         self.action_rate_setpoint = bool(action_rate_setpoint)
         self.w_action_rate = float(w_action_rate)
         self.w_action_acc = float(w_action_acc)
+        self.sharp_body_frac = float(sharp_body_frac)
         self.anchor_pelvis = bool(anchor_pelvis)
 
         self._handle: int = 0
         self._d_model_ptr: int = 0
         self._d_bm_ptr: int = 0
         self._stats_counters: torch.Tensor | None = None
+        self._kp_scale: torch.Tensor | None = None
+        self._kd_scale: torch.Tensor | None = None
+        self._mass_add: torch.Tensor | None = None
 
         self.device = torch.device(device)
         dev_idx = self.device.index if self.device.index is not None else torch.cuda.current_device()
@@ -2734,6 +2749,15 @@ class G1TaskEngine:
             "substeps": int(v[3] & 0xFFFFFFFF),
         }
 
+    def set_kp_scale(self, kp_scale: torch.Tensor | None) -> None:
+        self._kp_scale = None if kp_scale is None else kp_scale.to(device=self.device, dtype=torch.float32).contiguous()
+
+    def set_kd_scale(self, kd_scale: torch.Tensor | None) -> None:
+        self._kd_scale = None if kd_scale is None else kd_scale.to(device=self.device, dtype=torch.float32).contiguous()
+
+    def set_torso_mass_add(self, mass_add: torch.Tensor | None) -> None:
+        self._mass_add = None if mass_add is None else mass_add.to(device=self.device, dtype=torch.float32).contiguous()
+
     # ------------------------------------------------------------------ internal config / scratch helpers
     def _get_adj_failed_ptr(self, W: int) -> int:
         if W > self._adj_failed_buf.shape[0]:
@@ -2754,6 +2778,9 @@ class G1TaskEngine:
             allow_nonconv=int(self.allow_nonconv),
             adj_wpb=int(self.adj_wpb),
             model=int(self._d_model_ptr),
+            kp_scale_ptr=0 if self._kp_scale is None else int(self._kp_scale.data_ptr()),
+            kd_scale_ptr=0 if self._kd_scale is None else int(self._kd_scale.data_ptr()),
+            mass_add_ptr=0 if self._mass_add is None else int(self._mass_add.data_ptr()),
         )
 
     def _make_adj_cfg_from_snap(
@@ -2775,6 +2802,10 @@ class G1TaskEngine:
             allow_nonconv=snap["allow_nonconv"],
             model=ctypes.c_void_p(snap["model"]),
             adj_failed_out=ctypes.c_void_p(af_ptr),
+            kp_scale_buf=ctypes.c_void_p(snap["kp_scale_ptr"]),
+            kd_scale_buf=ctypes.c_void_p(snap["kd_scale_ptr"]),
+            mass_add_buf=ctypes.c_void_p(snap["mass_add_ptr"]),
+            _dr_pad0=ctypes.c_void_p(0),
         )
 
     def _snapshot_task_params(self) -> dict[str, Any]:
@@ -2789,6 +2820,7 @@ class G1TaskEngine:
             action_rate_setpoint=int(self.action_rate_setpoint),
             w_action_rate=float(self.w_action_rate),
             w_action_acc=float(self.w_action_acc),
+            sharp_body_frac=float(self.sharp_body_frac),
             anchor_pelvis=int(self.anchor_pelvis),
             model=int(self._d_model_ptr),
             bm=int(self._d_bm_ptr),
@@ -2800,6 +2832,8 @@ class G1TaskEngine:
         *,
         prev2_action: torch.Tensor | None = None,
         gprev2_action: torch.Tensor | None = None,
+        ctrl_delay_prev: torch.Tensor | None = None,
+        ctrl_delay_d: torch.Tensor | None = None,
     ) -> _BMTaskCfg:
         return _BMTaskCfg(
             dt=snap["dt"],
@@ -2813,11 +2847,13 @@ class G1TaskEngine:
             w_action_rate=snap["w_action_rate"],
             w_action_acc=snap["w_action_acc"],
             anchor_pelvis=snap["anchor_pelvis"],
-            _pad1=0,
+            sharp_body_frac=snap["sharp_body_frac"],
             prev2_action=_ptr(prev2_action),
             gprev2_action=_ptr(gprev2_action),
             model=ctypes.c_void_p(snap["model"]),
             bm=ctypes.c_void_p(snap["bm"]),
+            ctrl_delay_prev=_ptr(ctrl_delay_prev),
+            ctrl_delay_d=_ptr(ctrl_delay_d),
         )
 
     def _make_sim_cfg(self, W: int, *, record_tape: bool) -> _G1SimConfig:
@@ -2836,6 +2872,10 @@ class G1TaskEngine:
             _pad1=0.0,
             model=ctypes.c_void_p(self._d_model_ptr),
             stats_counters=_ptr(self._stats_counters),
+            kp_scale_buf=_ptr(self._kp_scale),
+            kd_scale_buf=_ptr(self._kd_scale),
+            mass_add_buf=_ptr(self._mass_add),
+            _dr_pad0=ctypes.c_void_p(0),
         )
 
     def _make_adj_cfg(self, W: int) -> _G1AdjConfig:
@@ -2854,6 +2894,10 @@ class G1TaskEngine:
             allow_nonconv=int(self.allow_nonconv),
             model=ctypes.c_void_p(self._d_model_ptr),
             adj_failed_out=ctypes.c_void_p(self._get_adj_failed_ptr(W)),
+            kp_scale_buf=_ptr(self._kp_scale),
+            kd_scale_buf=_ptr(self._kd_scale),
+            mass_add_buf=_ptr(self._mass_add),
+            _dr_pad0=ctypes.c_void_p(0),
         )
 
     def _make_task_cfg(
@@ -2861,6 +2905,8 @@ class G1TaskEngine:
         *,
         prev2_action: torch.Tensor | None = None,
         gprev2_action: torch.Tensor | None = None,
+        ctrl_delay_prev: torch.Tensor | None = None,
+        ctrl_delay_d: torch.Tensor | None = None,
     ) -> _BMTaskCfg:
         return _BMTaskCfg(
             dt=self.control_dt,
@@ -2874,11 +2920,13 @@ class G1TaskEngine:
             w_action_rate=self.w_action_rate,
             w_action_acc=self.w_action_acc,
             anchor_pelvis=int(self.anchor_pelvis),
-            _pad1=0,
+            sharp_body_frac=float(self.sharp_body_frac),
             prev2_action=_ptr(prev2_action),
             gprev2_action=_ptr(gprev2_action),
             model=ctypes.c_void_p(self._d_model_ptr),
             bm=ctypes.c_void_p(self._d_bm_ptr),
+            ctrl_delay_prev=_ptr(ctrl_delay_prev),
+            ctrl_delay_d=_ptr(ctrl_delay_d),
         )
 
     def _get_tape_buf(self, W: int, slot: int, dev: torch.device) -> torch.Tensor:

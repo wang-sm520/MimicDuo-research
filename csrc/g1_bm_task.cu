@@ -42,13 +42,15 @@ struct alignas(16) BMTaskCfg {
     float        w_action_rate;        // default -0.1f (1st-order action smoothness weight)
     float        w_action_acc;         // default  0.0f (2nd-order action acceleration weight on ||a_t - 2*a_{t-1} + a_{t-2}||^2)
     int32_t      anchor_pelvis;        // 0 = legacy torso_link (b=15, lid=17, k=7), 1 = pelvis (b=0, lid=2, k=0)
-    int32_t      _pad1;
+    float        sharp_body_frac;      // 0.0f = legacy wide(0.3/0.4); >0 blends FlashMimic sharp(0.105/0.15)
     const float* prev2_action;         // [W, 29] optional a_{t-2} device pointer (nullptr disables acc penalty)
     float*       gprev2_action;        // [W, 29] optional dL/d(a_{t-2}) output pointer for VJP (may be nullptr)
     const G1CudaModel*  model;         // per-instance immutable G1CudaModel device pointer
     const BMTaskConsts* bm;            // per-instance immutable BMTaskConsts device pointer
+    float*              ctrl_delay_prev; // [W, 29] optional previous undelayed ctrl target (nullptr disables)
+    const float*        ctrl_delay_d;    // [W] optional per-world delay blend d in [0, 1] (nullptr disables)
 };
-static_assert(sizeof(BMTaskCfg) == 80, "BMTaskCfg must be 80 bytes");
+static_assert(sizeof(BMTaskCfg) == 96, "BMTaskCfg must be 96 bytes");
 
 __device__ __constant__ int32_t k_bm_link_ids[BM_NUM_BODIES] = {
     2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 24, 26, 28, 31
@@ -458,12 +460,24 @@ k_bm_obs_rew_fwd(
         float e_rpos = v3_dot(drp, drp);
         float e_rori = qw_angle_sq(ma_q, ra_q);
 
+        float s_sh = cfg.sharp_body_frac;
         float t_rpos = dt * 0.5f * expf(-e_rpos / (0.3f * 0.3f));
-        float t_rori = dt * 0.5f * expf(-e_rori / (0.4f * 0.4f));
-        float t_bpos = dt * 1.0f * expf(-(sum_bpos * inv14) / (0.3f * 0.3f));
-        float t_bori = dt * 1.0f * expf(-(sum_bori * inv14) / (0.4f * 0.4f));
+        float t_rori = (s_sh > 0.0f)
+            ? dt * 0.5f * ((1.0f - s_sh) * expf(-e_rori / (0.4f * 0.4f)) + s_sh * expf(-e_rori / (0.15f * 0.15f)))
+            : dt * 0.5f * expf(-e_rori / (0.4f * 0.4f));
+        float m_bp = sum_bpos * inv14;
+        float m_bo = sum_bori * inv14;
+        float m_ba = sum_bang * inv14;
+        float t_bpos = (s_sh > 0.0f)
+            ? dt * ((1.0f - s_sh) * expf(-m_bp / (0.3f * 0.3f)) + s_sh * expf(-m_bp / (0.105f * 0.105f)))
+            : dt * 1.0f * expf(-m_bp / (0.3f * 0.3f));
+        float t_bori = (s_sh > 0.0f)
+            ? dt * ((1.0f - s_sh) * expf(-m_bo / (0.4f * 0.4f)) + s_sh * expf(-m_bo / (0.15f * 0.15f)))
+            : dt * 1.0f * expf(-m_bo / (0.4f * 0.4f));
         float t_blin = dt * 1.0f * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
-        float t_bang = dt * 1.0f * expf(-(sum_bang * inv14) / (3.14f * 3.14f));
+        float t_bang = (s_sh > 0.0f)
+            ? dt * ((1.0f - s_sh) * expf(-m_ba / (3.14f * 3.14f)) + s_sh * expf(-m_ba / (1.2f * 1.2f)))
+            : dt * 1.0f * expf(-m_ba / (3.14f * 3.14f));
         float t_arat = dt * cfg.w_action_rate * act_sq;
         if (use_acc) {
             t_arat += dt * cfg.w_action_acc * acc_sq;
@@ -733,12 +747,24 @@ k_bm_obs_rew_vjp(
 
     constexpr float inv14 = 1.0f / 14.0f;
     const float dt = cfg.dt;
-    float c_bpos = gr * dt * (-1.0f / (0.3f * 0.3f))   * inv14 * expf(-(sum_bpos * inv14) / (0.3f * 0.3f));
-    float c_bori = gr * dt * (-1.0f / (0.4f * 0.4f))   * inv14 * expf(-(sum_bori * inv14) / (0.4f * 0.4f));
-    float c_blin = gr * dt * (-1.0f / (1.0f * 1.0f))   * inv14 * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
-    float c_bang = gr * dt * (-1.0f / (3.14f * 3.14f)) * inv14 * expf(-(sum_bang * inv14) / (3.14f * 3.14f));
-    float c_rpos = gr * dt * (-0.5f / (0.3f * 0.3f))   * expf(-e_rpos / (0.3f * 0.3f));
-    float c_rori = gr * dt * (-0.5f / (0.4f * 0.4f))   * expf(-e_rori / (0.4f * 0.4f));
+    float s_sh = cfg.sharp_body_frac;
+    float m_bp = sum_bpos * inv14;
+    float m_bo = sum_bori * inv14;
+    float c_bpos = (s_sh > 0.0f)
+        ? gr * dt * inv14 * ((-(1.0f - s_sh) / (0.3f * 0.3f)) * expf(-m_bp / (0.3f * 0.3f)) + (-s_sh / (0.105f * 0.105f)) * expf(-m_bp / (0.105f * 0.105f)))
+        : gr * dt * (-1.0f / (0.3f * 0.3f)) * inv14 * expf(-m_bp / (0.3f * 0.3f));
+    float c_bori = (s_sh > 0.0f)
+        ? gr * dt * inv14 * ((-(1.0f - s_sh) / (0.4f * 0.4f)) * expf(-m_bo / (0.4f * 0.4f)) + (-s_sh / (0.15f * 0.15f)) * expf(-m_bo / (0.15f * 0.15f)))
+        : gr * dt * (-1.0f / (0.4f * 0.4f)) * inv14 * expf(-m_bo / (0.4f * 0.4f));
+    float m_ba = sum_bang * inv14;
+    float c_blin = gr * dt * (-1.0f / (1.0f * 1.0f)) * inv14 * expf(-(sum_blin * inv14) / (1.0f * 1.0f));
+    float c_bang = (s_sh > 0.0f)
+        ? gr * dt * inv14 * ((-(1.0f - s_sh) / (3.14f * 3.14f)) * expf(-m_ba / (3.14f * 3.14f)) + (-s_sh / (1.2f * 1.2f)) * expf(-m_ba / (1.2f * 1.2f)))
+        : gr * dt * (-1.0f / (3.14f * 3.14f)) * inv14 * expf(-m_ba / (3.14f * 3.14f));
+    float c_rpos = gr * dt * (-0.5f / (0.3f * 0.3f)) * expf(-e_rpos / (0.3f * 0.3f));
+    float c_rori = (s_sh > 0.0f)
+        ? gr * dt * 0.5f * ((-(1.0f - s_sh) / (0.4f * 0.4f)) * expf(-e_rori / (0.4f * 0.4f)) + (-s_sh / (0.15f * 0.15f)) * expf(-e_rori / (0.15f * 0.15f)))
+        : gr * dt * (-0.5f / (0.4f * 0.4f))   * expf(-e_rori / (0.4f * 0.4f));
 
     // 4. Parallel 14-body backward (from registers!)
     float3 my_gdpos = v3_zero();
@@ -2617,15 +2643,29 @@ kin_bm_obs_rew_indexed_fwd_impl(
     float e_rpos = v3_dot(drp, drp);
     float e_rori = (lane == 1) ? qw_angle_sq(ma_q, ra_q) : 0.0f;
     float my_exp_t = 0.0f;
+    const float s_sh = cfg.sharp_body_frac;
     if (lane < 6) {
-        float arg = 0.0f, wcoef = 1.0f;
-        if (lane == 0)      { arg = -e_rpos / (0.3f * 0.3f);                 wcoef = 0.5f; }
-        else if (lane == 1) { arg = -e_rori / (0.4f * 0.4f);                 wcoef = 0.5f; }
-        else if (lane == 2) { arg = -(sum_bpos * inv14) / (0.3f * 0.3f);     wcoef = 1.0f; }
-        else if (lane == 3) { arg = -(sum_bori * inv14) / (0.4f * 0.4f);     wcoef = 1.0f; }
-        else if (lane == 4) { arg = -(sum_blin * inv14) / (1.0f * 1.0f);     wcoef = 1.0f; }
-        else                { arg = -(sum_bang * inv14) / (3.14f * 3.14f);   wcoef = 1.0f; }
-        my_exp_t = dt * wcoef * expf(arg);
+        if (lane == 1 && s_sh > 0.0f) {
+            my_exp_t = dt * 0.5f * ((1.0f - s_sh) * expf(-e_rori / (0.4f * 0.4f)) + s_sh * expf(-e_rori / (0.15f * 0.15f)));
+        } else if (lane == 2 && s_sh > 0.0f) {
+            float mb = sum_bpos * inv14;
+            my_exp_t = dt * ((1.0f - s_sh) * expf(-mb / (0.3f * 0.3f)) + s_sh * expf(-mb / (0.105f * 0.105f)));
+        } else if (lane == 3 && s_sh > 0.0f) {
+            float mb = sum_bori * inv14;
+            my_exp_t = dt * ((1.0f - s_sh) * expf(-mb / (0.4f * 0.4f)) + s_sh * expf(-mb / (0.15f * 0.15f)));
+        } else if (lane == 5 && s_sh > 0.0f) {
+            float mb = sum_bang * inv14;
+            my_exp_t = dt * ((1.0f - s_sh) * expf(-mb / (3.14f * 3.14f)) + s_sh * expf(-mb / (1.2f * 1.2f)));
+        } else {
+            float arg = 0.0f, wcoef = 1.0f;
+            if (lane == 0)      { arg = -e_rpos / (0.3f * 0.3f);                 wcoef = 0.5f; }
+            else if (lane == 1) { arg = -e_rori / (0.4f * 0.4f);                 wcoef = 0.5f; }
+            else if (lane == 2) { arg = -(sum_bpos * inv14) / (0.3f * 0.3f);     wcoef = 1.0f; }
+            else if (lane == 3) { arg = -(sum_bori * inv14) / (0.4f * 0.4f);     wcoef = 1.0f; }
+            else if (lane == 4) { arg = -(sum_blin * inv14) / (1.0f * 1.0f);     wcoef = 1.0f; }
+            else                { arg = -(sum_bang * inv14) / (3.14f * 3.14f);   wcoef = 1.0f; }
+            my_exp_t = dt * wcoef * expf(arg);
+        }
     }
     float t_rpos = __shfl_sync(G1_FULL_MASK, my_exp_t, 0);
     float t_rori = __shfl_sync(G1_FULL_MASK, my_exp_t, 1);
@@ -3001,15 +3041,29 @@ k_kin_bm_obs_rew_indexed_vjp(
     constexpr float inv14 = 1.0f / 14.0f;
     const float dt = cfg.dt;
     float my_c = 0.0f;
+    const float s_sh = cfg.sharp_body_frac;
     if (lane < 6) {
-        float arg = 0.0f, mul = 0.0f;
-        if (lane == 0)      { arg = -(sum_bpos * inv14) / (0.3f * 0.3f);   mul = (-1.0f / (0.3f * 0.3f))   * inv14; }
-        else if (lane == 1) { arg = -(sum_bori * inv14) / (0.4f * 0.4f);   mul = (-1.0f / (0.4f * 0.4f))   * inv14; }
-        else if (lane == 2) { arg = -(sum_blin * inv14) / (1.0f * 1.0f);   mul = (-1.0f / (1.0f * 1.0f))   * inv14; }
-        else if (lane == 3) { arg = -(sum_bang * inv14) / (3.14f * 3.14f); mul = (-1.0f / (3.14f * 3.14f)) * inv14; }
-        else if (lane == 4) { arg = -e_rpos / (0.3f * 0.3f);               mul = (-0.5f / (0.3f * 0.3f)); }
-        else                { arg = -e_rori / (0.4f * 0.4f);               mul = (-0.5f / (0.4f * 0.4f)); }
-        my_c = gr * dt * mul * expf(arg);
+        if (lane == 0 && s_sh > 0.0f) {
+            float mb = sum_bpos * inv14;
+            my_c = gr * dt * inv14 * ((-(1.0f - s_sh) / (0.3f * 0.3f)) * expf(-mb / (0.3f * 0.3f)) + (-s_sh / (0.105f * 0.105f)) * expf(-mb / (0.105f * 0.105f)));
+        } else if (lane == 1 && s_sh > 0.0f) {
+            float mb = sum_bori * inv14;
+            my_c = gr * dt * inv14 * ((-(1.0f - s_sh) / (0.4f * 0.4f)) * expf(-mb / (0.4f * 0.4f)) + (-s_sh / (0.15f * 0.15f)) * expf(-mb / (0.15f * 0.15f)));
+        } else if (lane == 3 && s_sh > 0.0f) {
+            float mb = sum_bang * inv14;
+            my_c = gr * dt * inv14 * ((-(1.0f - s_sh) / (3.14f * 3.14f)) * expf(-mb / (3.14f * 3.14f)) + (-s_sh / (1.2f * 1.2f)) * expf(-mb / (1.2f * 1.2f)));
+        } else if (lane == 5 && s_sh > 0.0f) {
+            my_c = gr * dt * 0.5f * ((-(1.0f - s_sh) / (0.4f * 0.4f)) * expf(-e_rori / (0.4f * 0.4f)) + (-s_sh / (0.15f * 0.15f)) * expf(-e_rori / (0.15f * 0.15f)));
+        } else {
+            float arg = 0.0f, mul = 0.0f;
+            if (lane == 0)      { arg = -(sum_bpos * inv14) / (0.3f * 0.3f);   mul = (-1.0f / (0.3f * 0.3f))   * inv14; }
+            else if (lane == 1) { arg = -(sum_bori * inv14) / (0.4f * 0.4f);   mul = (-1.0f / (0.4f * 0.4f))   * inv14; }
+            else if (lane == 2) { arg = -(sum_blin * inv14) / (1.0f * 1.0f);   mul = (-1.0f / (1.0f * 1.0f))   * inv14; }
+            else if (lane == 3) { arg = -(sum_bang * inv14) / (3.14f * 3.14f); mul = (-1.0f / (3.14f * 3.14f)) * inv14; }
+            else if (lane == 4) { arg = -e_rpos / (0.3f * 0.3f);               mul = (-0.5f / (0.3f * 0.3f)); }
+            else                { arg = -e_rori / (0.4f * 0.4f);               mul = (-0.5f / (0.4f * 0.4f)); }
+            my_c = gr * dt * mul * expf(arg);
+        }
     }
     float c_bpos = __shfl_sync(G1_FULL_MASK, my_c, 0);
     float c_bori = __shfl_sync(G1_FULL_MASK, my_c, 1);

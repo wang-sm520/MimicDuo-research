@@ -2208,7 +2208,9 @@ class G1TrackingTask:
             q_xyzw[:, 6] = q_wxyz[:, 3]
 
         if dr:
-            friction = 0.3 + 0.9 * torch.rand((w,), device=dev)
+            mu_lo = float(getattr(self, "_dr_mu_lo", 0.3))
+            mu_hi = float(getattr(self, "_dr_mu_hi", 1.2))
+            friction = mu_lo + (mu_hi - mu_lo) * torch.rand((w,), device=dev)
             enc_bias = (torch.rand((w, self.nu), device=dev) * 2.0 - 1.0) * 0.01
             com = (torch.rand((w, 3), device=dev) * 2.0 - 1.0) * self._dr_com_lim
         else:

@@ -19,6 +19,15 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import sys as _sys
+import numpy.core as _np_core
+import numpy.core.multiarray as _np_ma
+import numpy.core.numeric as _np_num
+import numpy.core._multiarray_umath as _np_mu
+_sys.modules.setdefault("numpy._core", _np_core)
+_sys.modules.setdefault("numpy._core.multiarray", _np_ma)
+_sys.modules.setdefault("numpy._core.numeric", _np_num)
+_sys.modules.setdefault("numpy._core._multiarray_umath", _np_mu)
 import torch
 
 from g1cuda.task_ops import BM_ANCHOR_K, BM_NUM_BODIES, G1_NQ, G1_NV, G1TaskEngine

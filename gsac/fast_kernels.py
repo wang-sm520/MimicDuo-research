@@ -2783,7 +2783,7 @@ def _eval_lr_schedule(
     lr_mid=0.0,
     lr_mid_step=0,
 ):
-    if lr_mid > 0.0 and lr_mid_step > warmup_steps and decay_start <= 0:
+    if (lr_mid > 0.0) & (lr_mid_step > warmup_steps) & (decay_start <= 0):
         if warmup_steps > 0 and step_i < warmup_steps:
             frac = (step_i + 1).to(tl.float32) / warmup_steps
             lr = lr_init + (lr_peak - lr_init) * frac

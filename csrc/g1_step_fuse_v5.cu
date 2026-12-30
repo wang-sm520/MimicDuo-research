@@ -54,7 +54,9 @@ k_act_to_ctrl_indexed_fwd(
     const float*   __restrict__ ref_qpos_table, // [F, 36]
     float*         __restrict__ out_a_nm,       // [W, 29]
     float*         __restrict__ out_ctrl,       // [W, 29]
-    int32_t*       __restrict__ out_f_next      // [W]
+    int32_t*       __restrict__ out_f_next,     // [W]
+    float*         __restrict__ ctrl_delay_prev = nullptr,
+    const float*   __restrict__ ctrl_delay_d    = nullptr
 ) {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     const int total = num_worlds * G1_NU;
@@ -76,7 +78,15 @@ k_act_to_ctrl_indexed_fwd(
         ? ref_qpos_table[(size_t)fn * G1_NQ + 7 + j]
         : __ldg(&bm->q0[j]);
     const float raw = fmaf(__ldg(&bm->action_scale[j]), a_nm, b);
-    out_ctrl[idx] = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[j])), __ldg(&bm->ctrl_hi[j]));
+    const float ctrl_cmd = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[j])), __ldg(&bm->ctrl_hi[j]));
+    if (ctrl_delay_prev != nullptr && ctrl_delay_d != nullptr) {
+        const float d = __ldg(&ctrl_delay_d[w]);
+        const float c_prev = ctrl_delay_prev[idx];
+        out_ctrl[idx] = fmaf(d, c_prev - ctrl_cmd, ctrl_cmd);
+        ctrl_delay_prev[idx] = ctrl_cmd;
+    } else {
+        out_ctrl[idx] = ctrl_cmd;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -1389,11 +1399,18 @@ extern "C" int g1_launch_step_kin_bm_indexed_v5_fwd(
     }
     const int32_t W = scfg->num_worlds;
     if (W <= 0) return 0;
-    int rc = g1_launch_act_to_ctrl_indexed_fwd(
-        tcfg->bm, W, residual_action, action_range,
-        act_raw, frame_in, ref_last, ref_qpos_table,
-        out_a_nm, out_ctrl, out_f_next, stream
-    );
+    int rc = 0;
+    {
+        const int total = W * G1_NU;
+        const int grid = (total + 255) / 256;
+        step_v5::k_act_to_ctrl_indexed_fwd<<<grid, 256, 0, stream>>>(
+            tcfg->bm, W, residual_action, action_range,
+            act_raw, frame_in, ref_last, ref_qpos_table,
+            out_a_nm, out_ctrl, out_f_next,
+            tcfg->ctrl_delay_prev, tcfg->ctrl_delay_d
+        );
+        rc = (int)cudaGetLastError();
+    }
     if (rc != 0) return rc;
 
     rc = g1_launch_forward_pure(

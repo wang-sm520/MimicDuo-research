@@ -461,7 +461,9 @@ k_bones_step_prep_v5(
     float*         __restrict__ step_bpos,
     float*         __restrict__ step_bquat,
     float*         __restrict__ step_blin,
-    float*         __restrict__ step_bang
+    float*         __restrict__ step_bang,
+    float*         __restrict__ ctrl_delay_prev,
+    const float*   __restrict__ ctrl_delay_d
 ) {
     const int lane = threadIdx.x & 31;
     const int warp = (WPB > 1) ? (threadIdx.x >> 5) : 0;
@@ -512,7 +514,15 @@ k_bones_step_prep_v5(
         out_a_nm[ab] = a_nm;
         const float b = (residual_action != 0) ? qj : __ldg(&bm->q0[lane]);
         const float raw = fmaf(__ldg(&bm->action_scale[lane]), a_nm, b);
-        out_ctrl[ab] = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[lane])), __ldg(&bm->ctrl_hi[lane]));
+        const float ctrl_cmd = fminf(fmaxf(raw, __ldg(&bm->ctrl_lo[lane])), __ldg(&bm->ctrl_hi[lane]));
+        if (ctrl_delay_prev != nullptr && ctrl_delay_d != nullptr) {
+            const float d = __ldg(&ctrl_delay_d[w]);
+            const float c_prev = ctrl_delay_prev[ab];
+            out_ctrl[ab] = fmaf(d, c_prev - ctrl_cmd, ctrl_cmd);
+            ctrl_delay_prev[ab] = ctrl_cmd;
+        } else {
+            out_ctrl[ab] = ctrl_cmd;
+        }
 
         step_qpos_2w[(size_t)w * G1_NQ + 7 + lane] = qj;
         step_qpos_2w[(size_t)(num_worlds + w) * G1_NQ + 7 + lane] = ref_load(prow, 7 + lane);
@@ -1521,14 +1531,16 @@ extern "C" int g1_launch_bones_step_kin_bm_v5_fwd(
             scfg->model, tcfg->bm, W, residual_action, action_range, tcfg->anchor_pelvis,
             act_raw, frame_in, ref_last, reinterpret_cast<const __half*>(bones_ref_table),
             out_a_nm, out_ctrl, out_f_next,
-            step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang
+            step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang,
+            tcfg->ctrl_delay_prev, tcfg->ctrl_delay_d
         );
     } else {
         bones_fk::k_bones_step_prep_v5<float, PREP_WPB><<<prep_grid, 32 * PREP_WPB, 0, stream>>>(
             scfg->model, tcfg->bm, W, residual_action, action_range, tcfg->anchor_pelvis,
             act_raw, frame_in, ref_last, reinterpret_cast<const float*>(bones_ref_table),
             out_a_nm, out_ctrl, out_f_next,
-            step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang
+            step_qpos_2w, step_bpos, step_bquat, step_blin, step_bang,
+            tcfg->ctrl_delay_prev, tcfg->ctrl_delay_d
         );
     }
     cudaError_t ce = cudaGetLastError();

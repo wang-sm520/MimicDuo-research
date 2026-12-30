@@ -178,8 +178,12 @@ struct alignas(16) G1SimConfig {
     float              _pad1;
     const G1CudaModel* model;                  // per-engine device G1CudaModel* (L1/RO-cached)
     uint32_t*          stats_counters;         // optional [4] device uint32: [nonconv, failed, con_overflow, substeps]
+    const float*       kp_scale_buf;           // optional [W, 29] per-world PD kp multiplier (nullptr=1.0)
+    const float*       kd_scale_buf;           // optional [W, 29] per-world PD kd multiplier (nullptr=1.0)
+    const float*       mass_add_buf;           // optional [W] torso_link mass delta kg + proportional inertia (nullptr=0.0)
+    const float*       _dr_pad0;               // reserved 16-byte alignment pad
 };
-static_assert(sizeof(G1SimConfig) == 64, "G1SimConfig must be 64 bytes");
+static_assert(sizeof(G1SimConfig) == 96, "G1SimConfig must be 96 bytes");
 
 // Runtime adjoint configuration (64 B, 16-byte aligned)
 struct alignas(16) G1AdjConfig {
@@ -197,8 +201,12 @@ struct alignas(16) G1AdjConfig {
     int32_t            allow_nonconv;          // 0 = fail-closed on G1_FLAG_NONCONV (default!), 1 = legacy opt-out
     const G1CudaModel* model;                  // per-engine device G1CudaModel* (L1/RO-cached)
     uint8_t*           adj_failed_out;         // optional default [W] adj_failed buffer when launch arg is nullptr
+    const float*       kp_scale_buf;           // optional [W, 29] per-world PD kp multiplier (nullptr=1.0)
+    const float*       kd_scale_buf;           // optional [W, 29] per-world PD kd multiplier (nullptr=1.0)
+    const float*       mass_add_buf;           // optional [W] torso_link mass delta kg + proportional inertia (nullptr=0.0)
+    const float*       _dr_pad0;               // reserved 16-byte alignment pad
 };
-static_assert(sizeof(G1AdjConfig) == 64, "G1AdjConfig must be 64 bytes");
+static_assert(sizeof(G1AdjConfig) == 96, "G1AdjConfig must be 96 bytes");
 
 // Ultra-compact per-substep tape record for exact analytical SPD IFT adjoint (576 B / world / substep!)
 // 4 substeps x 4096 worlds x 576 B = 9.4 MB -> fits 100% inside RTX 4090 72 MB L2 cache!

@@ -1161,11 +1161,18 @@ k_g1_adjoint_t(
         : v3_zero();
     const float mu_robot = (mu_robot_buf != nullptr) ? mu_robot_buf[world] : -1.0f;
 
+    const float mass_add_reg = (acfg.mass_add_buf != nullptr && lane == __ldg(&model->torso_body_idx))
+        ? acfg.mass_add_buf[world]
+        : 0.0f;
+
     // Preload actuator constants into registers (lanes 0..28)
     float my_kp = 0.0f, my_ceff = 0.0f, my_fmax = 1.0f;
     if (lane < G1_NU) {
         my_kp   = __ldg(&model->act_kp[lane]);
-        my_ceff = fmaxf(__ldg(&model->act_kv[lane]) + ((acfg.use_implicit_stiffness != 0) ? (h * my_kp) : 0.0f), 1e-6f);
+        float my_kv = __ldg(&model->act_kv[lane]);
+        if (acfg.kp_scale_buf != nullptr) my_kp *= acfg.kp_scale_buf[u_base + lane];
+        if (acfg.kd_scale_buf != nullptr) my_kv *= acfg.kd_scale_buf[u_base + lane];
+        my_ceff = fmaxf(my_kv + ((acfg.use_implicit_stiffness != 0) ? (h * my_kp) : 0.0f), 1e-6f);
         my_fmax = fmaxf(fabsf(__ldg(&model->act_fmax[lane])), 1e-6f);
     }
     adj_syncwarp();
@@ -1350,10 +1357,15 @@ k_g1_adjoint_t(
         // B2b: World-Frame CRBA Spatial Inertia -> exact 341-nnz tree-packed s.u.b2.K_nz!
         // (ZERO syncwarp between B2a & B2b: consumes my_Q, my_X, O_loc_b2 directly from registers!)
         if (lane < G1_NB) {
-            float m = __ldg(&model->mass[lane]);
+            float m0 = __ldg(&model->mass[lane]);
+            float m = (mass_add_reg != 0.0f) ? fmaxf(m0 + mass_add_reg, 0.5f) : m0;
             float4 cl = g1_ldg_f4(&model->com_local[lane]);
             float3 com_b = v3_add(v3_make(cl.x, cl.y, cl.z), com_off_reg);
             float4 dI = g1_ldg_f4(&model->diag_inertia[lane]);
+            if (mass_add_reg != 0.0f) {
+                float isc = m / m0;
+                dI.x *= isc; dI.y *= isc; dI.z *= isc;
+            }
             float4 iq = g1_ldg_f4(&model->iquat[lane]);
             float* J_dst = (lane == 0) ? s.mu : s.u.b2.js.J[lane - 1];
             g1_body_spatial_inertia(
@@ -2206,10 +2218,15 @@ k_g1_adjoint_t(
         float3 b4_bW = v3_zero(), b4_tb = v3_zero(), b4_dX = v3_zero();
         float4 b4_Q0 = make_float4(0.0f, 0.0f, 0.0f, 1.0f);
         if (lane < G1_NB) {
-            float m = __ldg(&model->mass[lane]);
+            float m0 = __ldg(&model->mass[lane]);
+            float m = (mass_add_reg != 0.0f) ? fmaxf(m0 + mass_add_reg, 0.5f) : m0;
             float4 cl = g1_ldg_f4(&model->com_local[lane]);
             float3 com_b = v3_add(v3_make(cl.x, cl.y, cl.z), com_off_reg);
             float4 dI = g1_ldg_f4(&model->diag_inertia[lane]);
+            if (mass_add_reg != 0.0f) {
+                float isc = m / m0;
+                dI.x *= isc; dI.y *= isc; dI.z *= isc;
+            }
             float4 iq = g1_ldg_f4(&model->iquat[lane]);
             float3 diag_I = v3_make(dI.x, dI.y, dI.z);
             float4 Qb = *reinterpret_cast<const float4*>(s.Q_bWl[lane]);

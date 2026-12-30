@@ -1060,15 +1060,26 @@ k_g1_forward_t(
         float J_reg[10];
         float3 Fb_reg = v3_zero(), Nb_reg = v3_zero();
         if (lane < G1_NB) {
-            float m = __ldg(&model->mass[lane]);
+            float m0 = __ldg(&model->mass[lane]);
+            float m = m0;
             float4 cl = g1_ldg_f4(&model->com_local[lane]);
             float3 com_b = v3_make(cl.x, cl.y, cl.z);
-            if (com_off_buf != nullptr && lane == __ldg(&model->torso_body_idx)) {
-                com_b.x += com_off_buf[(size_t)world * 3 + 0];
-                com_b.y += com_off_buf[(size_t)world * 3 + 1];
-                com_b.z += com_off_buf[(size_t)world * 3 + 2];
-            }
             float4 dI = g1_ldg_f4(&model->diag_inertia[lane]);
+            if (lane == __ldg(&model->torso_body_idx)) {
+                if (com_off_buf != nullptr) {
+                    com_b.x += com_off_buf[(size_t)world * 3 + 0];
+                    com_b.y += com_off_buf[(size_t)world * 3 + 1];
+                    com_b.z += com_off_buf[(size_t)world * 3 + 2];
+                }
+                if (cfg.mass_add_buf != nullptr) {
+                    float dm = cfg.mass_add_buf[world];
+                    if (dm != 0.0f) {
+                        m = fmaxf(m0 + dm, 0.5f);
+                        float isc = m / m0;
+                        dI.x *= isc; dI.y *= isc; dI.z *= isc;
+                    }
+                }
+            }
             float4 iq = g1_ldg_f4(&model->iquat[lane]);
             float4 Qb = make_float4(s.u.p1.fk.Q[lane][0], s.u.p1.fk.Q[lane][1], s.u.p1.fk.Q[lane][2], s.u.p1.fk.Q[lane][3]);
             float3 Xb = v3_make(s.X[lane][0], s.X[lane][1], s.X[lane][2]);
@@ -1320,7 +1331,10 @@ k_g1_forward_t(
         int my_diag_slot = 0;
         if (lane < G1_NU) {
             float kp = __ldg(&model->act_kp[lane]);
-            float ce = fmaxf(__ldg(&model->act_kv[lane]) + ((cfg.use_implicit_stiffness != 0) ? (h * kp) : 0.0f), 1e-6f);
+            float kv = __ldg(&model->act_kv[lane]);
+            if (cfg.kp_scale_buf != nullptr) kp *= cfg.kp_scale_buf[u_base + lane];
+            if (cfg.kd_scale_buf != nullptr) kv *= cfg.kd_scale_buf[u_base + lane];
+            float ce = fmaxf(kv + ((cfg.use_implicit_stiffness != 0) ? (h * kp) : 0.0f), 1e-6f);
             my_alpha = h * ce;
             my_lo    = h * __ldg(&model->act_fmin[lane]);
             my_hi    = h * __ldg(&model->act_fmax[lane]);

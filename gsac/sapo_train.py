@@ -32,6 +32,15 @@ from typing import Any
 _MODULE_START_EPOCH: float = time.time()
 
 import numpy as np
+import sys as _sys
+import numpy.core as _np_core
+import numpy.core.multiarray as _np_ma
+import numpy.core.numeric as _np_num
+import numpy.core._multiarray_umath as _np_mu
+_sys.modules.setdefault("numpy._core", _np_core)
+_sys.modules.setdefault("numpy._core.multiarray", _np_ma)
+_sys.modules.setdefault("numpy._core.numeric", _np_num)
+_sys.modules.setdefault("numpy._core._multiarray_umath", _np_mu)
 import torch
 import triton
 import triton.language as tl
@@ -223,7 +232,7 @@ def _fill_mid_hist_bones_kernel(
     lag = (H_HIST - 1) - h_idx.to(tl.int32)
     f_h = tl.maximum(c_start, fr - lag).to(tl.int64)
 
-    add_noise = OBS_NOISE and (w >= CLEAN_N)
+    add_noise = (w >= CLEAN_N) if OBS_NOISE else False
     seed = tl.load(RNG_ptr).to(tl.int64) if OBS_NOISE else tl.full((), 0, tl.int64)
 
     o32 = tl.arange(0, 32)
@@ -327,7 +336,7 @@ def _fused_reset_aobs_pack_kernel(
 ):
     lw = tl.program_id(0).to(tl.int64)
     abs_w = lw + W_OFF
-    add_noise = OBS_NOISE and (abs_w >= CLEAN_N)
+    add_noise = (abs_w >= CLEAN_N) if OBS_NOISE else False
     seed = (tl.load(RNG_ptr).to(tl.int64) + 17) if OBS_NOISE else tl.full((), 0, tl.int64)
     scale_u = 2.0 / 16777216.0
 
@@ -396,7 +405,7 @@ def _merge_oracle_ema_flags_kernel(
     w = S_DIRTY + i
     is_ema = (tl.load(EMA_OVER_ptr + w) != 0) if HAS_EMA else tl.full((), 0, tl.int1)
     br_idx = w - BR_START
-    in_br = HAS_ORACLE and (br_idx >= 0) and (br_idx < W_BR)
+    in_br = ((br_idx >= 0) & (br_idx < W_BR)) if HAS_ORACLE else tl.full((), 0, tl.int1)
     is_br_raw = (tl.load(BR_VALID_ptr + br_idx) != 0) if in_br else tl.full((), 0, tl.int1)
     is_br_only = is_br_raw & (~is_ema)
     if in_br:
@@ -570,6 +579,9 @@ class SAPOTrainer:
         self.w_action_rate = float(getattr(args, "w_action_rate", -0.1))
         self.w_action_acc = float(getattr(args, "w_action_acc", 0.0))
         self.use_action_acc = self.w_action_acc != 0.0
+        self.sharp_body_frac = float(getattr(args, "sharp_body_frac", 0.0))
+        self.task._dr_mu_lo = float(getattr(args, "dr_mu_lo", 0.3))
+        self.task._dr_mu_hi = float(getattr(args, "dr_mu_hi", 1.2))
         task_kw = dict(
             substeps=args.g1_substeps,
             dt=args.g1_dt,
@@ -585,6 +597,7 @@ class SAPOTrainer:
             action_rate_setpoint=True,
             w_action_rate=self.w_action_rate,
             w_action_acc=self.w_action_acc,
+            sharp_body_frac=self.sharp_body_frac,
             tp_w=tp_w,
             tp_dz0=tp_dz0,
             tp_dtilt0=tp_dg0,
@@ -603,6 +616,55 @@ class SAPOTrainer:
         )
         self.sim = G1TaskEngine(self.w, max_horizon=self.h_max, **task_kw)
         self.sim.warmup()
+        self.dr_kp_lo = float(getattr(args, "dr_kp_lo", 1.0))
+        self.dr_kp_hi = float(getattr(args, "dr_kp_hi", 1.0))
+        self.dr_kd_lo = float(getattr(args, "dr_kd_lo", 1.0))
+        self.dr_kd_hi = float(getattr(args, "dr_kd_hi", 1.0))
+        self.dr_mass_lo = float(getattr(args, "dr_mass_lo", 0.0))
+        self.dr_mass_hi = float(getattr(args, "dr_mass_hi", 0.0))
+        _dr_on = not bool(getattr(args, "no_dr", False))
+        self.use_dr_kp = _dr_on and (abs(self.dr_kp_lo - 1.0) > 1e-6 or abs(self.dr_kp_hi - 1.0) > 1e-6)
+        self.use_dr_kd = _dr_on and (abs(self.dr_kd_lo - 1.0) > 1e-6 or abs(self.dr_kd_hi - 1.0) > 1e-6)
+        self.use_dr_mass = _dr_on and (abs(self.dr_mass_lo) > 1e-6 or abs(self.dr_mass_hi) > 1e-6)
+        self._dr_kp_buf = torch.ones((self.w, G1_NU), dtype=torch.float32, device=dev) if self.use_dr_kp else None
+        self._dr_kd_buf = torch.ones((self.w, G1_NU), dtype=torch.float32, device=dev) if self.use_dr_kd else None
+        self._dr_mass_buf = torch.zeros((self.w,), dtype=torch.float32, device=dev) if self.use_dr_mass else None
+        if self._dr_kp_buf is not None:
+            self.sim.set_kp_scale(self._dr_kp_buf)
+        if self._dr_kd_buf is not None:
+            self.sim.set_kd_scale(self._dr_kd_buf)
+        if self._dr_mass_buf is not None:
+            self.sim.set_torso_mass_add(self._dr_mass_buf)
+
+        self.dr_delay_prob = float(getattr(args, "dr_delay_prob", 0.0)) if _dr_on else 0.0
+        self.dr_delay_max = float(getattr(args, "dr_delay_max", 0.0)) if _dr_on else 0.0
+        self.dr_delay_start_iter = int(getattr(args, "dr_delay_start_iter", 0))
+        self.dr_delay_ramp_iters = int(getattr(args, "dr_delay_ramp_iters", 0))
+        self.dr_delay_discrete = bool(getattr(args, "dr_delay_discrete", False))
+        self.use_dr_delay = (self.dr_delay_prob > 0.0) and (self.dr_delay_max > 0.0)
+        self._dr_delay_d = torch.zeros((self.w, 1), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._dr_delay_scale_t = torch.tensor(
+            [1.0 if (self.use_dr_delay and self.dr_delay_start_iter <= 0 and self.dr_delay_ramp_iters <= 0) else 0.0],
+            dtype=torch.float32, device=dev,
+        )
+        self._ctrl_delay_prev = torch.zeros((self.w, G1_NU), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._ctrl_delay_tmp = torch.empty((self.w, G1_NU), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._d_eff_buf = torch.zeros((self.w, 1), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._zero_d_eff = torch.zeros((self.w, 1), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._gctrl_delay_carry = torch.zeros((self.w, G1_NU), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._gctrl_delay_out = torch.empty((self.w, G1_NU), dtype=torch.float32, device=dev) if self.use_dr_delay else None
+        self._dr_need_resample = torch.ones((self.w,), dtype=torch.bool, device=dev)
+
+        self.dr_mid_push_prob = float(getattr(args, "dr_mid_push_prob", 0.0)) if _dr_on else 0.0
+        self.dr_mid_push_xy = float(getattr(args, "dr_mid_push_xy", 0.0))
+        self.dr_mid_push_ang = float(getattr(args, "dr_mid_push_ang", 0.0))
+        self.dr_mid_push_start_iter = int(getattr(args, "dr_mid_push_start_iter", 0))
+        self.dr_mid_push_ramp_iters = int(getattr(args, "dr_mid_push_ramp_iters", 0))
+        self.use_dr_mid_push = (self.dr_mid_push_prob > 0.0) and (self.dr_mid_push_xy > 0.0 or self.dr_mid_push_ang > 0.0)
+        self._mid_push_scale_t = torch.tensor(
+            [1.0 if (self.use_dr_mid_push and self.dr_mid_push_start_iter <= 0 and self.dr_mid_push_ramp_iters <= 0) else 0.0],
+            dtype=torch.float32, device=dev,
+        )
         if self.is_bones and self.bones_lib is not None:
             self.bones_lib.bind_engine(self.sim)
 
@@ -677,6 +739,19 @@ class SAPOTrainer:
             for p in self.eval_actor_mod.parameters():
                 p.requires_grad_(False)
 
+        _init_ckpt_path = str(getattr(args, "init_ckpt", "") or "").strip()
+        _init_ckpt = None
+        if _init_ckpt_path:
+            _init_ckpt = torch.load(_init_ckpt_path, map_location="cpu", weights_only=False)
+            self.actor_mod.load_state_dict(_init_ckpt["actor"], strict=True)
+            if self.eval_actor_mod is not None:
+                _ea_sd = _init_ckpt.get("eval_actor") or _init_ckpt["actor"]
+                self.eval_actor_mod.load_state_dict(_ea_sd, strict=True)
+            if self.actor_obs_norm is not None and _init_ckpt.get("actor_obs_norm") is not None:
+                self.actor_obs_norm.load_state_dict(_init_ckpt["actor_obs_norm"])
+            if self.critic_obs_norm is not None and _init_ckpt.get("critic_obs_norm") is not None:
+                self.critic_obs_norm.load_state_dict(_init_ckpt["critic_obs_norm"])
+
         self.action_range = float(self.task.action_range)
         self.critic_dist = str(getattr(args, "critic_dist", "scalar_huber"))
         self.scalar_huber_delta = float(getattr(args, "scalar_huber_delta", 1.0))
@@ -696,7 +771,7 @@ class SAPOTrainer:
         self.fast_actor = FastActor(
             self.actor_mod,
             eval_actor=self.eval_actor_mod,
-            lr_init=args.lr_actor,
+            lr_init=(0.0 if (_init_ckpt is not None and int(args.lr_warmup_iters) > 0) else args.lr_actor),
             lr_peak=args.lr_actor,
             lr_end=args.lr_actor_end,
             warmup_steps=args.lr_warmup_iters,
@@ -747,6 +822,8 @@ class SAPOTrainer:
             zero_init_head=args.zero_init_critic_head,
             device=dev,
         ).to(dev)
+        if _init_ckpt is not None and _init_ckpt.get("critic") is not None:
+            self.v_mod.load_state_dict(_init_ckpt["critic"], strict=True)
         self.target_v_mod = copy.deepcopy(self.v_mod).to(dev)
         self.target_v_mod.eval()
         for p in self.target_v_mod.parameters():
@@ -756,7 +833,7 @@ class SAPOTrainer:
         self.fast_v = FastDoubleCritic(
             self.v_mod,
             self.target_v_mod,
-            lr_init=args.lr_critic,
+            lr_init=(0.25 * args.lr_critic if (_init_ckpt is not None and int(args.lr_warmup_iters) > 0) else args.lr_critic),
             lr_peak=args.lr_critic,
             lr_end=args.lr_critic_end,
             warmup_steps=args.lr_warmup_iters * crit_step_mult,
@@ -790,6 +867,20 @@ class SAPOTrainer:
         self.target_entropy = resolve_target_entropy(self.task.action_dim, args.target_sigma)
         self.log_temp_t = torch.tensor([math.log(max(args.temp_init, 1e-6))], dtype=torch.float32, device=dev)
         self.alpha_t = torch.tensor([max(args.temp_init, 1e-6)], dtype=torch.float32, device=dev)
+        if _init_ckpt is not None:
+            if _init_ckpt.get("log_temp") is not None:
+                _lt = float(_init_ckpt["log_temp"])
+                self.log_temp_t.fill_(_lt)
+                self.alpha_t.fill_(math.exp(_lt))
+            _ac = float(self.actor_obs_norm.count.item()) if self.actor_obs_norm is not None else 0.0
+            _cc = float(self.critic_obs_norm.count.item()) if self.critic_obs_norm is not None else 0.0
+            _has_c = int(_init_ckpt.get("critic") is not None)
+            print(
+                f"[MimicDuo] Warm-started from --init-ckpt={_init_ckpt_path} "
+                f"(actor+eval_actor+critic={_has_c}, "
+                f"aNorm_c={_ac:.2e}, cNorm_c={_cc:.2e}, alpha={float(self.alpha_t.item()):.5f})",
+                flush=True,
+            )
         self.temp_m_t = torch.zeros((1,), dtype=torch.float32, device=dev)
         self.temp_v_t = torch.zeros((1,), dtype=torch.float32, device=dev)
         self.temp_step_t = torch.zeros((1,), dtype=torch.int32, device=dev)
@@ -1137,6 +1228,9 @@ class SAPOTrainer:
         self.frame_buf_all = torch.empty((hmax + 1, w), dtype=torch.int32, device=dev)
         self.ep_buf_all = torch.empty((hmax + 1, w), dtype=torch.int32, device=dev)
         self.fresh_buf_all = torch.empty((hmax + 1, w), dtype=torch.uint8, device=dev)
+        self._delay_first_buf = (
+            torch.ones((hmax + 1, w, 1), dtype=torch.bool, device=dev) if self.use_dr_delay else None
+        )
         self.fric_buf_all = torch.empty((hmax + 1, w), dtype=torch.float32, device=dev)
         self.enc_buf_all = torch.empty((hmax + 1, w, G1_NU), dtype=torch.float32, device=dev)
         self.com_buf_all = torch.empty((hmax + 1, w, 3), dtype=torch.float32, device=dev)
@@ -1892,6 +1986,9 @@ class SAPOTrainer:
         self.frame_buf[h].copy_(self.frame_buf[0])
         self.ep_buf[h].copy_(self.ep_buf[0])
         self.fresh_buf[h].copy_(self.fresh_buf[0])
+        if self._delay_first_buf is not None:
+            self._delay_first_buf[0].fill_(True)
+            self._delay_first_buf[h].fill_(True)
         self.fric_buf[h].copy_(self.fric_buf[0])
         self.enc_buf[h].copy_(self.enc_buf[0])
         self.com_buf[h].copy_(self.com_buf[0])
@@ -2038,6 +2135,9 @@ class SAPOTrainer:
             self.aobs_all[0].copy_(self.aobs_all[h])
             self.cobs_all[0].copy_(self.cobs_all[h])
 
+        if self._delay_first_buf is not None:
+            self._delay_first_buf[0].copy_(self._delay_first_buf[h])
+
         # 0a.5 + 0a.6 Merged (K3.3): OracleBranch Injection + EMAStream Start Mixing
         has_ora = self.oracle_mgr is not None
         has_ema = self.ema_stream is not None
@@ -2169,6 +2269,47 @@ class SAPOTrainer:
                             torch.where(ema_over, self._neg1_w, self.failure_curr.env_rev_target, out=self.failure_curr.env_rev_target)
                         torch.where(em_d.unsqueeze(-1), self.rst_cobs[:n_dirty], self.cobs_all[0][sl_d], out=self.cobs_all[0][sl_d])
 
+        # 0a.7 Resample S2R per-world physics/delay DR for worlds that reset in previous rollout (CUDA-Graph-safe)
+        if self.use_dr_kp or self.use_dr_kd or self.use_dr_mass or self.use_dr_delay:
+            res_m = self._dr_need_resample | (self.fresh_buf[0] > 0)
+            if self.clean_n > 0:
+                res_m = res_m.clone()
+                res_m[: self.clean_n] = False
+            res_m2 = res_m.unsqueeze(-1)
+            if self._dr_kp_buf is not None:
+                kp_s = self.dr_kp_lo + (self.dr_kp_hi - self.dr_kp_lo) * torch.rand((w, G1_NU), device=dev)
+                torch.where(res_m2, kp_s, self._dr_kp_buf, out=self._dr_kp_buf)
+                if self.clean_n > 0:
+                    self._dr_kp_buf[: self.clean_n].fill_(1.0)
+            if self._dr_kd_buf is not None:
+                kd_s = self.dr_kd_lo + (self.dr_kd_hi - self.dr_kd_lo) * torch.rand((w, G1_NU), device=dev)
+                torch.where(res_m2, kd_s, self._dr_kd_buf, out=self._dr_kd_buf)
+                if self.clean_n > 0:
+                    self._dr_kd_buf[: self.clean_n].fill_(1.0)
+            if self._dr_mass_buf is not None:
+                ma_s = self.dr_mass_lo + (self.dr_mass_hi - self.dr_mass_lo) * torch.rand((w,), device=dev)
+                torch.where(res_m, ma_s, self._dr_mass_buf, out=self._dr_mass_buf)
+                if self.clean_n > 0:
+                    self._dr_mass_buf[: self.clean_n].zero_()
+            if self._dr_delay_d is not None:
+                if self.dr_delay_discrete:
+                    d_s = (torch.rand((w, 1), device=dev) < (self.dr_delay_prob * self._dr_delay_scale_t)).float()
+                else:
+                    dm_on = (torch.rand((w, 1), device=dev) < self.dr_delay_prob).float()
+                    d_s = dm_on * (self.dr_delay_max * torch.rand((w, 1), device=dev))
+                torch.where(res_m2, d_s, self._dr_delay_d, out=self._dr_delay_d)
+                if self.clean_n > 0:
+                    self._dr_delay_d[: self.clean_n].zero_()
+        if self._delay_first_buf is not None:
+            self._delay_first_buf[0].logical_or_((self.fresh_buf[0] > 0).unsqueeze(-1))
+            if has_ora or has_ema:
+                ov_m = torch.zeros((w,), dtype=torch.bool, device=dev)
+                if has_ora and self.oracle_mgr is not None and br_valid is not None:
+                    ov_m[self.oracle_mgr.branch_slice] |= br_valid
+                if has_ema and ema_over is not None:
+                    ov_m |= ema_over
+                self._delay_first_buf[0].logical_or_(ov_m.unsqueeze(-1))
+
         # 0b. Pre-sample 1 reset pool per rollout (overlapped on stream_aux with k=0 forward)
         use_fwd_fuse = bool(self.use_v5_fwd_fuse)
         use_bwd_fuse = bool(self.use_v5_bwd_fuse)
@@ -2271,12 +2412,39 @@ class SAPOTrainer:
                         ref_qd_p = self.task.ref_qvel[f_n_prior.long(), 6:35]
                     torch.add(act_k, ref_qd_p * self._prior_vel_coeff_act.unsqueeze(0), out=self._act_exec_buf)
                 act_k = self._act_exec_buf
+            _use_ctrl_delay = (
+                self.use_dr_delay
+                and self._dr_delay_d is not None
+                and self._ctrl_delay_prev is not None
+                and self._d_eff_buf is not None
+                and self._zero_d_eff is not None
+                and self._delay_first_buf is not None
+            )
+            if _use_ctrl_delay:
+                torch.where(self._delay_first_buf[k], self._zero_d_eff, self._dr_delay_d, out=self._d_eff_buf)
+                if not self.dr_delay_discrete:
+                    self._d_eff_buf.mul_(self._dr_delay_scale_t)
+            if self.use_dr_mid_push:
+                mp_m = (torch.rand((w,), device=dev) < self.dr_mid_push_prob) & (self.fresh_buf[k] == 0)
+                if self.clean_n > 0:
+                    mp_m[: self.clean_n] = False
+                mp_s = mp_m.float().unsqueeze(-1) * self._mid_push_scale_t
+                if self.dr_mid_push_xy > 0.0:
+                    dv_xy = (torch.rand((w, 2), device=dev) * 2.0 - 1.0) * (self.dr_mid_push_xy * mp_s)
+                    self.v_buf[k][:, 0:2].add_(dv_xy)
+                if self.dr_mid_push_ang > 0.0:
+                    dw_rp = (torch.rand((w, 2), device=dev) * 2.0 - 1.0) * (self.dr_mid_push_ang * mp_s)
+                    self.v_buf[k][:, 3:5].add_(dw_rp)
             self.logp_all[k].copy_(logp_k)
             tape_k = sim._get_tape_buf(w, k, dev)
             mb_ptr = _ptr(self.mberr_post) if self.mberr_post is not None else ctypes.c_void_p(0)
             tcfg_fwd = (
-                sim._make_task_cfg(prev2_action=self.pa2_buf[k])
-                if self.pa2_buf is not None
+                sim._make_task_cfg(
+                    prev2_action=self.pa2_buf[k] if self.pa2_buf is not None else None,
+                    ctrl_delay_prev=self._ctrl_delay_prev if _use_ctrl_delay else None,
+                    ctrl_delay_d=self._d_eff_buf if _use_ctrl_delay else None,
+                )
+                if (self.pa2_buf is not None or _use_ctrl_delay)
                 else tcfg
             )
 
@@ -2454,6 +2622,10 @@ class SAPOTrainer:
                     ic_p = _ptr(self.frame_post[k])
                     ip_p = _ptr(self.frame_buf[k])
 
+                if _use_ctrl_delay and self._ctrl_delay_prev is not None and self._ctrl_delay_tmp is not None and self._d_eff_buf is not None:
+                    self._ctrl_delay_tmp.copy_(self.ctrl_buf[k])
+                    torch.lerp(self._ctrl_delay_tmp, self._ctrl_delay_prev, self._d_eff_buf, out=self.ctrl_buf[k])
+                    self._ctrl_delay_prev.copy_(self._ctrl_delay_tmp)
                 rc = sim._lib.g1_launch_step_kin_bm_indexed_v4_fwd(
                     ctypes.byref(scfg), ctypes.byref(tcfg_fwd), with_tp,
                     _ptr(self.q_buf[k]), _ptr(self.v_buf[k]), _ptr(self.ws_buf[k]),
@@ -2529,6 +2701,12 @@ class SAPOTrainer:
 
             if self.pa2_buf is not None:
                 torch.where(self.done_all[k].unsqueeze(-1), rst_pa, self.pa_buf[k], out=self.pa2_buf[k + 1])
+            if self._delay_first_buf is not None:
+                torch.logical_or(
+                    self.done_all[k].unsqueeze(-1),
+                    (self.fresh_buf[k + 1] > 0).unsqueeze(-1),
+                    out=self._delay_first_buf[k + 1],
+                )
 
             # KDA-v2: Fork Target-V mid Chunk A (cobs_all[1:_vmid_split]) onto stream_crit
             # immediately once ready so stream_crit fills the t=11..16ms idle gap!
@@ -2840,6 +3018,30 @@ class SAPOTrainer:
             if self.gpa2_carry is not None and k < h - 1:
                 self.gpa_bm.add_(self.gpa2_carry)
 
+            if (
+                self.use_dr_delay
+                and self._dr_delay_d is not None
+                and self._gctrl_delay_carry is not None
+                and self._gctrl_delay_out is not None
+                and self._d_eff_buf is not None
+                and self._zero_d_eff is not None
+                and self._delay_first_buf is not None
+            ):
+                if k == h - 1:
+                    self._gctrl_delay_carry.zero_()
+                torch.where(self._delay_first_buf[k], self._zero_d_eff, self._dr_delay_d, out=self._d_eff_buf)
+                if not self.dr_delay_discrete:
+                    self._d_eff_buf.mul_(self._dr_delay_scale_t)
+                torch.mul(self.gctrl, 1.0 - self._d_eff_buf, out=self._gctrl_delay_out)
+                self._gctrl_delay_out.add_(self._gctrl_delay_carry)
+                if k > 0:
+                    torch.mul(
+                        self.gctrl,
+                        (float(gam) * (~self.done_all[k - 1]).float().unsqueeze(-1)) * self._d_eff_buf,
+                        out=self._gctrl_delay_carry,
+                    )
+                self.gctrl.copy_(self._gctrl_delay_out)
+
             if use_bwd_fuse:
                 bargs = _BwdCtrlRmsArgs(
                     num_worlds=w, residual_action=int(sim.residual_action),
@@ -2867,16 +3069,17 @@ class SAPOTrainer:
 
                 if self.clean_n > 0:
                     self.d_logp_k[: self.clean_n].zero_()
+                ga_actor_k = self.ga_phys_k
                 if self._use_deferred_actor_dw:
                     self.fast_actor.sample_bwd(
-                        self.ga_phys_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
+                        ga_actor_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
                         deterministic=False, do_dw=True, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
                         defer_dw=True, step_idx=k, dw_weight=(gam ** k), is_first_deferred=(k == h - 1),
                     )
                 else:
                     self.fast_actor.pack.g_fp32.mul_(gam)
                     self.fast_actor.sample_bwd(
-                        self.ga_phys_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
+                        ga_actor_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
                         deterministic=False, do_dw=True, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
                     )
 
@@ -2940,16 +3143,17 @@ class SAPOTrainer:
             torch.mul(fin_pk.float(), -alpha_f, out=self.d_logp_k)
             if self.clean_n > 0:
                 self.d_logp_k[: self.clean_n].zero_()
+            ga_actor_k = self.ga_phys_k
             if self._use_deferred_actor_dw:
                 self.fast_actor.sample_bwd(
-                    self.ga_phys_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
+                    ga_actor_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
                     deterministic=False, do_dw=True, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
                     defer_dw=True, step_idx=k, dw_weight=(gam ** k), is_first_deferred=(k == h - 1),
                 )
             else:
                 self.fast_actor.pack.g_fp32.mul_(gam)
                 self.fast_actor.sample_bwd(
-                    self.ga_phys_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
+                    ga_actor_k, self.d_logp_k, self.eps_buf[k], self.actor_ws[k],
                     deterministic=False, do_dw=True, d_obs_out=(self.d_aobs_k if k > 0 else None), use_snapshot=False,
                 )
 
@@ -3011,6 +3215,8 @@ class SAPOTrainer:
         gn_raw = torch.linalg.norm(self.fast_actor.pack.g_fp32)
         self.phys_gnorm_out.copy_(gn_raw)
 
+        if self.use_dr_kp or self.use_dr_kd or self.use_dr_mass or self.use_dr_delay:
+            torch.any(self.done_all[:h], dim=0, out=self._dr_need_resample)
         if apply_actor_step:
             bad_a = (~torch.isfinite(gn_raw)) | (self.phys_w_sum < 0.5)
             if self.actor_grad_clip > 0.0:
@@ -3288,6 +3494,8 @@ class SAPOTrainer:
             self.frame_buf[new_h].copy_(self.frame_buf[old_h])
             self.ep_buf[new_h].copy_(self.ep_buf[old_h])
             self.fresh_buf[new_h].copy_(self.fresh_buf[old_h])
+            if self._delay_first_buf is not None:
+                self._delay_first_buf[new_h].copy_(self._delay_first_buf[old_h])
             self.fric_buf[new_h].copy_(self.fric_buf[old_h])
             self.enc_buf[new_h].copy_(self.enc_buf[old_h])
             self.com_buf[new_h].copy_(self.com_buf[old_h])
@@ -3313,6 +3521,12 @@ class SAPOTrainer:
             self._task_kw_base = dict(kw)
             self.sim = G1TaskEngine(self.w, max_horizon=self.h, **kw)
             self.sim.warmup()
+            if self._dr_kp_buf is not None:
+                self.sim.set_kp_scale(self._dr_kp_buf)
+            if self._dr_kd_buf is not None:
+                self.sim.set_kd_scale(self._dr_kd_buf)
+            if self._dr_mass_buf is not None:
+                self.sim.set_torso_mass_add(self._dr_mass_buf)
             if self.is_bones and self.bones_lib is not None:
                 self.bones_lib.bind_engine(self.sim)
             for k in range(self.h):
@@ -3448,6 +3662,25 @@ class SAPOTrainer:
         done_epoch = time.time()
         return p, done_epoch
 
+    def update_s2r_dr_scales(self, current_iter: int) -> tuple[float, float]:
+        d_sc = 0.0
+        if self.use_dr_delay:
+            if current_iter >= self.dr_delay_start_iter:
+                if self.dr_delay_ramp_iters <= 0:
+                    d_sc = 1.0
+                else:
+                    d_sc = min(1.0, max(0.0, float(current_iter - self.dr_delay_start_iter) / float(self.dr_delay_ramp_iters)))
+            self._dr_delay_scale_t.fill_(d_sc)
+        mp_sc = 0.0
+        if self.use_dr_mid_push:
+            if current_iter >= self.dr_mid_push_start_iter:
+                if self.dr_mid_push_ramp_iters <= 0:
+                    mp_sc = 1.0
+                else:
+                    mp_sc = min(1.0, max(0.0, float(current_iter - self.dr_mid_push_start_iter) / float(self.dr_mid_push_ramp_iters)))
+            self._mid_push_scale_t.fill_(mp_sc)
+        return d_sc, mp_sc
+
     def update_reset_push_scale(self, current_iter: int, act_iter: int) -> float:
         """Update GPU `_reset_push_scale_t` in-place (zero CUDA-graph recapture)."""
         if self.reset_push_ramp_iters <= 0:
@@ -3512,6 +3745,7 @@ def resolve_tier1_tables_path(
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="MimicDuo-Pelvis Differentiable First-Order Max-Ent Actor-Critic on G1CUDA")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--init-ckpt", type=str, default="", help="Warm-start actor/eval_actor/critic/obs_norms/log_temp from checkpoint")
     ap.add_argument("--mode", default="graph_overlap", choices=["eager", "graph", "graph_overlap"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda:0")
@@ -3551,6 +3785,25 @@ def build_parser() -> argparse.ArgumentParser:
     # Action Smoothness & Startup Alignment
     ap.add_argument("--w-action-rate", type=float, default=-0.1)
     ap.add_argument("--w-action-acc", type=float, default=0.0)
+    ap.add_argument("--sharp-body-frac", type=float, default=0.0, help="FlashMimic dual-scale sharp body reward fraction in [0,1]")
+    ap.add_argument("--dr-mu-lo", type=float, default=0.3)
+    ap.add_argument("--dr-mu-hi", type=float, default=1.2)
+    ap.add_argument("--dr-kp-lo", type=float, default=1.0)
+    ap.add_argument("--dr-kp-hi", type=float, default=1.0)
+    ap.add_argument("--dr-kd-lo", type=float, default=1.0)
+    ap.add_argument("--dr-kd-hi", type=float, default=1.0)
+    ap.add_argument("--dr-mass-lo", type=float, default=0.0)
+    ap.add_argument("--dr-mass-hi", type=float, default=0.0)
+    ap.add_argument("--dr-delay-prob", type=float, default=0.0)
+    ap.add_argument("--dr-delay-max", type=float, default=0.0)
+    ap.add_argument("--dr-delay-start-iter", type=int, default=0)
+    ap.add_argument("--dr-delay-ramp-iters", type=int, default=0)
+    ap.add_argument("--dr-delay-discrete", action="store_true", default=False, help="Pure discrete {0,1}-step transport delay (all-pass, zero LPF Nyquist blind spot)")
+    ap.add_argument("--dr-mid-push-prob", type=float, default=0.0)
+    ap.add_argument("--dr-mid-push-xy", type=float, default=0.0)
+    ap.add_argument("--dr-mid-push-ang", type=float, default=0.0)
+    ap.add_argument("--dr-mid-push-start-iter", type=int, default=0)
+    ap.add_argument("--dr-mid-push-ramp-iters", type=int, default=0)
     ap.add_argument("--fresh-mode", default="at_start_unaliased", choices=["off", "at_start", "at_start_unaliased", "non_carried"])
     ap.add_argument("--frame0-align-frac", type=float, default=0.35)
     ap.add_argument("--mid-pa-jitter", type=float, default=0.35)
@@ -3855,6 +4108,14 @@ def main(argv: list[str] | None = None) -> None:
         tags.append(f"piSkip={tr.pi_skip}")
     if tr.action_prior_rho != 0.0:
         tags.append(f"priorRho={tr.action_prior_rho:g}")
+    if tr.sharp_body_frac != 0.0:
+        tags.append(f"sharpBody={tr.sharp_body_frac:g}")
+    if tr.use_dr_kp or tr.use_dr_kd or tr.use_dr_mass:
+        tags.append(f"drPhys=kp[{tr.dr_kp_lo:g},{tr.dr_kp_hi:g}]kd[{tr.dr_kd_lo:g},{tr.dr_kd_hi:g}]m[{tr.dr_mass_lo:+g},{tr.dr_mass_hi:+g}]")
+    if tr.use_dr_delay:
+        tags.append(f"drDelay={'disc' if tr.dr_delay_discrete else 'lerp'}p{tr.dr_delay_prob:g}x{tr.dr_delay_max:g}@{tr.dr_delay_start_iter}+{tr.dr_delay_ramp_iters}")
+    if tr.use_dr_mid_push:
+        tags.append(f"drMidPush=p{tr.dr_mid_push_prob:g}xy{tr.dr_mid_push_xy:g}a{tr.dr_mid_push_ang:g}@{tr.dr_mid_push_start_iter}+{tr.dr_mid_push_ramp_iters}")
     if float(getattr(args, "pi_white", 0.0)) > 0.0:
         tags.append(f"piW={args.pi_white:g}/{args.pi_white_every}" + ("(in)" if getattr(args, "pi_white_in_only", False) else ""))
     if bool(getattr(args, "pi_muon_in", False)):
@@ -3995,6 +4256,8 @@ def main(argv: list[str] | None = None) -> None:
                     flush=True,
                 )
 
+        if (it == 1) or (it % 10 == 0):
+            tr.update_s2r_dr_scales(it)
         tr.step_iter(it)
         final_it = it
 

@@ -15,6 +15,8 @@ venv/
 # Large training runs, checkpoints, motion libraries & raw logs
 runs/
 runs_*/
+results/
+deploy_general_v31/
 *.pt
 *.pth
 *.pkl
@@ -23,6 +25,7 @@ runs_*/
 *.npy
 *.bin.tmp
 *.log
+*.tar.gz
 MUJOCO_LOG.TXT
 
 # External dependencies & temporary reference folders

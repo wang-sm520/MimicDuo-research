@@ -48,6 +48,10 @@ class _G1SimConfig(ctypes.Structure):
         ("_pad1", ctypes.c_float),
         ("model", ctypes.c_void_p),
         ("stats_counters", ctypes.c_void_p),
+        ("kp_scale_buf", ctypes.c_void_p),
+        ("kd_scale_buf", ctypes.c_void_p),
+        ("mass_add_buf", ctypes.c_void_p),
+        ("_dr_pad0", ctypes.c_void_p),
     ]
 
 
@@ -67,11 +71,15 @@ class _G1AdjConfig(ctypes.Structure):
         ("allow_nonconv", ctypes.c_int32),
         ("model", ctypes.c_void_p),
         ("adj_failed_out", ctypes.c_void_p),
+        ("kp_scale_buf", ctypes.c_void_p),
+        ("kd_scale_buf", ctypes.c_void_p),
+        ("mass_add_buf", ctypes.c_void_p),
+        ("_dr_pad0", ctypes.c_void_p),
     ]
 
 
-assert ctypes.sizeof(_G1SimConfig) == 64
-assert ctypes.sizeof(_G1AdjConfig) == 64
+assert ctypes.sizeof(_G1SimConfig) == 96
+assert ctypes.sizeof(_G1AdjConfig) == 96
 
 
 class G1Kinematics(NamedTuple):
@@ -366,6 +374,9 @@ class G1CudaSim:
         self._stats_counters: torch.Tensor | None = None
         self._mu_robot: torch.Tensor | None = None
         self._com_off: torch.Tensor | None = None
+        self._kp_scale: torch.Tensor | None = None
+        self._kd_scale: torch.Tensor | None = None
+        self._mass_add: torch.Tensor | None = None
 
     def close(self) -> None:
         h = getattr(self, "_handle", 0)
@@ -428,6 +439,15 @@ class G1CudaSim:
 
     def set_torso_com_offset(self, com_offset: torch.Tensor | None) -> None:
         self._com_off = None if com_offset is None else com_offset.to(device=self.device, dtype=torch.float32).contiguous()
+
+    def set_kp_scale(self, kp_scale: torch.Tensor | None) -> None:
+        self._kp_scale = None if kp_scale is None else kp_scale.to(device=self.device, dtype=torch.float32).contiguous()
+
+    def set_kd_scale(self, kd_scale: torch.Tensor | None) -> None:
+        self._kd_scale = None if kd_scale is None else kd_scale.to(device=self.device, dtype=torch.float32).contiguous()
+
+    def set_torso_mass_add(self, mass_add: torch.Tensor | None) -> None:
+        self._mass_add = None if mass_add is None else mass_add.to(device=self.device, dtype=torch.float32).contiguous()
 
     @property
     def last_iters(self) -> torch.Tensor:
